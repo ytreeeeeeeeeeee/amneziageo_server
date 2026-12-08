@@ -59,11 +59,14 @@ public sealed class Context : IDisposable
         Configs = scope.ServiceProvider.GetRequiredService<ConfigStore>();
         Clients = scope.ServiceProvider.GetRequiredService<ClientStore>();
         Panel = scope.ServiceProvider.GetRequiredService<PanelStore>();
+        Certificates = scope.ServiceProvider.GetRequiredService<CertificateCatalogStore>();
         Subscriptions = scope.ServiceProvider.GetRequiredService<SubscriptionStore>();
         Dns = scope.ServiceProvider.GetRequiredService<DnsStore>();
         Presets = scope.ServiceProvider.GetRequiredService<PresetStore>();
+        RoutingDefaults = scope.ServiceProvider.GetRequiredService<RoutingDefaultsStore>();
         Templates = scope.ServiceProvider.GetRequiredService<TemplateStore>();
         Outbounds = scope.ServiceProvider.GetRequiredService<OutboundStore>();
+        Balancers = scope.ServiceProvider.GetRequiredService<BalanceStore>();
         Rules = scope.ServiceProvider.GetRequiredService<RouteStore>();
         Geo = scope.ServiceProvider.GetRequiredService<GeoStore>();
     }
@@ -90,19 +93,27 @@ public sealed class Context : IDisposable
 
     public PanelStore Panel { get; }
 
+    public CertificateCatalogStore Certificates { get; }
+
     public SubscriptionStore Subscriptions { get; }
 
     public DnsStore Dns { get; }
 
     public PresetStore Presets { get; }
 
+    public RoutingDefaultsStore RoutingDefaults { get; }
+
     public TemplateStore Templates { get; }
 
     public OutboundStore Outbounds { get; }
 
+    public BalanceStore Balancers { get; }
+
     public RouteStore Rules { get; }
 
     public GeoStore Geo { get; }
+
+    internal AppDbContext Database => _scope.ServiceProvider.GetRequiredService<AppDbContext>();
 
     /// <summary>
     /// Opens the database, brings its schema up to date and reads the signing key.
@@ -110,12 +121,12 @@ public sealed class Context : IDisposable
     public static Context Open(string? databasePath = null)
     {
         var options = new AuthOptions();
-        if (Environment.GetEnvironmentVariable(KeyVariable) is { Length: > 0 } key)
+        if ((Environment.GetEnvironmentVariable(KeyVariable) ?? Environment.GetEnvironmentVariable("Auth__SigningKeyPath")) is { Length: > 0 } key)
         {
             options.SigningKeyPath = key;
         }
 
-        if (int.TryParse(Environment.GetEnvironmentVariable(PasswordLengthVariable), out var length) && length > 0)
+        if (int.TryParse(Environment.GetEnvironmentVariable("Auth__MinimumPasswordLength") ?? Environment.GetEnvironmentVariable(PasswordLengthVariable), out var length) && length > 0)
         {
             options.MinimumPasswordLength = length;
         }
@@ -130,7 +141,7 @@ public sealed class Context : IDisposable
             options.HostUsers = hostUsers;
         }
 
-        var path = databasePath ?? ServerDatabase.DefaultPath();
+        var path = databasePath ?? Environment.GetEnvironmentVariable("Database__Path") ?? ServerDatabase.DefaultPath();
         var issuer = TokenIssuer.Open(options);
         var services = new ServiceCollection();
 

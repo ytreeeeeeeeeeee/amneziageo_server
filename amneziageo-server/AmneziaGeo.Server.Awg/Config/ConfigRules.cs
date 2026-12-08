@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text;
 using System.Text.RegularExpressions;
 using AmneziaGeo.Server.Awg.Client;
 using AmneziaGeo.Server.Awg.Device;
@@ -12,7 +13,7 @@ namespace AmneziaGeo.Server.Awg.Config;
 public static partial class ConfigRules
 {
     /// <summary>
-    /// The longest name an interface takes.
+    /// The longest interface name in UTF-8 bytes.
     /// </summary>
     public const int MaxNameLength = 15;
 
@@ -25,6 +26,11 @@ public static partial class ConfigRules
     /// The smallest packet size an endpoint gives clients.
     /// </summary>
     public const int MinMtu = 576;
+
+    /// <summary>
+    /// Minimum IPv6 link MTU.
+    /// </summary>
+    public const int Ipv6MinMtu = 1280;
 
     /// <summary>
     /// The largest packet size an endpoint gives clients.
@@ -67,9 +73,9 @@ public static partial class ConfigRules
     public const uint HighestType = uint.MaxValue;
 
     /// <summary>
-    /// The longest special junk packet.
+    /// The longest special packet description.
     /// </summary>
-    public const int MaxSpecialLength = 1024;
+    public const int MaxSpecialLength = 8192;
 
     /// <summary>
     /// The longest path the websocket of an endpoint comes under.
@@ -89,7 +95,7 @@ public static partial class ConfigRules
         ?? CheckRanges(config.AllowedIps, "bad-allowed", "the client")
         ?? CheckBlocked(config.Blocked)
         ?? CheckServers(config.Dns)
-        ?? CheckMtu(config.Mtu)
+        ?? CheckMtu(config.Mtu, config.Address)
         ?? CheckKeepalive(config.Keepalive)
         ?? CheckOfflineAfter(config.OfflineAfter, config.Keepalive)
         ?? CheckKey(config.PrivateKey)
@@ -132,16 +138,16 @@ public static partial class ConfigRules
             return Fault("bad-interface-name", "the name is empty");
         }
 
-        if (name.Length > MaxNameLength)
+        if (Encoding.UTF8.GetByteCount(name) > MaxNameLength)
         {
-            return Fault("bad-interface-name", $"the name is longer than {MaxNameLength} characters");
+            return Fault("bad-interface-name", $"the name is longer than {MaxNameLength} bytes in UTF-8");
         }
 
-        return NameShape().IsMatch(name)
+        return name is not "." and not ".." && !name.Any(InterfaceNames.Forbidden)
             ? null
             : Fault(
                 "bad-interface-name",
-                "the name takes lower case letters, digits, dash and underscore, and starts with a letter");
+                "the name contains whitespace, control characters or a reserved delimiter");
     }
 
     /// <summary>
@@ -209,6 +215,13 @@ public static partial class ConfigRules
 
     private static ConfigFault? CheckTypes(ObfuscationSettings obfuscation)
     {
+        var headers = new[] { obfuscation.H1, obfuscation.H2, obfuscation.H3, obfuscation.H4 };
+        if (headers.Any(string.IsNullOrEmpty))
+        {
+            var other = obfuscation with { I1 = null, I2 = null, I3 = null, I4 = null, I5 = null };
+            return IsPlain(other) ? null : Fault("bad-type", "obfuscation other than signature packets needs all packet types");
+        }
+
         var types = new List<AwgRange>(4);
         foreach (var text in (string[])[obfuscation.H1, obfuscation.H2, obfuscation.H3, obfuscation.H4])
         {
@@ -290,9 +303,14 @@ public static partial class ConfigRules
     {
         var specials = (string?[])[obfuscation.I1, obfuscation.I2, obfuscation.I3, obfuscation.I4, obfuscation.I5];
 
-        return specials.Any(special => special is { Length: > MaxSpecialLength })
-            ? Fault("bad-special", $"a special junk packet is longer than {MaxSpecialLength} characters")
-            : null;
+        if (specials.Any(special => special is { Length: > MaxSpecialLength }))
+        {
+            return Fault("bad-special", $"a special packet description is longer than {MaxSpecialLength} characters");
+        }
+
+        return specials.All(CpsPacket.IsValid)
+            ? null
+            : Fault("bad-special", "a special packet has invalid CPS tags or exceeds the UDP packet limit");
     }
 
     /// <summary>
@@ -369,10 +387,31 @@ public static partial class ConfigRules
         return null;
     }
 
-    private static ConfigFault? CheckMtu(int mtu) =>
-        mtu == 0 || mtu is >= MinMtu and <= MaxMtu
-            ? null
-            : Fault("bad-mtu", $"the packet size is outside {MinMtu} to {MaxMtu}");
+    /// <summary>
+    /// Checks the MTU of an interface.
+    /// </summary>
+    public static ConfigFault? CheckMtu(int mtu, IReadOnlyList<string> addresses)
+    {
+        if (mtu == 0)
+        {
+            return null;
+        }
+
+        if (mtu is < MinMtu or > MaxMtu)
+        {
+            return Fault("bad-mtu", $"the packet size is outside {MinMtu} to {MaxMtu}");
+        }
+
+        return mtu < Ipv6MinMtu && HasIpv6Address(addresses)
+            ? Fault("bad-ipv6-mtu", $"an interface with IPv6 requires an MTU of at least {Ipv6MinMtu}")
+            : null;
+    }
+
+    /// <summary>
+    /// Checks whether the interface has an IPv6 address.
+    /// </summary>
+    public static bool HasIpv6Address(IReadOnlyList<string> addresses) =>
+        addresses.Any(address => AwgAllowedIp.TryParse(address, out var range) && range.IsSix);
 
     private static ConfigFault? CheckKeepalive(int keepalive) =>
         keepalive is >= 0 and <= MaxKeepalive
@@ -387,12 +426,29 @@ public static partial class ConfigRules
             ? null
             : Fault("bad-preshared", "the preshared key is not 32 bytes in base64");
 
+    /// <summary>
+    /// Identifies an endpoint without AmneziaWG parameters.
+    /// </summary>
+    public static bool IsPlain(ObfuscationSettings shape)
+    {
+        ArgumentNullException.ThrowIfNull(shape);
+
+        return shape.Jc == 0 && shape.Jmin == 0 && shape.Jmax == 0
+            && shape.S1 == 0 && shape.S2 == 0 && shape.S3 == 0 && shape.S4 == 0
+            && !shape.RandomTrailers && !shape.DisableCookies
+            && new[]
+            {
+                shape.H1, shape.H2, shape.H3, shape.H4,
+                shape.I1, shape.I2, shape.I3, shape.I4, shape.I5,
+                shape.HeaderProtectionKey, shape.ContentPaddingAddition,
+                shape.RekeyAfterTime, shape.RekeyTimeout, shape.RejectAfterTime,
+                shape.KeepaliveTimeout, shape.MaxHandshakeAttempts,
+            }.All(string.IsNullOrEmpty);
+    }
+
     private static ConfigFault Fault(string code, string message) => new(code, message);
 
     private static bool Outside(int size) => size is < 0 or > MaxJunk;
-
-    [GeneratedRegex("^[a-z][a-z0-9_-]*$")]
-    private static partial Regex NameShape();
 
     [GeneratedRegex("^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?([.][a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)*$")]
     private static partial Regex HostShape();

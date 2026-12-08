@@ -23,16 +23,19 @@ public sealed class EndpointKeeper : IDisposable
 
     private readonly ClientHost _clients;
 
+    private readonly EndpointRuntime? _runtime;
+
     private readonly HostTurn _turn = new();
 
     /// <summary>
     /// ctor
     /// </summary>
-    public EndpointKeeper(IHostNetwork network, EndpointHost endpoints, ClientHost clients)
+    public EndpointKeeper(IHostNetwork network, EndpointHost endpoints, ClientHost clients, EndpointRuntime? runtime = null)
     {
         _network = network;
         _endpoints = endpoints;
         _clients = clients;
+        _runtime = runtime;
     }
 
     /// <summary>
@@ -43,15 +46,23 @@ public sealed class EndpointKeeper : IDisposable
     /// <summary>
     /// Puts one endpoint on its interface and, when it is on and the host took it, its clients on top.
     /// </summary>
-    public async Task<EndpointSync> RaiseAsync(ServerConfig config, IReadOnlyList<TunnelClient> clients, CancellationToken ct)
+    public Task<EndpointSync> RaiseAsync(ServerConfig config, IReadOnlyList<TunnelClient> clients, CancellationToken ct) =>
+        RaiseAsync(config, clients, ct, requireClients: false);
+
+    private async Task<EndpointSync> RaiseAsync(
+        ServerConfig config, IReadOnlyList<TunnelClient> clients, CancellationToken ct, bool requireClients)
     {
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(clients);
 
         var sync = await _endpoints.ApplyAsync(config, ct).ConfigureAwait(false);
-        if (sync.IsDone && config.IsEnabled)
+        if (sync.IsDone && config.IsEnabled && _runtime?.Running != false)
         {
-            await _clients.SyncAsync(config, Of(config, clients), [], ct).ConfigureAwait(false);
+            var peers = await _clients.SyncAsync(config, Of(config, clients), [], ct).ConfigureAwait(false);
+            if (requireClients && !peers.IsDone)
+            {
+                return new EndpointSync(config.Name, false, peers.Message);
+            }
         }
 
         return sync;
@@ -63,7 +74,8 @@ public sealed class EndpointKeeper : IDisposable
     public async Task<IReadOnlyList<EndpointSync>> SyncAsync(
         IReadOnlyList<ServerConfig> configs,
         IReadOnlyList<TunnelClient> clients,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool requireClients = false)
     {
         ArgumentNullException.ThrowIfNull(configs);
         ArgumentNullException.ThrowIfNull(clients);
@@ -71,7 +83,7 @@ public sealed class EndpointKeeper : IDisposable
         var done = new List<EndpointSync>(configs.Count + 1);
         foreach (var config in configs)
         {
-            done.Add(await RaiseAsync(config, clients, ct).ConfigureAwait(false));
+            done.Add(await RaiseAsync(config, clients, ct, requireClients).ConfigureAwait(false));
         }
 
         done.Add(await _endpoints.FirewallAsync(configs, clients, ct).ConfigureAwait(false));
@@ -86,7 +98,9 @@ public sealed class EndpointKeeper : IDisposable
     {
         ArgumentNullException.ThrowIfNull(configs);
 
-        return [.. configs.Where(config => config.IsEnabled && !_network.IsUp(config.Name))];
+        return _runtime?.Running == false
+            ? []
+            : [.. configs.Where(config => config.IsEnabled && !_network.IsUp(config.Name))];
     }
 
     /// <summary>

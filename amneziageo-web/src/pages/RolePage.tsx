@@ -5,6 +5,7 @@ import { complaint } from "@/api/auth"
 import { useAddRole, useChangeRole, useRoles } from "@/api/roles"
 import { useUsers } from "@/api/users"
 import { useTail } from "@/components/crumbs"
+import { EditorClose, useEditorExit } from "@/components/EditorExit"
 import { Line, LinkLine, Links, Part } from "@/components/fields"
 import { tokenItems, userItems } from "@/components/members"
 import { danger, footer, label, primary, secondary } from "@/components/styles"
@@ -32,20 +33,31 @@ function NewRole() {
   const [members, setMembers] = useState<string[]>([])
   const edited = name.length > 0 || title.length > 0 || held.length > 0 || members.length > 0
 
+  const { leave, prompt } = useEditorExit(edited, add.isPending)
   useTail([{ label: t("roles.newTitle") }])
 
   async function save() {
-    await add.mutateAsync({
+    const { data: made } = await add.mutateAsync({
       name: name.trim(),
       title: title.trim(),
       scopes: held,
       ...(members.length > 0 ? { users: members } : {}),
     })
-    navigate(back)
+    leave(() => navigate(`/settings/users/roles/${encodeURIComponent(made.name)}/edit`, { replace: true }))
+  }
+
+  function cancel() {
+    add.reset()
+    setName("")
+    setTitle("")
+    setHeld([])
+    setMembers([])
   }
 
   return (
     <div className="mt-4 flex flex-col gap-4">
+      <EditorClose onClose={() => navigate(back)} pending={add.isPending} />
+      {prompt}
       <Part title={t("roles.partMain")}>
         <Line id="new-role-name" caption={t("roles.name")} value={name} onChange={setName} />
         <Line id="new-role-title" caption={t("roles.label")} value={title} onChange={setTitle} />
@@ -67,12 +79,12 @@ function NewRole() {
       {add.error !== null && <div className="text-sm text-alarm">{t(complaint(add.error))}</div>}
 
       <div className={footer}>
-        <button type="button" onClick={() => navigate(back)} disabled={!edited || add.isPending} className={secondary}>
+        <button type="button" onClick={cancel} disabled={!edited || add.isPending} className={secondary}>
           {t("roles.cancel")}
         </button>
         <button
           type="button"
-          onClick={() => void save()}
+          onClick={() => void save().catch(() => undefined)}
           disabled={add.isPending || name.trim().length === 0}
           className={primary}
         >
@@ -96,6 +108,18 @@ function HeldRole({ name }: { name: string }) {
   const tokens = useApiTokens().data ?? []
   const [members, setMembers] = useState<string[] | null>(null)
 
+  const shown = title ?? held?.title ?? ""
+  const rights = scopes ?? held?.scopes ?? []
+  const builtin = held?.builtin ?? false
+  const holding = users.filter((one) => one.role === name).map((one) => one.name)
+  const team = members ?? holding
+  const mine = tokens.filter((one) => one.role === name)
+  const edited = held !== undefined && (
+    shown.trim() !== held.title ||
+    (!builtin && !same(rights, held.scopes)) ||
+    (members !== null && !same(members, holding)))
+
+  const { prompt } = useEditorExit(edited, change.isPending)
   useTail([{ label: name }])
 
   if (held === undefined) {
@@ -106,17 +130,6 @@ function HeldRole({ name }: { name: string }) {
     )
   }
 
-  const shown = title ?? held.title
-  const rights = scopes ?? held.scopes
-  const builtin = held.builtin
-  const holding = users.filter((one) => one.role === name).map((one) => one.name)
-  const team = members ?? holding
-  const mine = tokens.filter((one) => one.role === name)
-  const edited =
-    shown.trim() !== held.title ||
-    (!builtin && !same(rights, held.scopes)) ||
-    (members !== null && !same(members, holding))
-
   async function save() {
     await change.mutateAsync({
       name,
@@ -125,11 +138,24 @@ function HeldRole({ name }: { name: string }) {
         ...(members === null ? {} : { users: members }),
       },
     })
-    navigate(back)
+    clear()
+  }
+
+  function clear() {
+    setTitle(null)
+    setScopes(null)
+    setMembers(null)
+  }
+
+  function cancel() {
+    change.reset()
+    clear()
   }
 
   return (
     <div className="mt-4 flex flex-col gap-4">
+      <EditorClose onClose={() => navigate(back)} pending={change.isPending} />
+      {prompt}
       <Part title={t("roles.partMain")}>
         <Line id="edit-role-title" caption={t("roles.label")} value={shown} onChange={setTitle} />
         <div />
@@ -169,7 +195,7 @@ function HeldRole({ name }: { name: string }) {
         )}
         <button
           type="button"
-          onClick={() => navigate(back)}
+          onClick={cancel}
           disabled={!edited || change.isPending}
           className={secondary}
         >
@@ -177,7 +203,7 @@ function HeldRole({ name }: { name: string }) {
         </button>
         <button
           type="button"
-          onClick={() => void save()}
+          onClick={() => void save().catch(() => undefined)}
           disabled={!edited || change.isPending}
           className={primary}
         >

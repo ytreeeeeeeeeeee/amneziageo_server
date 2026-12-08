@@ -36,7 +36,7 @@ export function useRoles(enabled = true) {
 }
 
 export function useAddRole() {
-  return useRefreshing((draft: RoleDraft) => client.post("/roles", draft))
+  return useRefreshing((draft: RoleDraft) => client.post<Role>("/roles", draft))
 }
 
 export function useChangeRole() {
@@ -49,7 +49,7 @@ export function useRemoveRole() {
   return useRefreshing((name: string) => client.delete(`/roles/${encodeURIComponent(name)}`))
 }
 
-function useRefreshing<TArgs>(call: (args: TArgs) => Promise<unknown>) {
+function useRefreshing<TArgs, TResult>(call: (args: TArgs) => Promise<TResult>) {
   const queryClient = useQueryClient()
 
   return useMutation({

@@ -1,8 +1,36 @@
+import type { RouteLink } from "./routingEntries"
+
+export interface OutboundService { port: number; serverName: string; pin: string }
+
+export interface DiscoveredProxy {
+  id: string
+  name: string
+  transport: string
+  host: string
+  port: number
+  path: string
+  compatible: boolean
+  reached: boolean | null
+}
+
+export interface OutboundDiscovery {
+  active: string | null
+  legacyActive?: string | null
+  checkedUtc: string | null
+  fault: string
+  offers: DiscoveredProxy[]
+}
+
 export interface OutboundProbe {
   isReached: boolean
   falls: number
   at: string
+  health?: "unknown" | "healthy" | "degraded" | "unavailable"
+  attempts?: number
+  missed?: number
+  lastSuccess?: string | null
 }
+
 
 export interface OutboundState {
   hasLink: boolean
@@ -24,10 +52,15 @@ export interface OutboundDraftBase {
   closePrivate: boolean
   balancers?: number[]
   rules?: number[]
+  ruleLinks?: RouteLink[]
 }
 
 export interface OutboundBase extends OutboundDraftBase {
   id: number
+  parentId?: number | null
+  service?: OutboundService
+  discovery?: OutboundDiscovery
+  hasProxyToken?: boolean
   position: number
   mark: number
   table: number

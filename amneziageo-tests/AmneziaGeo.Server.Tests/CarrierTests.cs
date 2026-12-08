@@ -1,3 +1,9 @@
+using System.Net;
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
 using AmneziaGeo.Server.Routing.Carrier;
 using AmneziaGeo.Server.Routing.Host;
 using AmneziaGeo.Server.Routing.Outbound;
@@ -136,6 +142,60 @@ public class CarrierTests
         Assert.True(first > 0);
         Assert.Equal(first, again);
         Assert.Equal(first, carriers.PortOf("awgws"));
+    }
+
+    [Fact]
+    public async Task ACarrierTriesIPv6WhenIPv4RefusesAndKeepsTheDomainForTlsAndHttp()
+    {
+        const string host = "proxy.example.net";
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var key = RSA.Create(2048);
+        var request = new CertificateRequest($"CN={host}", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        using var generated = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddHours(-1), DateTimeOffset.UtcNow.AddHours(1));
+        using var cert = X509CertificateLoader.LoadPkcs12(generated.Export(X509ContentType.Pkcs12), null);
+        using var listener = new TcpListener(IPAddress.IPv6Loopback, 0);
+        listener.Server.DualMode = false;
+        listener.Start();
+        var frontPort = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var addresses = new[] { IPAddress.Loopback, IPAddress.IPv6Loopback };
+        using var carriers = new CarrierHost(resolve: (_, _) => Task.FromResult(addresses));
+        var port = await carriers.RaiseAsync(Carried() with
+        {
+            ProxyId = 1,
+            ProxyLink = new OutboundProxyLink($"wss://{host}:{frontPort}/relay", host, cert.GetCertHashString(HashAlgorithmName.SHA256)),
+        }, limit.Token);
+        using var engine = new UdpClient();
+        engine.Connect(IPAddress.Loopback, port);
+        await engine.SendAsync("packet"u8.ToArray(), limit.Token);
+
+        using var connection = await listener.AcceptTcpClientAsync(limit.Token);
+        using var tls = new SslStream(connection.GetStream());
+        var sni = string.Empty;
+        await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
+        {
+            ServerCertificateSelectionCallback = (_, name) =>
+            {
+                sni = name ?? string.Empty;
+                return cert;
+            },
+        }, limit.Token);
+        using var reader = new StreamReader(tls, Encoding.ASCII, leaveOpen: true);
+        var headers = new List<string>();
+        while (await reader.ReadLineAsync(limit.Token) is { Length: > 0 } line)
+        {
+            headers.Add(line);
+        }
+        Assert.Equal(host, sni);
+        Assert.Equal("GET /relay/events HTTP/1.1", headers[0]);
+        Assert.Contains($"Host: {host}:{frontPort}", headers);
+        var nonce = Assert.Single(headers, one => one.StartsWith("Sec-WebSocket-Key: ", StringComparison.Ordinal));
+        var proof = Convert.ToBase64String(SHA1.HashData(Encoding.ASCII.GetBytes(nonce["Sec-WebSocket-Key: ".Length..]
+            + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")));
+        await tls.WriteAsync(Encoding.ASCII.GetBytes($"HTTP/1.1 101 Switching Protocols\r\nSec-WebSocket-Accept: {proof}\r\n\r\n"),
+            limit.Token);
+        var frame = new byte[8];
+        await tls.ReadExactlyAsync(frame, limit.Token);
+        Assert.Equal(new byte[] { 0x82, 6, 112, 97, 99, 107, 101, 116 }, frame);
     }
 
     [Fact]

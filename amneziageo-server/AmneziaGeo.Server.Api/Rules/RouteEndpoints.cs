@@ -18,24 +18,65 @@ public static class RouteEndpoints
     {
         ArgumentNullException.ThrowIfNull(routes);
 
-        var reading = routes.MapGroup("/api/rules").RequireScope(Scopes.ReadState);
+        var reading = routes.MapGroup("/api/routing-entries").RequireScope(Scopes.ReadState);
         reading.MapGet("/", ListAsync);
+        reading.MapGet("/table", TableAsync);
         reading.MapGet("/{id:long}", FindAsync);
-        reading.MapGet("/basic", BasicAsync);
         reading.MapPost("/test", TestAsync);
 
-        var writing = routes.MapGroup("/api/rules").RequireScope(Scopes.ManageRouting);
+        var writing = routes.MapGroup("/api/routing-entries").RequireScope(Scopes.ManageRouting);
         writing.MapGet("/draft", Draft);
         writing.MapGet("/ruleset", RulesetAsync);
         writing.MapPost("/", AddAsync);
         writing.MapPut("/{id:long}", ChangeAsync);
+        writing.MapPost("/{id:long}/reset", async (long id, RouteStore store, RouteApplier applier, CancellationToken ct) =>
+        {
+            var result = await store.ResetAsync(id, ct).ConfigureAwait(false);
+            if (!result.IsOk)
+            {
+                return Explain(result);
+            }
+
+            await applier.SettlePathsAsync(ct).ConfigureAwait(false);
+            return Results.NoContent();
+        });
         writing.MapPost("/{id:long}/switch", SwitchAsync);
         writing.MapPost("/{id:long}/move", MoveAsync);
+        writing.MapPost("/table/{id:long}/move", MoveTableAsync);
         writing.MapPost("/apply", ApplyAsync);
-        writing.MapPut("/basic", ChangeBasicAsync);
+        writing.MapPost("/defaults/add", async (RouteStore store, RouteApplier applier, CancellationToken ct) =>
+        {
+            await store.AddDefaultsAsync(ct).ConfigureAwait(false);
+            await applier.SettlePathsAsync(ct).ConfigureAwait(false);
+            return Results.NoContent();
+        });
+        writing.MapPost("/defaults/reset", async (RouteStore store, RouteApplier applier, CancellationToken ct) =>
+        {
+            await store.ResetDefaultsAsync(ct).ConfigureAwait(false);
+            await applier.SettlePathsAsync(ct).ConfigureAwait(false);
+            return Results.NoContent();
+        });
+        writing.MapPost("/profiles/internet-only", AddInternetOnlyAsync);
         writing.MapDelete("/{id:long}", RemoveAsync);
 
-        return routes;
+        return routes.MapTrafficRules();
+    }
+
+    private static async Task<IResult> TableAsync(RouteStore store, RouteApplier applier, CancellationToken ct)
+    {
+        var found = await store.TableAsync(ct).ConfigureAwait(false);
+        var plan = await applier.ReadAsync(ct).ConfigureAwait(false);
+
+        return Results.Ok(found.Select(rule => RouteAnswers.Rule(rule, Leg(plan, rule.Id))).ToArray());
+    }
+
+    private static async Task<IResult> MoveTableAsync(long id, RouteMoveRequest request, RouteStore store, RouteApplier applier, CancellationToken ct)
+    {
+        var result = request.To is { } place
+            ? await store.PlaceAsync(id, place, ct, table: true).ConfigureAwait(false)
+            : await store.MoveAsync(id, request.Up, ct, table: true).ConfigureAwait(false);
+
+        return await AnswerAsync(result, applier, ct).ConfigureAwait(false);
     }
 
     private static async Task<IResult> ListAsync(RouteStore store, RouteApplier applier, CancellationToken ct)
@@ -80,7 +121,7 @@ public static class RouteEndpoints
             return Refuse(StatusCodes.Status400BadRequest, fault.Code, fault.Message);
         }
 
-        var plan = await applier.SettleAsync(ct).ConfigureAwait(false);
+        var plan = await applier.SettlePathsAsync(ct).ConfigureAwait(false);
         var saved = await store.ReadBasicAsync(ct).ConfigureAwait(false);
 
         return Results.Ok(RouteAnswers.Basic(saved, plan));
@@ -107,27 +148,63 @@ public static class RouteEndpoints
         return Results.Ok(new RulesetResponse(RouteRuleset.Text(plan) + RouteRuleset.Guarding(plan)));
     }
 
+    private static async Task<IResult> AddInternetOnlyAsync(
+        InternetOnlyRequest request,
+        RouteStore store,
+        RouteApplier applier,
+        CancellationToken ct)
+    {
+        var name = request.Name?.Trim() ?? "Internet only";
+        var addresses = request.AddressesName?.Trim() ?? "Private networks";
+        if ((RouteRules.CheckName(name) ?? RouteRules.CheckName(addresses)) is { } fault)
+        {
+            return Refuse(StatusCodes.Status400BadRequest, fault.Code, fault.Message);
+        }
+
+        var result = await store.AddInternetOnlyAsync(request.InterfaceIds ?? [], name, addresses, ct).ConfigureAwait(false);
+        if (result is null)
+        {
+            return Results.Ok(new { Added = false });
+        }
+
+        if (!result.IsOk)
+        {
+            return Explain(result);
+        }
+
+        await applier.SettlePathsAsync(ct).ConfigureAwait(false);
+        return Results.Ok(new { Added = true });
+    }
+
+    private sealed record InternetOnlyRequest(IReadOnlyList<long>? InterfaceIds, string? Name, string? AddressesName);
+
     private static async Task<IResult> AddAsync(
         RouteRequest request,
         RouteStore store,
         RouteApplier applier,
         CancellationToken ct)
     {
+        if (request.Criterion is null && request.RuleIds is not { Count: > 0 })
+        {
+            return Refuse(StatusCodes.Status400BadRequest, "no-traffic-rule", "select at least one traffic rule");
+        }
+
         if (RouteAnswers.Dropped(request) is { } dropped)
         {
             return Refuse(StatusCodes.Status400BadRequest, dropped.Code, dropped.Message);
         }
 
-        var result = await store.AddAsync(RouteAnswers.Draft(request), ct).ConfigureAwait(false);
+        var draft = RouteAnswers.Draft(request);
+        var result = await store.AddAsync(draft, ct, RouteAnswers.Criterion(request, draft)).ConfigureAwait(false);
         if (!result.IsOk)
         {
             return Explain(result);
         }
 
-        var plan = await applier.SettleAsync(ct).ConfigureAwait(false);
+        var plan = await applier.SettlePathsAsync(ct).ConfigureAwait(false);
 
         return Results.Created(
-            $"/api/rules/{result.Record!.Id}",
+            $"/api/routing-entries/{result.Record!.Id}",
             RouteAnswers.Rule(result.Record, Leg(plan, result.Record.Id)));
     }
 
@@ -138,6 +215,11 @@ public static class RouteEndpoints
         RouteApplier applier,
         CancellationToken ct)
     {
+        if (request.Criterion is null && request.RuleIds is not { Count: > 0 })
+        {
+            return Refuse(StatusCodes.Status400BadRequest, "no-traffic-rule", "select at least one traffic rule");
+        }
+
         if (RouteAnswers.Dropped(request) is { } dropped)
         {
             return Refuse(StatusCodes.Status400BadRequest, dropped.Code, dropped.Message);
@@ -149,7 +231,8 @@ public static class RouteEndpoints
             return Missing(id);
         }
 
-        var result = await store.ChangeAsync(id, RouteAnswers.Draft(request, held), ct).ConfigureAwait(false);
+        var draft = RouteAnswers.Draft(request, held);
+        var result = await store.ChangeAsync(id, draft, ct, RouteAnswers.Criterion(request, draft, held)).ConfigureAwait(false);
 
         return await AnswerAsync(result, applier, ct).ConfigureAwait(false);
     }
@@ -197,7 +280,7 @@ public static class RouteEndpoints
             return Explain(result);
         }
 
-        await applier.SettleAsync(ct).ConfigureAwait(false);
+        await applier.SettlePathsAsync(ct).ConfigureAwait(false);
 
         return Results.NoContent();
     }
@@ -224,7 +307,7 @@ public static class RouteEndpoints
             return Explain(result);
         }
 
-        var plan = await applier.SettleAsync(ct).ConfigureAwait(false);
+        var plan = await applier.SettlePathsAsync(ct).ConfigureAwait(false);
 
         return Results.Ok(RouteAnswers.Rule(result.Record!, Leg(plan, result.Record!.Id)));
     }

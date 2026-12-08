@@ -5,6 +5,7 @@ import { GeoForm } from "@/components/GeoForm"
 import { HeadActions } from "@/components/Section"
 import { secondary } from "@/components/styles"
 import { useTail } from "@/components/crumbs"
+import { useEditorRevision } from "@/components/EditorExit"
 import { useText } from "@/i18n"
 import { useSpot } from "@/store/spots"
 
@@ -19,8 +20,10 @@ export function GeoPage() {
 function NewSource() {
   const t = useText()
   const navigate = useNavigate()
-  const back = useSpot("/routing/geo")
+  const back = useSpot("/settings/geo")
   const add = useAddGeoSource()
+  useGeoSources()
+  const [revision, restart] = useEditorRevision()
 
   useTail([{ label: t("geo.newTitle") }])
 
@@ -29,7 +32,9 @@ function NewSource() {
       start={fresh}
       pending={add.isPending}
       error={add.error}
-      onSave={(draft) => void add.mutateAsync(draft).then(() => navigate(back))}
+      key={revision}
+      onSave={(draft, leave) => void add.mutateAsync(draft).then((made) => leave(() => navigate(`/settings/geo/${made.data.id}/edit`, { replace: true }))).catch(() => undefined)}
+      onCancel={() => { add.reset(); restart() }}
       onClose={() => navigate(back)}
     />
   )
@@ -38,9 +43,10 @@ function NewSource() {
 function HeldSource({ sourceId }: { sourceId: number }) {
   const t = useText()
   const navigate = useNavigate()
-  const back = useSpot("/routing/geo")
+  const back = useSpot("/settings/geo")
   const sources = useGeoSources()
   const change = useChangeGeoSource()
+  const [revision, restart] = useEditorRevision()
   const update = useUpdateGeoSource()
   const all = sources.data ?? []
   const held = all.find((one) => one.id === sourceId)
@@ -69,12 +75,14 @@ function HeldSource({ sourceId }: { sourceId: number }) {
       </HeadActions>
 
       <GeoForm
+        key={`${held.id}:${revision}`}
         start={draftOf(held)}
         pending={change.isPending}
         error={change.error}
-        onSave={(draft) => void change.mutateAsync({ id: held.id, draft }).then(() => navigate(back))}
+        onSave={(draft) => void change.mutateAsync({ id: held.id, draft }).then(restart).catch(() => undefined)}
+        onCancel={() => { change.reset(); restart() }}
         onClose={() => navigate(back)}
-        onRemove={() => navigate(`/routing/geo/${held.id}/delete`)}
+        onRemove={() => navigate(`/settings/geo/${held.id}/delete`)}
       />
     </div>
   )

@@ -1,11 +1,22 @@
 using System.Net;
 using AmneziaGeo.Server.Updates;
 using AmneziaGeo.Server.Updates.Host;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
+using Microsoft.AspNetCore.Server.Kestrel.Https;
 
 var builder = WebApplication.CreateSlimBuilder(args);
 var options = new UpdatesOptions();
 builder.Configuration.GetSection(UpdatesOptions.Section).Bind(options);
 var certificate = HostCertificate.Of(options);
+var endpoints = options.Entries.Select(Parse).ToArray();
+if (!string.IsNullOrWhiteSpace(options.CertificateCatalog))
+{
+    var ports = endpoints.Select(point => point.Port).ToHashSet();
+    builder.Services.AddSingleton(services => new HostCertificateCatalog(options.CertificateCatalog, ports, certificate,
+        services.GetRequiredService<ILogger<HostCertificateCatalog>>()));
+    builder.Services.AddHostedService(services => services.GetRequiredService<HostCertificateCatalog>());
+}
+
 var (token, made) = Token(options);
 var store = new ReleaseStore(options.Directory);
 var version = typeof(UpdatesOptions).Assembly.GetName().Version?.ToString() ?? "0.0.0";
@@ -14,16 +25,29 @@ builder.WebHost.ConfigureKestrel(kestrel =>
 {
     kestrel.AddServerHeader = false;
     kestrel.Limits.MaxRequestBodySize = null;
-    foreach (var entry in options.Entries)
+    var catalog = kestrel.ApplicationServices.GetService<HostCertificateCatalog>();
+    foreach (var (address, port) in endpoints)
     {
-        var (address, port) = Parse(entry);
         if (address is null)
         {
-            kestrel.ListenAnyIP(port, listen => listen.UseHttps(https => https.ServerCertificateSelector = (_, _) => certificate.Current()));
+            kestrel.ListenAnyIP(port, Secure);
         }
         else
         {
-            kestrel.Listen(address, port, listen => listen.UseHttps(https => https.ServerCertificateSelector = (_, _) => certificate.Current()));
+            kestrel.Listen(address, port, Secure);
+        }
+
+        void Secure(ListenOptions listen)
+        {
+            if (catalog is null)
+            {
+                listen.UseHttps(https => https.ServerCertificateSelector = (_, _) => certificate.Current());
+            }
+            else
+            {
+                var listener = new IPEndPoint(address ?? IPAddress.IPv6Any, port);
+                listen.UseHttps(new TlsHandshakeCallbackOptions { OnConnection = context => catalog.Authenticate(context, listener) });
+            }
         }
     }
 });

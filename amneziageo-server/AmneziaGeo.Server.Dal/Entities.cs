@@ -1,6 +1,9 @@
+using AmneziaGeo.Server.Routing.Route;
 using AmneziaGeo.Server.Auth;
 using AmneziaGeo.Server.Core.Crypto;
 using AmneziaGeo.Server.Routing.Outbound;
+using AmneziaGeo.Server.Awg.Client;
+using AmneziaGeo.Server.Core.Panel;
 
 namespace AmneziaGeo.Server.Dal;
 
@@ -232,6 +235,8 @@ public interface IObfuscated
 /// </summary>
 public sealed class ConfigEntity : IObfuscated
 {
+    public bool UdpPrivate { get; set; }
+
     public long Id { get; set; }
 
     public string Name { get; set; } = string.Empty;
@@ -241,6 +246,8 @@ public sealed class ConfigEntity : IObfuscated
     public int ListenPort { get; set; }
 
     public string Address { get; set; } = string.Empty;
+
+    public string Ipv6AutoAddress { get; set; } = string.Empty;
 
     public string Dns { get; set; } = string.Empty;
 
@@ -310,6 +317,11 @@ public sealed class ConfigEntity : IObfuscated
 
     public string? I5 { get; set; }
 
+    /// <summary>
+    /// Identifies the selected signature profile.
+    /// </summary>
+    public string? CpsProfile { get; set; }
+
     public string HeaderProtectionKey { get; set; } = string.Empty;
 
     public string ContentPaddingAddition { get; set; } = string.Empty;
@@ -374,6 +386,16 @@ public abstract class OutboundEntity
 {
     public long Id { get; set; }
 
+    public long? ParentId { get; set; }
+
+    public long? ProxyId { get; set; }
+
+    public string ProxyToken { get; set; } = string.Empty;
+
+    public string DiscoveryJson { get; set; } = string.Empty;
+
+    public string? CpsProfile { get; set; }
+
     public string Name { get; set; } = string.Empty;
 
     public string Kind { get; set; } = string.Empty;
@@ -409,6 +431,10 @@ public abstract class OutboundEntity
     public OutboundConfig ToConfig() => Settings() with
     {
         Id = Id,
+        ParentId = ParentId,
+        ProxyId = ProxyId,
+        ProxyToken = ProxyToken,
+        Discovery = OutboundStore.ReadDiscovery(DiscoveryJson),
         Name = Name,
         Kind = Kind,
         Position = Position,
@@ -429,6 +455,10 @@ public abstract class OutboundEntity
     public virtual void Update(OutboundConfig outbound)
     {
         Name = outbound.Name;
+        ParentId = outbound.ParentId;
+        ProxyId = outbound.ProxyId;
+        ProxyToken = outbound.ProxyToken;
+        DiscoveryJson = OutboundStore.DiscoveryText(outbound.Discovery);
         Kind = outbound.Kind;
         Position = outbound.Position;
         IsEnabled = outbound.IsEnabled;
@@ -561,6 +591,9 @@ public sealed class AwgOutboundEntity : OutboundEntity, IObfuscated
 
     public string? I5 { get; set; }
 
+    /// <summary>
+    /// Identifies the selected signature profile.
+    /// </summary>
     public string HeaderProtectionKey { get; set; } = string.Empty;
 
     public string ContentPaddingAddition { get; set; } = string.Empty;
@@ -594,6 +627,7 @@ public sealed class AwgOutboundEntity : OutboundEntity, IObfuscated
         Mtu = Mtu,
         Keepalive = Keepalive,
         Obfuscation = Obfuscations.Of(this),
+        CpsProfile = CpsProfile,
     };
 
     /// <inheritdoc/>
@@ -616,54 +650,57 @@ public sealed class AwgOutboundEntity : OutboundEntity, IObfuscated
         Mtu = awg.Mtu;
         Keepalive = awg.Keepalive;
         Obfuscations.Write(this, awg.Obfuscation);
+        CpsProfile = awg.CpsProfile;
     }
 }
 
 /// <summary>
 /// One routing rule as the database holds it.
 /// </summary>
-public sealed class RouteRuleEntity
+public sealed class RoutingEntryEntity
 {
+    public string? ProxyChoice { get; set; }
+
     public long Id { get; set; }
-
     public string Name { get; set; } = string.Empty;
-
     public int Position { get; set; }
-
     public bool IsEnabled { get; set; }
-
     public string Action { get; set; } = string.Empty;
-
     public string Outbound { get; set; } = string.Empty;
-
-    public string Targets { get; set; } = string.Empty;
-
     public string Clients { get; set; } = string.Empty;
-
     public string Inbounds { get; set; } = string.Empty;
-
     public string Ports { get; set; } = string.Empty;
-
     public string SourcePorts { get; set; } = string.Empty;
-
     public string Protocol { get; set; } = string.Empty;
-
+    public ICollection<RoutingEntryRuleEntity> Matches { get; set; } = new List<RoutingEntryRuleEntity>();
     public DateTimeOffset CreatedUtc { get; set; }
-
     public DateTimeOffset UpdatedUtc { get; set; }
 }
 
 /// <summary>
-/// The basic routing lists as the database holds them.
+/// Stores an ordered rule reference.
 /// </summary>
-public sealed class RouteBasicEntity
+public sealed class RoutingEntryRuleEntity
+{
+    public long EntryId { get; set; }
+    public long RuleId { get; set; }
+    public int Position { get; set; }
+    public TrafficRuleEntity Rule { get; set; } = null!;
+}
+
+/// <summary>
+/// Stores destinations and name servers.
+/// </summary>
+public sealed class TrafficRuleEntity
 {
     public long Id { get; set; }
-
-    public string Direct { get; set; } = string.Empty;
-
-    public string Block { get; set; } = string.Empty;
-
+    public string? DefaultKey { get; set; }
+    public string Name { get; set; } = string.Empty;
+    public string Targets { get; set; } = string.Empty;
+    public string DnsMode { get; set; } = TrafficDnsMode.Custom;
+    public string Dns { get; set; } = string.Empty;
+    public string DnsMembers { get; set; } = "{}";
+    public DateTimeOffset CreatedUtc { get; set; }
     public DateTimeOffset UpdatedUtc { get; set; }
 }
 
@@ -694,6 +731,8 @@ public sealed class PanelEntity
 
     public string NameTemplate { get; set; } = string.Empty;
 
+    public string ProxyNameTemplate { get; set; } = ProxyName.Default;
+
     public DateTimeOffset UpdatedUtc { get; set; }
 }
 
@@ -707,10 +746,6 @@ public sealed class DnsSettingsEntity
     public bool IsEnabled { get; set; }
 
     public int Port { get; set; }
-
-    public string Upstreams { get; set; } = string.Empty;
-
-    public string Outbound { get; set; } = string.Empty;
 
     public string Listen { get; set; } = string.Empty;
 
@@ -748,6 +783,8 @@ public sealed class DnsStandingEntity
 /// </summary>
 public sealed class StandInEntity
 {
+    public string Scope { get; set; } = string.Empty;
+
     public long Id { get; set; }
 
     public string Name { get; set; } = string.Empty;
@@ -780,7 +817,11 @@ public sealed class TermsEntity
 /// </summary>
 public sealed class BalancerEntity
 {
+    public string ProxyChoices { get; set; } = "{}";
+
     public long Id { get; set; }
+
+    public string Dns { get; set; } = string.Empty;
 
     public string Name { get; set; } = string.Empty;
 
@@ -822,9 +863,21 @@ public sealed class ClientEntity
 
     public long? TemplateId { get; set; }
 
+    public string? ProxyIds { get; set; }
+
     public string SubscriptionId { get; set; } = string.Empty;
 
     public long DailyLimit { get; set; }
+
+    public ulong TrafficResetRx { get; set; }
+
+    public ulong TrafficResetTx { get; set; }
+
+    public DateTimeOffset? TrafficResetUtc { get; set; }
+
+    public string? LimitsJson { get; set; }
+
+    public bool OverrideLimits { get; set; }
 
     public int Inbound { get; set; }
 
@@ -864,6 +917,32 @@ public sealed class TrafficEntity
 }
 
 /// <summary>
+/// Keeps the traffic of a client over a calendar period.
+/// </summary>
+public sealed class TrafficPeriodEntity
+{
+    public long ClientId { get; set; }
+
+    public string Period { get; set; } = TrafficLimitPeriod.Month;
+
+    public DateTimeOffset StartedUtc { get; set; }
+
+    public DateTimeOffset EndsUtc { get; set; }
+
+    public long Rx { get; set; }
+
+    public long Tx { get; set; }
+
+    public long SeenRx { get; set; }
+
+    public long SeenTx { get; set; }
+
+    public string Generation { get; set; } = string.Empty;
+
+    public DateTimeOffset ObservedUtc { get; set; }
+}
+
+/// <summary>
 /// The settings of the subscriptions as the database holds them.
 /// </summary>
 public sealed class SubscriptionEntity
@@ -890,6 +969,8 @@ public sealed class SubscriptionEntity
 
     public int UpdateHours { get; set; }
 
+    public int LinkedRefreshMinutes { get; set; } = 15;
+
     public string Title { get; set; } = string.Empty;
 
     public DateTimeOffset UpdatedUtc { get; set; }
@@ -905,6 +986,8 @@ public sealed class TemplateEntity
     public string Name { get; set; } = string.Empty;
 
     public string Entries { get; set; } = string.Empty;
+
+    public string RoutingDnsJson { get; set; } = string.Empty;
 
     public string AllowedIps { get; set; } = string.Empty;
 
@@ -922,7 +1005,12 @@ public sealed class TemplateEntity
 
     public string Presets { get; set; } = string.Empty;
 
+    public string ProxyIds { get; set; } = string.Empty;
+    public bool ProxyFailover { get; set; }
+
     public bool PresetsOnly { get; set; }
+
+    public string? LimitsJson { get; set; }
 
     public DateTimeOffset? RefreshedUtc { get; set; }
 
@@ -936,6 +1024,8 @@ public sealed class TemplateEntity
 /// </summary>
 public sealed class RoutingPresetEntity
 {
+    public string? DefaultKey { get; set; }
+
     public long Id { get; set; }
 
     public string Uid { get; set; } = string.Empty;

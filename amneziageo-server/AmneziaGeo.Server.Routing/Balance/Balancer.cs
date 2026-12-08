@@ -5,6 +5,8 @@ namespace AmneziaGeo.Server.Routing.Balance;
 /// </summary>
 public sealed record Balancer
 {
+    public IReadOnlyDictionary<string, string> ProxyChoices { get; init; } = new Dictionary<string, string>();
+
     /// <summary>
     /// The number the panel keeps the balancer under.
     /// </summary>
@@ -34,6 +36,11 @@ public sealed record Balancer
     /// The outbounds the balancer picks from, in the order they are taken.
     /// </summary>
     public IReadOnlyList<string> Members { get; init; } = [];
+
+    /// <summary>
+    /// Names the default resolvers.
+    /// </summary>
+    public IReadOnlyList<string> Dns { get; init; } = [];
 
     /// <summary>
     /// The seed the addresses of the clients are spread with.

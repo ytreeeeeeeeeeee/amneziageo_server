@@ -1,3 +1,6 @@
+using AmneziaGeo.Server.Cli;
+using AmneziaGeo.Server.Cli.Commands;
+using AmneziaGeo.Server.Core.Tls;
 using AmneziaGeo.Server.Dal;
 using Microsoft.Data.Sqlite;
 
@@ -114,6 +117,70 @@ public sealed class DatabaseCheckTests : IDisposable
         File.WriteAllBytes(file, bytes);
 
         Assert.Equal("the database is damaged", DatabaseCheck.Inspect(file, DatabaseCheck.Newest()));
+    }
+
+    [Fact]
+    public void RestoreAcceptsAnOldBackupWithoutCatalogTables()
+    {
+        var file = Database("older.db", "20260901000000_Earlier");
+
+        Assert.True(DatabaseCheck.JudgeRestore(file, DatabaseCheck.Newest()).IsSound);
+    }
+
+    [Theory]
+    [InlineData("valid", true, "")]
+    [InlineData("missing", true, "backup-certificate-unavailable")]
+    [InlineData("bad-san", true, "backup-certificate-unavailable")]
+    [InlineData("bad-key", true, "backup-certificate-unavailable")]
+    [InlineData("missing", false, "")]
+    public void RestoreChecksTheCertificateAndKeyForAssignmentsOnly(string material, bool assigned, string expected)
+    {
+        var newest = DatabaseCheck.Newest();
+        var file = Database("catalog.db", newest);
+        var chain = Path.Combine(_folder.FullName, "leaf.pem");
+        var key = Path.Combine(_folder.FullName, "key.pem");
+        if (material != "missing")
+        {
+            var now = DateTimeOffset.UtcNow;
+            var host = material == "bad-san" ? "other.example.org" : "vpn.example.org";
+            var certificate = CertificateMaterial.Issue(host, [host], 1, now);
+            File.WriteAllText(chain, certificate.Chain);
+            File.WriteAllText(key, material == "bad-key" ? CertificateMaterial.Issue(host, [host], 1, now).PrivateKey : certificate.PrivateKey);
+        }
+
+        using (var connection = new SqliteConnection($"Data Source={file};Pooling=False"))
+        {
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = """
+                CREATE TABLE CertificateCatalog (Id INTEGER PRIMARY KEY, ChainPath TEXT, KeyPath TEXT);
+                CREATE TABLE CertificateBindings (CertificateId INTEGER, Transport TEXT, Address TEXT, Port INTEGER, ServerName TEXT);
+                INSERT INTO CertificateCatalog VALUES (17, $chain, $key);
+                """;
+            command.Parameters.AddWithValue("$chain", chain);
+            command.Parameters.AddWithValue("$key", key);
+            command.ExecuteNonQuery();
+            if (assigned)
+            {
+                command.CommandText = "INSERT INTO CertificateBindings VALUES(17, 'Tcp', '*', 8443, 'vpn.example.org')";
+                command.ExecuteNonQuery();
+            }
+        }
+
+        var verdict = DatabaseCheck.JudgeRestore(file, newest);
+        Assert.Equal(expected, verdict.Code);
+        Assert.Equal(DatabaseCheck.Sound, DatabaseCheck.Inspect(file, newest));
+        Assert.DoesNotContain(_folder.FullName, verdict.Message, StringComparison.Ordinal);
+        Assert.Equal(expected.Length == 0 ? 0 : 1, BackupCommands.Run(new Arguments(["backup", "check", file, "--restore"])));
+    }
+
+    [Fact]
+    public void RestoreRejectsANewerBackupMissingItsCatalogTables()
+    {
+        var newest = DatabaseCheck.Newest();
+        var file = Database("truncated-catalog.db", newest);
+
+        Assert.Equal(DatabaseCheck.Damaged, DatabaseCheck.JudgeRestore(file, newest).Code);
     }
 
     private string Database(string name, string migration)

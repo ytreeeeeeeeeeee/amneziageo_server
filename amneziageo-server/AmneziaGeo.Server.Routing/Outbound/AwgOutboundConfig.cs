@@ -76,4 +76,8 @@ public sealed record AwgOutboundConfig : OutboundConfig
     /// The obfuscation the tunnel carries.
     /// </summary>
     public ObfuscationSettings Obfuscation { get; init; } = new();
+
+    public string? CpsProfile { get; init; }
+
+    public override bool SupportsIpv6 => Mtu == 0 || Mtu >= ConfigRules.Ipv6MinMtu;
 }

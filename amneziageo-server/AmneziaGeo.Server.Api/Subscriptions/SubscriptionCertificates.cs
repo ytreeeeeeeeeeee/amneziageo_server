@@ -1,3 +1,6 @@
+using System.Net;
+using AmneziaGeo.Server.Api.Proxies;
+using AmneziaGeo.Server.Core.Tls;
 using System.Collections.Concurrent;
 using AmneziaGeo.Server.Api.Web;
 using AmneziaGeo.Server.Awg.Config;
@@ -21,6 +24,8 @@ public sealed class SubscriptionCertificates
     private readonly CertificateVerdicts _verdicts;
 
     private readonly ILogger<SubscriptionCertificates> _logger;
+    private readonly CertificateSelection? _selection;
+    private readonly ProxyCertificates? _proxies;
 
     private readonly ConcurrentDictionary<string, string> _said = new(StringComparer.OrdinalIgnoreCase);
 
@@ -32,13 +37,15 @@ public sealed class SubscriptionCertificates
         PanelSettings panel,
         WebOptions options,
         CertificateVerdicts verdicts,
-        ILogger<SubscriptionCertificates> logger)
+        ILogger<SubscriptionCertificates> logger, CertificateSelection? selection = null, ProxyCertificates? proxies = null)
     {
         _state = state;
         _panel = panel;
         _options = options;
         _verdicts = verdicts;
         _logger = logger;
+        _selection = selection;
+        _proxies = proxies;
     }
 
     /// <summary>
@@ -61,11 +68,20 @@ public sealed class SubscriptionCertificates
     /// <summary>
     /// Returns what keeps the subscriptions from answering a request at a host, and writes it down once.
     /// </summary>
-    public CertificateVerdict OnRequest(string host)
-    {
-        ArgumentNullException.ThrowIfNull(host);
+    public CertificateVerdict OnRequest(string host) => Report(host, _verdicts.Of(Chain(_state.Current), host));
 
-        var verdict = _verdicts.Of(Chain(_state.Current), host);
+    /// <summary>
+    /// Checks the certificate presented on the subscription connection.
+    /// </summary>
+    public CertificateVerdict OnRequest(HttpContext context)
+    {
+        var host = context.Request.Host.Host;
+        return Report(host, ListenerTls.Presented(context, _selection) is { } selected
+            ? _verdicts.Of(selected, host) : _verdicts.Of(Chain(_state.Current), host));
+    }
+
+    private CertificateVerdict Report(string host, CertificateVerdict verdict)
+    {
         var said = verdict.IsGood ? string.Empty : verdict.Fault + " " + verdict.Detail;
         if (_said.TryGetValue(host, out var before) && string.Equals(before, said, StringComparison.Ordinal))
         {
@@ -107,7 +123,7 @@ public sealed class SubscriptionCertificates
             return new CertificateVerdict(CertificateCheck.Missing, string.Empty);
         }
 
-        return _verdicts.Of(Chain(_state.Current), url.IdnHost);
+        return Verdict(Chain(_state.Current), url.IdnHost, url.Port);
     }
 
     /// <summary>
@@ -137,10 +153,10 @@ public sealed class SubscriptionCertificates
         var chain = Chain(settings);
         if (settings.Separate)
         {
-            return _verdicts.Of(chain, SubscriptionAnswer.Name(settings, _panel, string.Empty));
+            return Verdict(chain, SubscriptionAnswer.Name(settings, _panel, string.Empty), settings.Port);
         }
 
-        var verdict = _verdicts.Of(chain, string.Empty);
+        var verdict = CertificateVerdict.Good;
         foreach (var endpoint in endpoints.Where(one => one.IsEnabled).OrderBy(one => one.Id))
         {
             if (!verdict.IsGood)
@@ -148,9 +164,28 @@ public sealed class SubscriptionCertificates
                 break;
             }
 
-            verdict = _verdicts.Of(chain, SubscriptionAnswer.Name(settings, _panel, endpoint.Host));
+            verdict = Verdict(chain, SubscriptionAnswer.Name(settings, _panel, endpoint.Host), ConfigServices.Port(endpoint));
         }
 
-        return verdict;
+        return endpoints.Any(one => one.IsEnabled) ? verdict : _verdicts.Of(chain, string.Empty);
+    }
+
+    private CertificateVerdict Verdict(string chain, string host, int port)
+    {
+        if (_selection is not null)
+        {
+            var isIp = IPAddress.TryParse(host.Trim('[', ']'), out var address);
+            var name = isIp ? null : host;
+            var candidates = _selection.Candidates(TlsTransport.Tcp, port, address, name,
+                includeDefault: _proxies?.Pick(port, name) is null);
+            if (candidates.Count > 0)
+            {
+                return candidates.Select(certificate => certificate is null
+                        ? new CertificateVerdict(CertificateCheck.Missing, string.Empty) : _verdicts.Of(certificate, host))
+                    .FirstOrDefault(verdict => !verdict.IsGood, CertificateVerdict.Good);
+            }
+        }
+
+        return _verdicts.Of(chain, host);
     }
 }

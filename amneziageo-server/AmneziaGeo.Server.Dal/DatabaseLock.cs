@@ -6,7 +6,7 @@ namespace AmneziaGeo.Server.Dal;
 /// <summary>
 /// Keeps the other writers of the database out while a check and the writes it leads to run.
 /// </summary>
-internal static class DatabaseLock
+public static class DatabaseLock
 {
     /// <summary>
     /// Runs the work in a transaction that takes the write lock of the database at its start, or in the one already open.

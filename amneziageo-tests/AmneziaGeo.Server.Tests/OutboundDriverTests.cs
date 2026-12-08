@@ -36,10 +36,11 @@ public class OutboundDriverTests
 
         var state = await host.ApplyAsync(outbound, CancellationToken.None);
         var mended = await host.MendAsync(outbound, CancellationToken.None);
+        var reading = probes.Find(outbound);
         await host.WithdrawAsync(outbound, CancellationToken.None);
 
         Assert.Equal(carries, state.Carries);
-        Assert.Same(probes.Find(outbound), state.Probe);
+        Assert.Same(reading, state.Probe);
         Assert.Equal(42ul, state.RxBytes);
         Assert.True(mended);
         Assert.Equal(

@@ -1,16 +1,24 @@
-import { useState } from "react"
+import { useLayoutEffect, useState } from "react"
+import { EditorClose, useEditorExit } from "@/components/EditorExit"
+import type { EditorNavigation } from "@/components/EditorExit"
 import { complaint } from "@/api/auth"
 import { useClients } from "@/api/clients"
 import { useDnsCheck, useResolver } from "@/api/dns"
+import { useOutbounds } from "@/api/outbounds"
+import { useProxies } from "@/api/proxies"
 import { usePresets } from "@/api/presets"
 import { useTemplateDefaults, useTemplatePreview, useTemplates } from "@/api/templates"
-import type { Template, TemplateDraft, TemplatePreview } from "@/api/templates"
+import type { Template, TemplateDnsChoice, TemplateDraft, TemplatePreview } from "@/api/templates"
+import { TrafficLimitsFields } from "@/components/TrafficLimitsFields"
+import { useTrafficLimits } from "@/components/useTrafficLimits"
 import { AppCaption } from "@/components/AppMark"
 import { DnsOutcome, DnsPick, DnsServers } from "@/components/DnsField"
 import { choiceKey, lacksServers } from "@/components/dnsWords"
 import { EntryList } from "@/components/EntryList"
-import { Hinted, Line, Links, Part, Switch } from "@/components/fields"
-import { clientItems, presetItems } from "@/components/members"
+import { TemplateDnsField } from "@/components/TemplateDnsField"
+import { Help, Hinted, Line, Links, Part, Shown, Switch } from "@/components/fields"
+import { HeadActions } from "@/components/Section"
+import { clientItems, presetItems, proxyItems } from "@/components/members"
 import { ResolverTrouble } from "@/components/ResolverTrouble"
 import { troubleOf } from "@/components/trouble"
 import { danger, field, footer, label, primary, secondary } from "@/components/styles"
@@ -20,27 +28,47 @@ import { same } from "@/store/draftSlice"
 
 const slowAt = 12000
 const stopAt = 16000
+const activityLabels = {
+  save: "templates.busy",
+  refresh: "templates.refreshing",
+  reset: "templates.resetting",
+  duplicate: "templates.duplicating",
+} as const
 
 export function TemplateForm({
   start,
   held,
-  pending,
+  activity,
   error,
   onSave,
+  onCancel,
   onClose,
   onRemove,
+  onReset,
+  onRefresh,
+  onDuplicate,
+  fixedName = false,
+  readOnly = false,
 }: {
   start: TemplateDraft
   held?: Template
-  pending: boolean
+  activity?: keyof typeof activityLabels
   error: unknown
-  onSave: (draft: TemplateDraft) => void
+  onSave: (draft: TemplateDraft, leave: EditorNavigation) => void
+  onCancel: () => void
   onClose: () => void
   onRemove?: () => void
+  onReset?: () => void
+  onRefresh?: () => void
+  onDuplicate?: (leave: EditorNavigation) => void
+  fixedName?: boolean
+  readOnly?: boolean
 }) {
   const t = useText()
   const defaults = useTemplateDefaults().data
   const presets = usePresets().data ?? []
+  const proxies = useProxies()
+  const links = (useOutbounds().data ?? []).filter((one) => one.kind !== "local" && one.parentId == null)
   const templates = useTemplates().data ?? []
   const titles = new Map(templates.map((one): [number, string] => [one.id, one.name]))
   const members = clientItems(useClients().data ?? [], (one) =>
@@ -48,22 +76,66 @@ export function TemplateForm({
   )
   const resolver = useResolver(false).data
   const [draft, setDraft] = useState(start)
+  const limits = useTrafficLimits(start.limits)
   const [touched, setTouched] = useState(false)
-  const preview = useTemplatePreview(touched ? draft.entries : [], draft.standIns)
+  const pending = activity !== undefined
+  const missingGeoDns = [draft.routingDns.default, ...Object.values(draft.routingDns.overrides)]
+    .some((choice) => choice.mode === "custom" && !(choice.servers ?? []).some((value) => /[^,\s]/.test(value)))
+  const preview = useTemplatePreview(touched && !missingGeoDns ? draft.entries : [], draft.standIns, draft.routingDns)
   const found = preview.data ?? kept(held)
   const total = found === undefined || preview.isFetching ? null : found.total
   const heavy = total !== null && total > stopAt
-  const edited = !same(draft, start)
+  const edited = !same(draft, start) || limits.changed
+  const { leave, prompt } = useEditorExit(edited, pending)
   const check = useDnsCheck({ id: held?.id, template: draft })
   const lacking = lacksServers(draft.dnsMode, draft.dns, draft.standIns)
 
+  useLayoutEffect(() => {
+    if (!pending) {
+      return
+    }
+
+    const events = ["pointerdown", "click", "auxclick", "contextmenu", "submit", "keydown"]
+    const block = (event: Event) => {
+      event.preventDefault()
+      event.stopImmediatePropagation()
+    }
+    for (const event of events) {
+      document.addEventListener(event, block, true)
+    }
+    return () => {
+      for (const event of events) {
+        document.removeEventListener(event, block, true)
+      }
+    }
+  }, [pending])
+
   function put(change: Partial<TemplateDraft>) {
-    setDraft({ ...draft, ...change })
+    setDraft((current) => ({ ...current, ...change }))
   }
 
   function list(entries: string[]) {
     setTouched(true)
-    put({ entries })
+    const overrides = Object.fromEntries(Object.entries(draft.routingDns.overrides).filter(([entry]) => entries.includes(entry)))
+    put({ entries, routingDns: { ...draft.routingDns, overrides } })
+  }
+
+  function dnsDefault(choice: TemplateDnsChoice | undefined) {
+    if (choice) {
+      setTouched(true)
+      put({ routingDns: { ...draft.routingDns, default: choice } })
+    }
+  }
+
+  function dnsFor(entry: string, choice: TemplateDnsChoice | undefined) {
+    setTouched(true)
+    const overrides = { ...draft.routingDns.overrides }
+    if (choice) {
+      overrides[entry] = choice
+    } else {
+      delete overrides[entry]
+    }
+    put({ routingDns: { ...draft.routingDns, overrides } })
   }
 
   function stand(standIns: boolean) {
@@ -73,14 +145,28 @@ export function TemplateForm({
 
   return (
     <div className="mt-4 flex flex-col gap-4">
+      {onDuplicate && (
+        <HeadActions>
+          <button type="button" onClick={() => onDuplicate(leave)} disabled={pending} className={`h-10 ${secondary}`}>
+            {t("templates.duplicate")}
+          </button>
+        </HeadActions>
+      )}
+      <EditorClose onClose={onClose} pending={pending} />
+      {!pending && prompt}
+      <fieldset disabled={readOnly || pending} className="contents">
       <Part title={t("templates.partMain")}>
-        <Line
-          id="template-name"
-          caption={t("templates.name")}
-          value={draft.name}
-          onChange={(name) => put({ name })}
-          wide
-        />
+        {fixedName ? (
+          <Shown id="template-name" caption={t("templates.name")} value={t("clients.noTemplate")} wide />
+        ) : (
+          <Line
+            id="template-name"
+            caption={t("templates.name")}
+            value={draft.name}
+            onChange={(name) => put({ name })}
+            wide
+          />
+        )}
       </Part>
 
       <Part title={t("templates.partClients")}>
@@ -88,6 +174,7 @@ export function TemplateForm({
           <Links
             id="template-clients"
             value={draft.clients.map(String)}
+            fixed={fixedName ? start.clients.map(String) : undefined}
             items={members}
             placeholder={t("templates.addClient")}
             onChange={(keys) => put({ clients: keys.map(Number) })}
@@ -95,7 +182,43 @@ export function TemplateForm({
         </div>
       </Part>
 
-      <Part title={t("templates.partRouting")}>
+      <Part title={t("templates.partProxies")}>
+        <div className="sm:col-span-2">
+          <Switch id="template-proxy-failover" caption={t("templates.proxyFailover")}
+            value={draft.proxyFailover} onChange={(proxyFailover) => put({ proxyFailover })} disabled={readOnly} />
+        </div>
+        <div className="sm:col-span-2">
+          <Links
+            id="template-proxies"
+            value={draft.proxyIds.map(String)}
+            items={proxyItems(proxies.data ?? [])}
+            placeholder={t("templates.addProxy")}
+            orderLabels={[t("templates.proxyEarlier"), t("templates.proxyLater")]}
+            onChange={(keys) => put({ proxyIds: keys.map(Number) })}
+          />
+          {proxies.error !== null && <div className="mt-2 text-sm text-alarm">{t(complaint(proxies.error))}</div>}
+        </div>
+      </Part>
+
+      <Part title={
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          {t("templates.partRouting")}
+          {onRefresh && (
+            <div className="flex items-center gap-2">
+              {activity === "refresh" ? (
+                <span className={`inline-flex items-center gap-2 ${secondary}`}><Spinner />{t("templates.refreshing")}</span>
+              ) : (
+                <button type="button" className={secondary} onClick={onRefresh}>{t("templates.refresh")}</button>
+              )}
+              <Help text={t("templates.refreshHint")} />
+            </div>
+          )}
+        </div>
+      }>
+        <div className="sm:col-span-2">
+          <TemplateDnsField id="template-geo-dns" choice={draft.routingDns.default}
+                            links={links} onChange={dnsDefault} disabled={draft.standIns} />
+        </div>
         <div className="sm:col-span-2">
           <div className="flex items-baseline justify-between gap-3">
             <label className={label} htmlFor="template-entries">
@@ -120,6 +243,12 @@ export function TemplateForm({
               placeholder={draft.entries.length === 0 ? (defaults?.allowedIps.join(", ") ?? "") : ""}
               onChange={list}
               standIns={draft.standIns}
+              manual
+              rowControl={(entry) => (
+                <TemplateDnsField id={`template-geo-dns-${draft.entries.indexOf(entry)}`}
+                                  choice={draft.routingDns.overrides[entry]} links={links}
+                                  onChange={(choice) => dnsFor(entry, choice)} inherit disabled={draft.standIns} />
+              )}
             />
           </div>
         </div>
@@ -171,6 +300,10 @@ export function TemplateForm({
         </div>
       </Part>
 
+      <Part title={t("trafficLimits.title")}>
+        <TrafficLimitsFields id="template-limits" input={limits.input} onChange={limits.setInput} faults={limits.faults} />
+      </Part>
+
       <Part title={t("templates.partNetwork")}>
         <DnsPick
           id="template-dns-mode"
@@ -210,28 +343,51 @@ export function TemplateForm({
         />
       </Part>
 
+      </fieldset>
+
       {error !== null && error !== undefined && <div className="text-sm text-alarm">{t(complaint(error))}</div>}
 
       <div className={footer}>
+        {activity ? (
+          <span role="status" className={`inline-flex items-center gap-2 ${primary}`}>
+            <Spinner />
+            {t(activityLabels[activity])}
+          </span>
+        ) : <>
+        {onReset !== undefined && !readOnly && (
+          <button type="button" onClick={onReset} className={`mr-auto ${secondary}`}>
+            {t("templates.reset")}
+          </button>
+        )}
+        {readOnly ? (
+          <button type="button" onClick={onClose} className={secondary}>{t("action.backToList")}</button>
+        ) : (<>
+
         {onRemove !== undefined && (
           <button type="button" onClick={onRemove} className={`mr-auto ${danger}`}>
             {t("templates.remove")}
           </button>
         )}
-        <button type="button" onClick={onClose} disabled={!edited || pending} className={secondary}>
+        <button type="button" onClick={onCancel} disabled={!edited} className={secondary}>
           {t("templates.cancel")}
         </button>
         <button
           type="button"
-          onClick={() => onSave(draft)}
-          disabled={!edited || pending || preview.isFetching || heavy || lacking || draft.name.trim().length === 0}
+          onClick={() => onSave({ ...draft, limits: limits.value }, leave)}
+          disabled={!edited || preview.isFetching || heavy || lacking || missingGeoDns || !limits.valid || draft.name.trim().length === 0}
           className={primary}
         >
-          {pending ? t("templates.busy") : t("templates.save")}
+          {t("templates.save")}
         </button>
+        </>)}
+        </>}
       </div>
     </div>
   )
+}
+
+function Spinner() {
+  return <span aria-hidden="true" className="size-4 shrink-0 rounded-full border-2 border-current border-r-transparent motion-safe:animate-spin" />
 }
 
 function Maybe({

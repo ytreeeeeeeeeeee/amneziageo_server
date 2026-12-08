@@ -2,9 +2,12 @@ import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { client } from "./client"
 
 export interface ExchangePlan {
+  newBalancers?: string[]
+  replacedBalancers?: string[]
+  newEntries: string[]
+  replacedEntries: string[]
   newRules: string[]
   replacedRules: string[]
-  replacesBasic: boolean
   newPresets: string[]
   replacedPresets: string[]
   newSources: string[]
@@ -14,7 +17,7 @@ export interface ExchangePlan {
   detached: string[]
   doc: {
     rules: { name: string }[]
-    basic: { direct: string[]; block: string[] }
+    entries: { name: string }[]
     presets: { name: string }[]
     sources: { name: string }[]
   }
@@ -23,7 +26,6 @@ export interface ExchangePlan {
 export interface ExchangeAnswer {
   added: string[]
   replaced: string[]
-  basicReplaced: boolean
   refused: string[]
   detached: string[]
 }
@@ -72,8 +74,10 @@ export function useRoutingApply() {
       return answer.data
     },
     onSuccess: async () => {
-      await keep.invalidateQueries({ queryKey: ["rules"] })
+      await keep.invalidateQueries({ queryKey: ["traffic-rules"] })
+      await keep.invalidateQueries({ queryKey: ["routing-entries"] })
       await keep.invalidateQueries({ queryKey: ["presets"] })
+      await keep.invalidateQueries({ queryKey: ["balancers"] })
       await keep.invalidateQueries({ queryKey: ["geo"] })
     },
   })

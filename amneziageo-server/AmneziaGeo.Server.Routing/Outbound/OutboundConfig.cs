@@ -10,6 +10,33 @@ public abstract record OutboundConfig
     /// </summary>
     public long Id { get; init; }
 
+    public long? ParentId { get; init; }
+
+    public long? ProxyId { get; init; }
+
+    public string ProxyToken { get; init; } = string.Empty;
+
+    public OutboundProxyLink? ProxyLink { get; init; }
+
+    public OutboundDiscovery Discovery { get; init; } = new();
+
+    public const string ConfiguredProxy = "configured";
+    public const string ConflictingProxy = "conflict";
+
+    public string? UsageProxy { get; init; }
+
+    public string? ActiveProxy => (UsageProxy ?? Discovery.Active) is ConfiguredProxy ? null : UsageProxy ?? Discovery.Active;
+
+    public OutboundOffer? OfferedProxy => ActiveProxy is { Length: > 0 } selected
+        ? Discovery.Offers.FirstOrDefault(one => one.Id == selected && one.Compatible)
+        : null;
+
+    public bool UsesProxy => ActiveProxy is { } active ? active.Length > 0 : OutboundKind.HasProxy(Kind);
+
+    public OutboundProxyLink? CarrierLink => ActiveProxy is null ? ProxyLink : OfferedProxy?.WebSocket;
+
+    public string CarrierToken => ActiveProxy is null ? ProxyToken : OfferedProxy?.Credential ?? string.Empty;
+
     /// <summary>
     /// The name other routing settings use to refer to this outbound.
     /// </summary>
@@ -96,3 +123,5 @@ public abstract record OutboundConfig
     /// </summary>
     public DateTimeOffset UpdatedUtc { get; init; }
 }
+
+public sealed record OutboundProxyLink(string Url, string ServerName, string Pin);

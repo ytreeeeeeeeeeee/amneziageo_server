@@ -10,8 +10,6 @@ namespace AmneziaGeo.Server.Routing.Dns;
 /// </summary>
 public sealed class DnsResolver
 {
-    private const int QuietLimit = 4096;
-
     private readonly IDnsUpstream _upstream;
 
     private readonly DnsCache _cache;
@@ -32,11 +30,9 @@ public sealed class DnsResolver
 
     private readonly Func<IPAddress, DomainMatcher?>? _standing;
 
-    private readonly IDnsRelay? _relay;
+    private readonly DnsRoutes? _routes;
 
     private readonly Lock _sync = new();
-
-    private readonly Dictionary<IPAddress, long> _quiet = [];
 
     private RoutePlan? _seen;
 
@@ -56,9 +52,9 @@ public sealed class DnsResolver
         Action<IPAddress?, DnsMessage>? heard = null,
         DnsStandIns? standIns = null,
         Func<IPAddress, DomainMatcher?>? standing = null,
-        IDnsRelay? relay = null)
+        DnsRoutes? routes = null)
     {
-        _relay = relay;
+        _routes = routes;
         _upstream = upstream;
         _cache = cache;
         _sets = sets;
@@ -78,21 +74,9 @@ public sealed class DnsResolver
         AnswerAsync(question, stream, null, ct);
 
     /// <summary>
-    /// Returns the answer to send back to a client, or null when the question is not one.
+    /// Answers a client question.
     /// </summary>
-    public Task<byte[]?> AnswerAsync(ReadOnlyMemory<byte> question, bool stream, IPAddress? client, CancellationToken ct) =>
-        AnswerAsync(question, stream, client, null, ct);
-
-    /// <summary>
-    /// Returns the answer to send back to a client, the one of the private name server it asked when it asked one, or
-    /// null when the question is not one.
-    /// </summary>
-    public async Task<byte[]?> AnswerAsync(
-        ReadOnlyMemory<byte> question,
-        bool stream,
-        IPAddress? client,
-        IPAddress? server,
-        CancellationToken ct)
+    public async Task<byte[]?> AnswerAsync(ReadOnlyMemory<byte> question, bool stream, IPAddress? client, CancellationToken ct)
     {
         var asked = DnsMessage.Read(question.Span);
         if (asked is null || asked.IsResponse)
@@ -101,24 +85,25 @@ public sealed class DnsResolver
         }
 
         _state.Asked();
-        if (server is not null && _relay is { } relay && !Quiet(server))
+        var selected = _routes?.Select(asked.Question, client);
+        if (selected?.Way.Fault is not null)
         {
-            var relayed = await RelayAsync(relay, question, stream, client, server, asked, ct).ConfigureAwait(false);
-            if (relayed is not null)
-            {
-                return relayed;
-            }
+            _state.Lost();
+
+            return DnsMessage.Refusal(question.Span, DnsMessage.ServerFailure);
         }
 
-        var held = _cache.Take(asked.Question, asked.Type, asked.Id);
+        var held = _cache.Take(asked.Question, asked.Type, asked.Id, selected?.Key ?? string.Empty);
         if (held is not null)
         {
             _state.Held();
 
-            return await TellAsync(question, stream, client, asked, held, DnsMessage.Read(held), ct).ConfigureAwait(false);
+            return await TellAsync(question, stream, client, asked, held, DnsMessage.Read(held), ct, selected?.Key ?? string.Empty).ConfigureAwait(false);
         }
 
-        var answer = await _upstream.AskAsync(question, stream, ct).ConfigureAwait(false);
+        var answer = selected is null
+            ? await _upstream.AskAsync(question, stream, ct).ConfigureAwait(false)
+            : await _routes!.AskAsync(selected, question, stream, ct).ConfigureAwait(false);
         if (answer is null)
         {
             _state.Lost();
@@ -132,78 +117,9 @@ public sealed class DnsResolver
             return Carried(question, stream, answer);
         }
 
-        _cache.Keep(read.Question, read.Type, answer, Lifetime(read));
+        _cache.Keep(read.Question, read.Type, answer, Lifetime(read), selected?.Key ?? string.Empty);
 
-        return await TellAsync(question, stream, client, asked, answer, read, ct).ConfigureAwait(false);
-    }
-
-    // Returns the answer of the private name server the client asked, kept out of the cache and handed on as an answer
-    // of the upstreams is, or null when it gave none.
-    private async Task<byte[]?> RelayAsync(
-        IDnsRelay relay,
-        ReadOnlyMemory<byte> question,
-        bool stream,
-        IPAddress? client,
-        IPAddress server,
-        DnsMessage asked,
-        CancellationToken ct)
-    {
-        var answer = await relay.AskAsync(server, question, stream, ct).ConfigureAwait(false);
-        if (answer is null)
-        {
-            Hush(server);
-
-            return null;
-        }
-
-        var read = DnsMessage.Read(answer);
-
-        return read is { Code: 0 }
-            ? await TellAsync(question, stream, client, asked, answer, read, ct).ConfigureAwait(false)
-            : Carried(question, stream, answer);
-    }
-
-    // Tells whether a private name server that gave no answer is passed over still.
-    private bool Quiet(IPAddress server)
-    {
-        var now = Environment.TickCount64;
-        lock (_sync)
-        {
-            if (!_quiet.TryGetValue(server, out var until))
-            {
-                return false;
-            }
-
-            if (now < until)
-            {
-                return true;
-            }
-
-            _quiet.Remove(server);
-
-            return false;
-        }
-    }
-
-    // Passes over a private name server that gave no answer for a while.
-    private void Hush(IPAddress server)
-    {
-        var now = Environment.TickCount64;
-        lock (_sync)
-        {
-            if (_quiet.Count >= QuietLimit)
-            {
-                foreach (var gone in _quiet.Where(pair => pair.Value <= now).Select(pair => pair.Key).ToArray())
-                {
-                    _quiet.Remove(gone);
-                }
-            }
-
-            if (_quiet.Count < QuietLimit)
-            {
-                _quiet[server] = now + (DnsDefaults.QuietSeconds * 1000L);
-            }
-        }
+        return await TellAsync(question, stream, client, asked, answer, read, ct, selected?.Key ?? string.Empty).ConfigureAwait(false);
     }
 
     // Returns the answer as the asking side takes it: whole over a stream, within the size of a datagram otherwise.
@@ -219,10 +135,11 @@ public sealed class DnsResolver
         DnsMessage asked,
         byte[] answer,
         DnsMessage? read,
-        CancellationToken ct)
+        CancellationToken ct,
+        string scope = "")
     {
         Heard(client, read);
-        var stood = Stood(question.Span, client, asked, read, out var waiting);
+        var stood = Stood(question.Span, client, asked, read, out var waiting, scope);
         await LandAsync(read, waiting, ct).ConfigureAwait(false);
 
         return stood ?? Carried(question, stream, answer);
@@ -230,7 +147,7 @@ public sealed class DnsResolver
 
     // Returns the answer with the stand-in address of the name, an empty one for the other kinds of addresses, or
     // null when the client is answered as it is.
-    private byte[]? Stood(ReadOnlySpan<byte> question, IPAddress? client, DnsMessage asked, DnsMessage? read, out bool waiting)
+    private byte[]? Stood(ReadOnlySpan<byte> question, IPAddress? client, DnsMessage asked, DnsMessage? read, out bool waiting, string scope)
     {
         waiting = false;
         if (_standIns is null
@@ -254,7 +171,7 @@ public sealed class DnsResolver
             return null;
         }
 
-        var address = _standIns.Take(asked.Question, real, out waiting);
+        var address = _standIns.Take(asked.Question, real, out waiting, scope);
 
         return DnsMessage.Single(question, address, StandInLife(read));
     }

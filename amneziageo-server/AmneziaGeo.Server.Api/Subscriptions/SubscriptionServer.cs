@@ -1,3 +1,5 @@
+using System.Net;
+using AmneziaGeo.Server.Core.Tls;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using AmneziaGeo.Server.Api.Web;
@@ -32,6 +34,22 @@ public sealed class SubscriptionServer : IHostedService, IAsyncDisposable
 
     private WebApplication? _app;
 
+    private volatile Func<int, bool>? _shared;
+
+    private volatile bool _sharedChanging;
+
+    /// <summary>
+    /// Reads ports held by the shared listener.
+    /// </summary>
+    public void ShareWith(Func<int, bool> reader) => _shared = reader;
+
+    /// <summary>
+    /// Reserves shared ports during a listener change.
+    /// </summary>
+    public void ChangingShared(bool changing) => _sharedChanging = changing;
+
+    private readonly CertificateSelection? _selection;
+
     /// <summary>
     /// ctor
     /// </summary>
@@ -42,8 +60,9 @@ public sealed class SubscriptionServer : IHostedService, IAsyncDisposable
         WebOptions options,
         ILogger<SubscriptionServer> logger,
         AnswerSlots? slots = null,
-        SubscriptionCertificates? certificates = null)
+        SubscriptionCertificates? certificates = null, CertificateSelection? selection = null)
     {
+        _selection = selection;
         _scopes = scopes;
         _state = state;
         _panel = panel;
@@ -103,7 +122,13 @@ public sealed class SubscriptionServer : IHostedService, IAsyncDisposable
         {
             var before = _state.Current;
             _state.Current = settings;
-            if (!settings.Rebinds(before) && _state.Fault.Length == 0)
+            var shared = await SharedAsync(settings.Port, ct).ConfigureAwait(false);
+            if (_app is not null && shared)
+            {
+                await HaltAsync().ConfigureAwait(false);
+            }
+
+            if (!settings.Rebinds(before) && _state.Fault.Length == 0 && (shared || !settings.IsEnabled || !settings.Separate || settings.Port == _panel.Port || _app is not null))
             {
                 return string.Empty;
             }
@@ -139,12 +164,12 @@ public sealed class SubscriptionServer : IHostedService, IAsyncDisposable
     private async Task<string> ServeAsync(SubscriptionSettings settings)
     {
         await HaltAsync().ConfigureAwait(false);
-        if (!settings.IsEnabled || !settings.Separate || settings.Port == _panel.Port)
+        if (!settings.IsEnabled || !settings.Separate || settings.Port == _panel.Port || await SharedAsync(settings.Port, CancellationToken.None).ConfigureAwait(false))
         {
             return string.Empty;
         }
 
-        if (Chain(settings).Length == 0)
+        if (!HasCertificate(settings))
         {
             _logger.LogWarning("the subscriptions stay off port {Port}: neither they nor the panel hold a certificate", settings.Port);
 
@@ -181,6 +206,63 @@ public sealed class SubscriptionServer : IHostedService, IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Releases the port served by a shared listener.
+    /// </summary>
+    public async Task ReleaseSharedAsync(CancellationToken ct)
+    {
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (_app is not null && await WantedSharedAsync(_state.Current.Port, ct).ConfigureAwait(false))
+            {
+                await HaltAsync().ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    private async Task<bool> SharedAsync(int port, CancellationToken ct)
+    {
+        return !_sharedChanging && _shared is { } reader ? reader(port) : await WantedSharedAsync(port, ct).ConfigureAwait(false);
+    }
+
+    private async Task<bool> WantedSharedAsync(int port, CancellationToken ct)
+    {
+        using var scope = _scopes.CreateScope();
+        return await scope.ServiceProvider.GetRequiredService<ConfigStore>().ServesAsync(port, ct).ConfigureAwait(false)
+            || await scope.ServiceProvider.GetRequiredService<TransportProxyStore>().ServesAsync(port, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Restores the subscription listener after ownership changes.
+    /// </summary>
+    public async Task<string> RestoreSharedAsync(CancellationToken ct)
+    {
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var settings = _state.Current;
+            var own = settings.IsEnabled && settings.Separate && settings.Port != _panel.Port && HasCertificate(settings)
+                && !await SharedAsync(settings.Port, ct).ConfigureAwait(false);
+            if ((_app is not null) == own)
+            {
+                _state.Fault = string.Empty;
+                return string.Empty;
+            }
+
+            _state.Fault = await ServeAsync(settings).ConfigureAwait(false);
+            return _state.Fault;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
     private WebApplication Build(SubscriptionSettings settings)
     {
         var certificate = WebCertificate.Of(Chain(settings), Key(settings));
@@ -194,17 +276,17 @@ public sealed class SubscriptionServer : IHostedService, IAsyncDisposable
             kestrel.AddServerHeader = false;
             foreach (var port in plan.AnyPorts)
             {
-                kestrel.ListenAnyIP(port, listen => Listening.Secure(listen, certificate));
+                kestrel.ListenAnyIP(port, listen => Listening.Secure(listen, certificate, port: port, selection: _selection, allowPlain: false));
             }
 
             foreach (var point in plan.Points)
             {
-                kestrel.Listen(point, listen => Listening.Secure(listen, certificate));
+                kestrel.Listen(point, listen => Listening.Secure(listen, certificate, port: point.Port, selection: _selection, allowPlain: false));
             }
         });
 
         var app = builder.Build();
-        app.Run(context => _certificates?.OnRequest(context.Request.Host.Host).IsGood == false
+        app.Run(context => _certificates?.OnRequest(context).IsGood == false
             ? Unanswered(context)
             : _slots.AnswerAsync(() => SubscriptionAnswer.WriteAsync(context, _state.Current, _scopes), context.RequestAborted));
 
@@ -218,6 +300,9 @@ public sealed class SubscriptionServer : IHostedService, IAsyncDisposable
 
         return Task.CompletedTask;
     }
+
+    private bool HasCertificate(SubscriptionSettings settings) => Chain(settings).Length > 0
+        || _selection?.Has(TlsTransport.Tcp, new IPEndPoint(IPAddress.Any, settings.Port)) == true;
 
     private string Chain(SubscriptionSettings settings) =>
         settings.Certificate.Length > 0 ? settings.Certificate : Listening.Chain(_options, _panel);

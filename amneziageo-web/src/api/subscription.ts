@@ -12,6 +12,7 @@ export interface SubscriptionDraft {
   certificate: string
   certificateKey: string
   updateHours: number
+  linkedRefreshMinutes: number
   title: string
 }
 
@@ -55,6 +56,7 @@ export function draftOf(one: Subscription): SubscriptionDraft {
     certificate: one.certificate,
     certificateKey: one.certificateKey,
     updateHours: one.updateHours,
+    linkedRefreshMinutes: one.linkedRefreshMinutes ?? 15,
     title: one.title,
   }
 }

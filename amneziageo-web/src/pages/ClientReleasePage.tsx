@@ -8,6 +8,7 @@ import {
   channelWords,
   channels,
   createRelease,
+  deviceWord,
   dropReleaseFile,
   fileFault,
   isVersion,
@@ -21,6 +22,7 @@ import {
 import type { FileFault, ReleaseChannel, ReleaseDetails, ReleaseSlot } from "@/api/clientUpdates"
 import { useFailure } from "@/api/failure"
 import { useTail } from "@/components/crumbs"
+import { useEditorExit } from "@/components/EditorExit"
 import { Line, Part, Pick, Shown } from "@/components/fields"
 import { card, fieldBox, footer, primary, quiet, secondary } from "@/components/styles"
 import { bytes } from "@/format"
@@ -75,7 +77,7 @@ function ReleaseForm({ held }: { held: ReleaseDetails | null }) {
   const [fault, setFault] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const typed = isVersion(version)
-  const slots = slotsOf(typed ? version : "x.x.x.x")
+  const slots = slotsOf(typed ? version : "x.x.x.x", made?.files ?? [])
   const first = params.get("archive") === "1"
 
   useTail([{ label: made === null ? t("releases.newTitle") : shownTag(made.release.tag) }])
@@ -84,7 +86,9 @@ function ReleaseForm({ held }: { held: ReleaseDetails | null }) {
   const archiveWrong = archive !== null && !archive.name.toLowerCase().endsWith(".zip")
   const change = made === null ? null : changeOf(made, channel, description, from, slots, picked)
   const chosen = Object.keys(picked).length > 0 || archive !== null
-  const edited = chosen || dropped.length > 0 || change !== null
+  const edited = chosen || dropped.length > 0 || change !== null ||
+    (made === null && (version !== "" || channel !== "stable" || description !== ""))
+  const { leave, prompt } = useEditorExit(edited, busy)
   const ready =
     !busy && typed && wrong.every((one) => one === null) && !archiveWrong && (made === null ? chosen : edited)
 
@@ -125,7 +129,6 @@ function ReleaseForm({ held }: { held: ReleaseDetails | null }) {
     setFaults({})
     const refused: Record<string, string> = {}
     let now = made
-    let broke = false
     try {
       if (now === null) {
         now = await createRelease(version, channel, description.trim())
@@ -137,6 +140,7 @@ function ReleaseForm({ held }: { held: ReleaseDetails | null }) {
 
       for (const name of dropped) {
         now = await dropReleaseFile(now.release.tag, name)
+        setDropped((names) => names.filter((one) => one !== name))
       }
 
       setDropped([])
@@ -167,20 +171,37 @@ function ReleaseForm({ held }: { held: ReleaseDetails | null }) {
       }
 
       setPicked(left)
-      setMade(now)
       setFaults(refused)
+      if (Object.keys(refused).length === 0) {
+        restore(now)
+        if (held === null) {
+          const path = releasePage(`${encodeURIComponent(now.release.tag)}/edit`)
+          leave(() => navigate(path, { replace: true }))
+        }
+      }
     } catch (error) {
-      broke = true
       setFault(refusal(t, error))
     } finally {
-      setBusy(false)
+      setMade(now)
+      if (now !== null) {
+        queryClient.setQueryData(["client-releases", "tag", now.release.tag], now)
+      }
       await queryClient.invalidateQueries({ queryKey: ["client-releases"] })
       await queryClient.invalidateQueries({ queryKey: ["client-updates"] })
+      setBusy(false)
     }
+  }
 
-    if (!broke && Object.keys(refused).length === 0) {
-      navigate(back)
-    }
+  function restore(saved: ReleaseDetails | null) {
+    setVersion(saved?.release.version ?? "")
+    setChannel(saved?.release.channel ?? "stable")
+    setDescription(saved?.release.description ?? "")
+    setFrom(startsOf(saved))
+    setPicked({})
+    setDropped([])
+    setArchive(null)
+    setFaults({})
+    setFault(null)
   }
 
   const archivePart = (
@@ -208,6 +229,10 @@ function ReleaseForm({ held }: { held: ReleaseDetails | null }) {
 
   return (
     <div className="mt-4 flex flex-col gap-4">
+      <div className="flex justify-end">
+        <button type="button" className={secondary} disabled={busy} onClick={() => navigate(back)}>{t("action.close")}</button>
+      </div>
+      {prompt}
       <Part title={t("releases.partRelease")}>
         {made === null ? (
           <Line
@@ -253,18 +278,17 @@ function ReleaseForm({ held }: { held: ReleaseDetails | null }) {
             const kept = made?.files.find((one) => one.name === slot.name)
             const file = picked[at]
             const gone = kept !== undefined && dropped.includes(slot.name)
+            const devices = deviceWord(slot.name)
 
             return (
               <div
                 key={slot.name}
                 className="flex flex-wrap items-center gap-x-3 gap-y-1.5 py-2 md:grid md:grid-cols-[minmax(0,1fr)_auto_11rem_13rem]"
               >
-                <span
-                  className={`min-w-0 basis-full truncate font-mono text-xs ${gone ? "text-faint line-through" : "text-ink"}`}
-                  title={slot.name}
-                >
-                  {slot.name}
-                </span>
+                <div className={`min-w-0 basis-full ${gone ? "text-faint line-through" : "text-ink"}`}>
+                  {devices !== null && <div className="text-xs">{t(devices)}</div>}
+                  <div className="truncate font-mono text-xs text-muted" title={slot.name}>{slot.name}</div>
+                </div>
                 <div className="flex items-center gap-2">
                   <Chooser
                     caption={t("releases.pick")}
@@ -312,7 +336,7 @@ function ReleaseForm({ held }: { held: ReleaseDetails | null }) {
       {fault !== null && <div className="text-sm text-alarm">{fault}</div>}
 
       <div className={footer}>
-        <button type="button" className={secondary} disabled={busy} onClick={() => navigate(back)}>
+        <button type="button" className={secondary} disabled={busy || !edited} onClick={() => restore(made)}>
           {t("settings.cancel")}
         </button>
         <button type="button" className={primary} disabled={!ready} onClick={() => void confirm()}>

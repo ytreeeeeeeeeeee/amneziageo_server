@@ -99,8 +99,6 @@ public sealed class DnsStore
     {
         IsEnabled = row.IsEnabled,
         Port = row.Port,
-        Upstreams = Parts(row.Upstreams),
-        Outbound = row.Outbound,
         Listen = Parts(row.Listen),
         NameMinutes = row.NameMinutes,
         CacheSize = row.CacheSize,
@@ -114,8 +112,6 @@ public sealed class DnsStore
     {
         row.IsEnabled = settings.IsEnabled;
         row.Port = settings.Port;
-        row.Upstreams = string.Join(",", settings.Upstreams);
-        row.Outbound = settings.Outbound;
         row.Listen = string.Join(",", settings.Listen);
         row.NameMinutes = settings.NameMinutes;
         row.CacheSize = settings.CacheSize;

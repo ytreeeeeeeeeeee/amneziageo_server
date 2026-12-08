@@ -62,6 +62,11 @@ public sealed class UpdatesOptions
     public string CertificateKey { get; set; } = string.Empty;
 
     /// <summary>
+    /// The catalog of certificate material and listener assignments.
+    /// </summary>
+    public string CertificateCatalog { get; set; } = string.Empty;
+
+    /// <summary>
     /// Returns the file the token is kept in.
     /// </summary>
     public string TokenPath => TokenFile.Length > 0 ? TokenFile : System.IO.Path.Combine(Etc, "token");

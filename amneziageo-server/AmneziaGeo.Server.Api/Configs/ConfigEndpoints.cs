@@ -1,3 +1,4 @@
+using AmneziaGeo.Server.Api.Proxies;
 using System.Security.Cryptography;
 using AmneziaGeo.Server.Api.Auth;
 using AmneziaGeo.Server.Api.Firewall;
@@ -16,7 +17,7 @@ namespace AmneziaGeo.Server.Api.Configs;
 /// <summary>
 /// The routes the server endpoints are managed through.
 /// </summary>
-public static class ConfigEndpoints
+public static partial class ConfigEndpoints
 {
     /// <summary>
     /// Maps the endpoint management routes.
@@ -28,8 +29,11 @@ public static class ConfigEndpoints
         reading.MapGet("/{id:long}", FindAsync);
 
         var writing = routes.MapGroup("/api/configs").RequireScope(Scopes.ManageInterfaces);
+        writing.AddEndpointFilter<UdpChangesFilter>();
         writing.MapGet("/draft", DraftAsync);
+        writing.MapPost("/ipv6", Ipv6Async);
         writing.MapPost("/keys", Keys);
+        writing.MapPost("/cps/quic", QuicProfile);
         writing.MapPost("/preshared", Preshared);
         writing.MapPost("/import", Import);
         writing.MapPost("/", AddAsync);
@@ -39,6 +43,10 @@ public static class ConfigEndpoints
         writing.MapPost("/{id:long}/open", OpenAsync);
         writing.MapPost("/{id:long}/default", DefaultAsync);
         writing.MapPut("/{id:long}", ChangeAsync);
+        writing.MapPost("/{id:long}/preview", PreviewAsync);
+        writing.MapGet("/{id:long}/pending", PendingAsync);
+        writing.MapPost("/{id:long}/pending/apply", ApplyPendingAsync);
+        writing.MapDelete("/{id:long}/pending", CancelPendingAsync);
         writing.MapDelete("/{id:long}", RemoveAsync);
 
         return routes;
@@ -49,7 +57,7 @@ public static class ConfigEndpoints
         var found = await store.ListAsync(ct).ConfigureAwait(false);
         var secrets = Secrets(context);
 
-        return Results.Ok(found.Select(config => ConfigAnswers.Config(config, secrets)).ToArray());
+        return Results.Ok(found.Select(config => Describe(config, secrets, found)).ToArray());
     }
 
     private static async Task<IResult> FindAsync(long id, HttpContext context, ConfigStore store, CancellationToken ct)
@@ -58,7 +66,7 @@ public static class ConfigEndpoints
 
         return found is null
             ? Refuse(StatusCodes.Status404NotFound, "unknown-config", $"there is no endpoint under the number {id}")
-            : Results.Ok(ConfigAnswers.Config(found, Secrets(context)));
+            : Results.Ok(Describe(found, Secrets(context), await store.ListAsync(ct).ConfigureAwait(false)));
     }
 
     private static async Task<IResult> DraftAsync(
@@ -67,19 +75,25 @@ public static class ConfigEndpoints
         ConfigStore store,
         PanelStore panels,
         WebOptions options,
+        IIpv6Probe ipv6,
         CancellationToken ct)
     {
         var wanted = string.IsNullOrWhiteSpace(name) ? "awg0" : name.Trim();
-        var fresh = ConfigDefaults.Fresh(wanted);
+        var endpoints = await store.ListAsync(ct).ConfigureAwait(false);
+        var address = ConfigSubnets.Suggest(endpoints);
+        var fresh = ConfigDefaults.Fresh(wanted) with { Address = address is null ? [] : [address] };
         var port = await store.FreePortAsync(fresh.ListenPort, ct).ConfigureAwait(false);
         var host = ConfigHosts.Guess(
-            await store.ListAsync(ct).ConfigureAwait(false),
+            endpoints,
             await panels.ReadAsync(ct).ConfigureAwait(false),
             options.CertificateRoot,
             context.Request.Host.Host,
             PanelChoices.Addresses());
 
-        return Results.Ok(ConfigAnswers.Config(fresh with { ListenPort = port, Host = host }, true));
+        var reach = await ipv6.CheckAsync(ct).ConfigureAwait(false);
+        var plan = ConfigIpv6.Refresh(fresh.Address, string.Empty, reach.Available,
+            await Ipv6ReservedAsync(store, null, ct).ConfigureAwait(false));
+        return Results.Ok(ConfigAnswers.Config(fresh with { ListenPort = port, Host = host, Address = plan.Address, Ipv6AutoAddress = plan.AutomaticAddress }, true));
     }
 
     private static IResult Keys()
@@ -89,17 +103,26 @@ public static class ConfigEndpoints
         return Results.Ok(new KeyPairResponse(pair.PrivateKey, pair.PublicKey));
     }
 
+    internal static IResult QuicProfile() => Results.Ok(new { I1 = QuicSignature.Create() });
+
     private static IResult Preshared() =>
         Results.Ok(new KeyResponse(Convert.ToBase64String(RandomNumberGenerator.GetBytes(Curve25519.KeySize))));
 
-    private static IResult Import(ConfigImportRequest request)
+    private static async Task<IResult> Import(ConfigImportRequest request, AppDbContext db, CancellationToken ct)
     {
         var name = (request.Name ?? string.Empty).Trim();
-        var result = ConfigImport.Read(request.Text, name.Length > 0 ? name : "awg0");
-
-        return result.Config is null
-            ? Refuse(StatusCodes.Status400BadRequest, result.Fault!.Code, result.Fault.Message)
-            : Results.Ok(ConfigAnswers.Config(result.Config, true));
+        var result = ConfigImport.Read(request.Text, name);
+        if (result.Config is not { } config)
+        {
+            return Refuse(StatusCodes.Status400BadRequest, result.Fault!.Code, result.Fault.Message);
+        }
+        if (name.Length == 0)
+        {
+            config = config with { Name = InterfaceNames.Suggest(config.Address.FirstOrDefault(), await ImportNames.ReadAsync(db, ct).ConfigureAwait(false), "awg0") };
+        }
+        return ConfigRules.CheckName(config.Name) is { } fault
+            ? Refuse(StatusCodes.Status400BadRequest, fault.Code, fault.Message)
+            : Results.Ok(ConfigAnswers.Config(config, true));
     }
 
     private static async Task<IResult> AddAsync(
@@ -129,6 +152,16 @@ public static class ConfigEndpoints
         }
 
         using var hold = await keeper.HoldAsync(ct).ConfigureAwait(false);
+        if (await store.SubnetConflictAsync(draft, null, ct).ConfigureAwait(false) is { } overlap)
+        {
+            return Explain(overlap);
+        }
+
+        if (await services.CheckUdpAsync(ct, draft).ConfigureAwait(false) is { } udp)
+        {
+            return Refuse(409, udp.Error, udp.Message);
+        }
+
         var result = await store.AddAsync(draft, ct).ConfigureAwait(false);
         if (!result.IsOk)
         {
@@ -136,6 +169,7 @@ public static class ConfigEndpoints
         }
 
         await RuleNaming.NameAsync(rules, RuleSide.Inbounds, result.Record!.Name, listed, ct).ConfigureAwait(false);
+        await services.PrepareUdpAsync(ct).ConfigureAwait(false);
         var raised = await RaiseAsync(store, clients, host, keeper, result.Record!, ct).ConfigureAwait(false);
         await routes.SettleAsync(ct).ConfigureAwait(false);
         await resolver.RebindAsync(ct).ConfigureAwait(false);
@@ -154,6 +188,8 @@ public static class ConfigEndpoints
         ConfigRequest request,
         HttpContext http,
         ConfigStore store,
+        ConfigDraftStore drafts,
+        ConfigChangeReader changes,
         ClientStore clients,
         RouteStore rules,
         EndpointHost host,
@@ -165,32 +201,81 @@ public static class ConfigEndpoints
         CancellationToken ct)
     {
         using var hold = await keeper.HoldAsync(ct).ConfigureAwait(false);
+        var transaction = await drafts.BeginAsync(ct).ConfigureAwait(false);
+        await using var release = transaction.ConfigureAwait(false);
         var held = await store.FindAsync(id, ct).ConfigureAwait(false);
+        if (held is null)
+        {
+            return Refuse(404, "unknown-config", "the interface no longer exists");
+        }
+        if (request.ExpectedRevision is { } expected && expected != ConfigDraftStore.Revision(held))
+        {
+            return Refuse(409, "config-change-stale", "the interface changed after the draft was prepared");
+        }
+        var pending = await drafts.FindAsync(id, ct).ConfigureAwait(false);
+        if (request.ExpectedDraftRevision is { } draftRevision)
+        {
+            if (pending is null || ConfigDraftStore.PayloadRevision(pending.Payload) != draftRevision)
+            {
+                return Refuse(409, "config-change-stale", "the pending interface change was replaced or cancelled");
+            }
+        }
+        else if (pending is not null)
+        {
+            return Refuse(409, "config-change-pending", "confirm replacement of the pending interface change");
+        }
         var draft = ConfigAnswers.Draft(request, held);
         if (ConfigRules.CheckReach(draft) is { } unreached)
         {
             return Refuse(StatusCodes.Status400BadRequest, unreached.Code, unreached.Message);
         }
 
-        if (held is not null
-            && await RuleNaming.RefuseAsync(http, rules, RuleSide.Inbounds, held.Name, request.Rules, ct).ConfigureAwait(false) is { } refused)
+        if (await RuleNaming.RefuseAsync(http, rules, RuleSide.Inbounds, held.Name, request.Rules, ct).ConfigureAwait(false) is { } refused)
         {
             return refused;
         }
 
+        if (await store.SubnetConflictAsync(draft, held, ct).ConfigureAwait(false) is { } overlap)
+        {
+            return Explain(overlap);
+        }
+
+        var impact = await changes.PreviewAsync(held, draft, ct).ConfigureAwait(false);
+        if (impact.AddressFault is { } addressFault)
+        {
+            return Refuse(StatusCodes.Status409Conflict, addressFault.Code, addressFault.Message);
+        }
+        if (request.ExpectedClientsRevision is { } clientsRevision && clientsRevision != impact.ClientsRevision)
+        {
+            return Refuse(409, "config-change-stale", "the effective client configurations changed after the draft was prepared");
+        }
         var previous = request.Keep == true ? await firewall.PlanAsync(ct).ConfigureAwait(false) : null;
-        var result = await store.ChangeAsync(id, draft, ct).ConfigureAwait(false);
+        if (await services.CheckUdpAsync(ct, draft, id).ConfigureAwait(false) is { } udp)
+        {
+            return Refuse(409, udp.Error, udp.Message);
+        }
+
+        if (request.Defer)
+        {
+            if (ConfigRules.Check(draft) is { } invalid)
+            {
+                return Refuse(400, invalid.Code, invalid.Message);
+            }
+            await drafts.SaveAsync(held, System.Text.Json.JsonSerializer.Serialize(request with { Defer = false, ExpectedRevision = ConfigDraftStore.Revision(held), ExpectedClientsRevision = impact.ClientsRevision }), ct).ConfigureAwait(false);
+            await transaction.CommitAsync(ct).ConfigureAwait(false);
+            return Results.Ok(ConfigAnswers.Config(held, true));
+        }
+
+        var result = await store.ChangeAsync(id, draft, (previous, stop) => host.WithdrawAsync(previous.Name, stop), ct).ConfigureAwait(false);
         if (!result.IsOk)
         {
             return Explain(result);
         }
 
-        if (held is not null && !string.Equals(held.Name, result.Record!.Name, StringComparison.Ordinal))
-        {
-            await host.WithdrawAsync(held.Name, ct).ConfigureAwait(false);
-        }
-
+        await drafts.RemoveAsync(id, ct).ConfigureAwait(false);
         await RuleNaming.NameAsync(rules, RuleSide.Inbounds, result.Record!.Name, request.Rules, ct).ConfigureAwait(false);
+        await transaction.CommitAsync(ct).ConfigureAwait(false);
+        await services.PrepareUdpAsync(ct).ConfigureAwait(false);
         var raised = await RaiseAsync(store, clients, host, keeper, result.Record!, ct).ConfigureAwait(false);
         await routes.SettleAsync(ct).ConfigureAwait(false);
         await resolver.RebindAsync(ct).ConfigureAwait(false);
@@ -243,11 +328,23 @@ public static class ConfigEndpoints
         }
 
         using var hold = await keeper.HoldAsync(ct).ConfigureAwait(false);
-        if (on
-            && await store.FindAsync(id, ct).ConfigureAwait(false) is { } held
-            && ConfigRules.CheckReach(held with { IsEnabled = true }) is { } unreached)
+        if (on && await store.FindAsync(id, ct).ConfigureAwait(false) is { } held)
         {
-            return Refuse(StatusCodes.Status400BadRequest, unreached.Code, unreached.Message);
+            var requested = held with { IsEnabled = true };
+            if (ConfigRules.CheckReach(requested) is { } unreached)
+            {
+                return Refuse(StatusCodes.Status400BadRequest, unreached.Code, unreached.Message);
+            }
+
+            if (await store.SubnetConflictAsync(requested, held, ct).ConfigureAwait(false) is { } overlap)
+            {
+                return Explain(overlap);
+            }
+
+            if (await services.CheckUdpAsync(ct, requested, id).ConfigureAwait(false) is { } udp)
+            {
+                return Refuse(409, udp.Error, udp.Message);
+            }
         }
 
         var result = await store.SwitchAsync(id, on, ct).ConfigureAwait(false);
@@ -256,6 +353,7 @@ public static class ConfigEndpoints
             return Explain(result);
         }
 
+        await services.PrepareUdpAsync(ct).ConfigureAwait(false);
         var raised = await RaiseAsync(store, clients, host, keeper, result.Record!, ct).ConfigureAwait(false);
         await routes.SettleAsync(ct).ConfigureAwait(false);
         await resolver.RebindAsync(ct).ConfigureAwait(false);
@@ -278,13 +376,12 @@ public static class ConfigEndpoints
         CancellationToken ct)
     {
         using var hold = await keeper.HoldAsync(ct).ConfigureAwait(false);
-        var result = await store.RemoveAsync(id, ct).ConfigureAwait(false);
+        var result = await store.RemoveAsync(id, (previous, stop) => host.WithdrawAsync(previous.Name, stop), ct).ConfigureAwait(false);
         if (!result.IsOk)
         {
             return Explain(result);
         }
 
-        await host.WithdrawAsync(result.Record!.Name, ct).ConfigureAwait(false);
         await FirewallAsync(store, clients, host, ct).ConfigureAwait(false);
         await routes.SettleAsync(ct).ConfigureAwait(false);
         await resolver.RebindAsync(ct).ConfigureAwait(false);
@@ -305,12 +402,14 @@ public static class ConfigEndpoints
         CancellationToken ct)
     {
         using var hold = await keeper.HoldAsync(ct).ConfigureAwait(false);
-        var found = await store.FindAsync(id, ct).ConfigureAwait(false);
-        if (found is null)
+        var result = await store.SynchronizeClientsAsync(id, ct).ConfigureAwait(false);
+        if (!result.IsOk)
         {
-            return Refuse(StatusCodes.Status404NotFound, "unknown-config", $"there is no endpoint under the number {id}");
+            return Explain(result);
         }
+        var found = result.Record!;
 
+        await services.PrepareUdpAsync(ct).ConfigureAwait(false);
         var sync = await keeper.RaiseAsync(found, await clients.ListAsync(id, ct).ConfigureAwait(false), ct)
             .ConfigureAwait(false);
         await FirewallAsync(store, clients, host, ct).ConfigureAwait(false);
@@ -329,7 +428,13 @@ public static class ConfigEndpoints
         CancellationToken ct)
     {
         using var hold = await keeper.HoldAsync(ct).ConfigureAwait(false);
+        var result = await store.SynchronizeClientsAsync(null, ct).ConfigureAwait(false);
+        if (!result.IsOk)
+        {
+            return Explain(result);
+        }
         var found = await store.ListAsync(ct).ConfigureAwait(false);
+        await services.PrepareUdpAsync(ct).ConfigureAwait(false);
         var done = await keeper.SyncAsync(found, await clients.ListAsync(ct).ConfigureAwait(false), ct)
             .ConfigureAwait(false);
         await services.SettleAsync(ct).ConfigureAwait(false);
@@ -407,15 +512,20 @@ public static class ConfigEndpoints
             : done;
     }
 
-    private static IResult Explain(ConfigResult result) => Refuse(Status(result.Outcome), result.Code, result.Message);
+    private static ConfigResponse Describe(ServerConfig config, bool secrets, IReadOnlyList<ServerConfig> all) =>
+        ConfigAnswers.Config(config, secrets) with { SubnetOverlap = ConfigSubnets.Conflict(config, all) };
+
+    private static IResult Explain(ConfigResult result) => result.Conflict is { } conflict
+        ? Results.Json(new { error = result.Code, result.Message, conflict }, statusCode: Status(result.Outcome))
+        : Refuse(Status(result.Outcome), result.Code, result.Message);
 
     private static int Status(ConfigOutcome outcome) => outcome switch
     {
         ConfigOutcome.Unknown => StatusCodes.Status404NotFound,
-        ConfigOutcome.NameTaken or ConfigOutcome.PortTaken => StatusCodes.Status409Conflict,
+        ConfigOutcome.NameTaken or ConfigOutcome.PortTaken or ConfigOutcome.AddressTaken or ConfigOutcome.SubnetOverlap => StatusCodes.Status409Conflict,
         _ => StatusCodes.Status400BadRequest,
     };
 
     private static IResult Refuse(int status, string error, string message) =>
-        Results.Json(new Failure(error, message), statusCode: status);
+        Results.Json(new { error, message, field = error is "port-busy" or "udp-identity-taken" ? "listenPort" : "" }, statusCode: status);
 }

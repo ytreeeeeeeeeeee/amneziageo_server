@@ -5,10 +5,20 @@ namespace AmneziaGeo.Server.Routing.Route;
 /// </summary>
 public sealed record RouteRule
 {
+    public string? ProxyChoice { get; init; }
+
     /// <summary>
     /// The number the panel keeps the rule under.
     /// </summary>
     public long Id { get; init; }
+
+    public IReadOnlyList<long> RuleIds { get; init; } = [];
+
+    public IReadOnlyList<TrafficRule> Criteria { get; init; } = [];
+
+    public bool IsDefault => Criteria is [{ DefaultKey: RouteDefaults.FallbackKey }];
+
+    public bool IsBundled => IsDefault || Criteria is [{ DefaultKey: RouteDefaults.LocalKey }];
 
     /// <summary>
     /// The name the rule is shown under.
@@ -39,6 +49,21 @@ public sealed record RouteRule
     /// What the traffic goes to: geo keys, domains and address ranges.
     /// </summary>
     public IReadOnlyList<string> Targets { get; init; } = [];
+
+    /// <summary>
+    /// Names the resolvers.
+    /// </summary>
+    public IReadOnlyList<string> Dns { get; init; } = [];
+
+    /// <summary>
+    /// Names the resolvers of selected balancer members.
+    /// </summary>
+    public IReadOnlyDictionary<string, IReadOnlyList<string>> DnsMembers { get; init; } = new Dictionary<string, IReadOnlyList<string>>();
+
+    /// <summary>
+    /// Identifies a destination filter.
+    /// </summary>
+    public bool HasTargets => Criteria.Count > 0 ? Criteria.All(rule => rule.Targets.Count > 0) : Targets.Count > 0;
 
     /// <summary>
     /// The clients of the panel the traffic comes from, by name.

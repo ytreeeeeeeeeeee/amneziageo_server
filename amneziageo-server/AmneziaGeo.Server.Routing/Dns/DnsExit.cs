@@ -13,12 +13,11 @@ public static class DnsExit
     /// <summary>
     /// Returns the way out a question takes, handing the live members of a round balancer out by the turn.
     /// </summary>
-    public static DnsWay Way(DnsSettings settings, RouteWays ways, long turn = 0, AddressFamily? family = null)
+    public static DnsWay Way(string name, RouteWays ways, long turn = 0, AddressFamily? family = null)
     {
-        ArgumentNullException.ThrowIfNull(settings);
+        ArgumentNullException.ThrowIfNull(name);
         ArgumentNullException.ThrowIfNull(ways);
 
-        var name = settings.Outbound;
         if (name.Length == 0)
         {
             return DnsWay.Host;
@@ -36,7 +35,7 @@ public static class DnsExit
                 return DnsWay.Closed("unsupported-ip-family", $"the outbound '{name}' does not support the name server's IP family");
             }
 
-            return ways.IsAlive(name)
+            return ways.CanUse(outbound)
                 ? new DnsWay(outbound.Mark, name, null)
                 : new DnsWay(outbound.Mark, name, new DnsFault("outbound-down", $"the outbound '{name}' carries no traffic"));
         }
@@ -66,18 +65,13 @@ public static class DnsExit
             return DnsWay.Closed("balancer-off", $"the balancer '{balancer.Name}' is turned off");
         }
 
-        var members = balancer.Members
-            .Select(ways.Outbound)
-            .OfType<OutboundConfig>()
-            .Where(member => member.IsEnabled && Supports(member, family))
-            .ToArray();
+        var (members, live) = ways.Members(balancer, family);
 
         if (members.Length == 0)
         {
             return DnsWay.Closed("no-member", $"the balancer '{balancer.Name}' holds no outbound that is turned on");
         }
 
-        var live = members.Where(member => ways.IsAlive(member.Name)).ToArray();
         if (live.Length == 0)
         {
             var message = $"nothing the balancer '{balancer.Name}' picks from carries traffic";
@@ -85,9 +79,12 @@ public static class DnsExit
             return new DnsWay(members[0].Mark, members[0].Name, new DnsFault("no-live-member", message));
         }
 
-        var pick = balancer.Strategy == BalanceStrategy.Round
-            ? live[(int)(unchecked((ulong)turn) % (ulong)live.Length)]
-            : live[0];
+        var pick = balancer.Strategy switch
+        {
+            BalanceStrategy.Random => live[Random.Shared.Next(live.Length)],
+            BalanceStrategy.Round => live[(int)(unchecked((ulong)turn) % (ulong)live.Length)],
+            _ => ways.Preferred(balancer, live),
+        };
 
         return new DnsWay(pick.Mark, pick.Name, null);
     }

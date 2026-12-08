@@ -1,3 +1,4 @@
+using System.Data;
 using AmneziaGeo.Server.Awg.Client;
 using AmneziaGeo.Server.Awg.Config;
 using AmneziaGeo.Server.Core.Crypto;
@@ -15,12 +16,14 @@ public enum ConfigOutcome
     NameTaken = 2,
     Unknown = 3,
     PortTaken = 4,
+    AddressTaken = 5,
+    SubnetOverlap = 6,
 }
 
 /// <summary>
 /// The endpoint a command produced, and why it was refused.
 /// </summary>
-public sealed record ConfigResult(ConfigOutcome Outcome, string Code, string Message, ServerConfig? Record)
+public sealed record ConfigResult(ConfigOutcome Outcome, string Code, string Message, ServerConfig? Record, ConfigSubnetOverlap? Conflict = null)
 {
     /// <summary>
     /// Tells whether the command went through.
@@ -92,7 +95,8 @@ public sealed class ConfigStore
                 config => config.IsEnabled
                     && (config.ServicesPort == port || (config.ServicesPort == 0 && config.ListenPort == port)),
                 ct)
-            .ConfigureAwait(false);
+            .ConfigureAwait(false)
+        || await new TransportProxyStore(_db).ServesAsync(port, ct).ConfigureAwait(false);
 
     /// <summary>
     /// Returns the endpoint whose websocket comes under a path on a TCP port, on any port when none is named; null when
@@ -175,7 +179,10 @@ public sealed class ConfigStore
     /// <summary>
     /// Adds an endpoint with the settings it carries.
     /// </summary>
-    public async Task<ConfigResult> AddAsync(ServerConfig draft, CancellationToken ct)
+    public Task<ConfigResult> AddAsync(ServerConfig draft, CancellationToken ct) =>
+        InTransactionAsync(() => AddCoreAsync(draft, ct), ct);
+
+    private async Task<ConfigResult> AddCoreAsync(ServerConfig draft, CancellationToken ct)
     {
         draft = draft.WebSocketPath.Length > 0 ? draft : draft with { WebSocketPath = ConfigDefaults.WebSocketPath() };
         if (ConfigRules.Check(draft) is { } fault)
@@ -183,7 +190,8 @@ public sealed class ConfigStore
             return ConfigResult.No(ConfigOutcome.Invalid, fault.Code, fault.Message);
         }
 
-        if (await _db.Configs.AnyAsync(config => config.Name == draft.Name, ct).ConfigureAwait(false))
+        if (await _db.Configs.AnyAsync(config => config.Name == draft.Name, ct).ConfigureAwait(false)
+            || await _db.Outbounds.AnyAsync(one => one.Name == draft.Name, ct).ConfigureAwait(false))
         {
             return ConfigResult.No(
                 ConfigOutcome.NameTaken,
@@ -191,17 +199,24 @@ public sealed class ConfigStore
                 $"the panel already carries an endpoint called '{draft.Name}'");
         }
 
-        if (await _db.Configs.AnyAsync(config => config.ListenPort == draft.ListenPort, ct).ConfigureAwait(false))
+        if (await Ipv6TakenAsync(draft, 0, ct).ConfigureAwait(false) is { } addressTaken)
         {
-            return ConfigResult.No(
-                ConfigOutcome.PortTaken,
-                "port-taken",
-                $"the panel already listens on port {draft.ListenPort}");
+            return addressTaken;
+        }
+
+        if (await IdentityTakenAsync(draft, 0, ct).ConfigureAwait(false) is { } identity)
+        {
+            return identity;
         }
 
         if (await PathTakenAsync(draft, 0, ct).ConfigureAwait(false) is { } busy)
         {
             return busy;
+        }
+
+        if (await SubnetConflictAsync(draft with { Id = 0 }, null, ct).ConfigureAwait(false) is { } overlap)
+        {
+            return overlap;
         }
 
         var first = !await _db.Configs.AnyAsync(ct).ConfigureAwait(false);
@@ -223,13 +238,22 @@ public sealed class ConfigStore
     /// <summary>
     /// Replaces the settings of an endpoint, carrying its new name into the rules.
     /// </summary>
-    public async Task<ConfigResult> ChangeAsync(long id, ServerConfig draft, CancellationToken ct)
+    public Task<ConfigResult> ChangeAsync(long id, ServerConfig draft, CancellationToken ct) => ChangeAsync(id, draft, null, ct);
+
+    /// <summary>
+    /// Withdraws the former endpoint before committing its renamed configuration.
+    /// </summary>
+    public Task<ConfigResult> ChangeAsync(long id, ServerConfig draft, Func<ServerConfig, CancellationToken, Task>? withdraw, CancellationToken ct) =>
+        InTransactionAsync(() => ChangeCoreAsync(id, draft, withdraw, ct), ct);
+
+    private async Task<ConfigResult> ChangeCoreAsync(long id, ServerConfig draft, Func<ServerConfig, CancellationToken, Task>? withdraw, CancellationToken ct)
     {
-        var entity = await _db.Configs.FirstOrDefaultAsync(config => config.Id == id, ct).ConfigureAwait(false);
-        if (entity is null)
+        var snapshot = await _db.Configs.AsNoTracking().FirstOrDefaultAsync(config => config.Id == id, ct).ConfigureAwait(false);
+        if (snapshot is null)
         {
             return Missing(id);
         }
+        var entity = CurrentConfig(snapshot);
 
         draft = draft.WebSocketPath.Length > 0 ? draft : draft with { WebSocketPath = entity.WebSocketPath };
         if (ConfigRules.Check(draft) is { } fault)
@@ -237,7 +261,8 @@ public sealed class ConfigStore
             return ConfigResult.No(ConfigOutcome.Invalid, fault.Code, fault.Message);
         }
 
-        if (await _db.Configs.AnyAsync(config => config.Name == draft.Name && config.Id != id, ct).ConfigureAwait(false))
+        if (await _db.Configs.AnyAsync(config => config.Name == draft.Name && config.Id != id, ct).ConfigureAwait(false)
+            || entity.Name != draft.Name && await _db.Outbounds.AnyAsync(one => one.Name == draft.Name, ct).ConfigureAwait(false))
         {
             return ConfigResult.No(
                 ConfigOutcome.NameTaken,
@@ -245,13 +270,14 @@ public sealed class ConfigStore
                 $"the panel already carries an endpoint called '{draft.Name}'");
         }
 
-        if (await _db.Configs.AnyAsync(config => config.ListenPort == draft.ListenPort && config.Id != id, ct)
-            .ConfigureAwait(false))
+        if (await Ipv6TakenAsync(draft, id, ct).ConfigureAwait(false) is { } addressTaken)
         {
-            return ConfigResult.No(
-                ConfigOutcome.PortTaken,
-                "port-taken",
-                $"the panel already listens on port {draft.ListenPort}");
+            return addressTaken;
+        }
+
+        if (await IdentityTakenAsync(draft, id, ct).ConfigureAwait(false) is { } identity)
+        {
+            return identity;
         }
 
         if (await PathTakenAsync(draft, id, ct).ConfigureAwait(false) is { } busy)
@@ -259,8 +285,24 @@ public sealed class ConfigStore
             return busy;
         }
 
+        if (await SubnetConflictAsync(draft with { Id = id }, Read(snapshot), ct).ConfigureAwait(false) is { } overlap)
+        {
+            return overlap;
+        }
+
+        var (plan, members) = await ClientAddressesAsync(draft with { Id = entity.Id }, ct, ConfigIpv6.Automatic(Parts(entity.Address), entity.Ipv6AutoAddress)).ConfigureAwait(false);
+        if (plan.Fault is { } addressFault)
+        {
+            return ConfigResult.No(ConfigOutcome.Invalid, addressFault.Code, addressFault.Message);
+        }
         var old = entity.Name;
+        if (withdraw is not null && !string.Equals(old, draft.Name, StringComparison.Ordinal))
+        {
+            await withdraw(Read(entity), ct).ConfigureAwait(false);
+        }
+
         var now = _time.GetUtcNow();
+        WriteClientAddresses(plan, members, now);
         Write(entity, draft);
         if (draft.IsDefault && !entity.IsDefault)
         {
@@ -276,14 +318,141 @@ public sealed class ConfigStore
     }
 
     /// <summary>
+    /// Adds missing IPv6 addresses to the clients of selected interfaces.
+    /// </summary>
+    public Task<ConfigResult> SynchronizeClientsAsync(long? id, CancellationToken ct) =>
+        InTransactionAsync(() => SynchronizeClientsCoreAsync(id, ct), ct);
+
+    private async Task<ConfigResult> SynchronizeClientsCoreAsync(long? id, CancellationToken ct)
+    {
+        var snapshots = await _db.Configs.AsNoTracking().Where(one => id == null || one.Id == id).OrderBy(one => one.Id).ToArrayAsync(ct).ConfigureAwait(false);
+        var endpoints = snapshots.Select(CurrentConfig).ToArray();
+        if (id is { } missing && endpoints.Length == 0)
+        {
+            return Missing(missing);
+        }
+        var plans = new List<(ConfigEntity Config, ClientIpv6Plan Plan, ClientEntity[] Members)>();
+        foreach (var endpoint in endpoints)
+        {
+            var (plan, members) = await ClientAddressesAsync(Read(endpoint), ct).ConfigureAwait(false);
+            if (plan.Fault is { } fault)
+            {
+                return ConfigResult.No(ConfigOutcome.Invalid, fault.Code, fault.Message);
+            }
+            plans.Add((endpoint, plan, members));
+        }
+        var changed = false;
+        var now = _time.GetUtcNow();
+        foreach (var (endpoint, plan, members) in plans)
+        {
+            if (WriteClientAddresses(plan, members, now))
+            {
+                endpoint.UpdatedUtc = now;
+                changed = true;
+            }
+        }
+        if (changed)
+        {
+            await _db.SaveChangesAsync(ct).ConfigureAwait(false);
+        }
+        return endpoints.Length > 0 ? ConfigResult.Done(Read(endpoints[0])) : new ConfigResult(ConfigOutcome.Ok, string.Empty, string.Empty, null);
+    }
+
+    private async Task<(ClientIpv6Plan Plan, ClientEntity[] Members)> ClientAddressesAsync(ServerConfig config, CancellationToken ct, string previousAutomatic = "")
+    {
+        var snapshots = await _db.Clients.AsNoTracking().Where(one => one.ConfigId == config.Id).OrderBy(one => one.Id).ToArrayAsync(ct).ConfigureAwait(false);
+        var tracked = _db.ChangeTracker.Entries<ClientEntity>().ToDictionary(one => one.Entity.Id);
+        var members = new List<ClientEntity>(snapshots.Length);
+        foreach (var snapshot in snapshots)
+        {
+            if (tracked.TryGetValue(snapshot.Id, out var entry))
+            {
+                entry.CurrentValues.SetValues(snapshot);
+                entry.OriginalValues.SetValues(snapshot);
+                entry.State = EntityState.Unchanged;
+                members.Add(entry.Entity);
+            }
+            else
+            {
+                members.Add(_db.Clients.Attach(snapshot).Entity);
+            }
+        }
+        return (ClientIpv6.Plan(config, [.. members.Select(ClientStore.Read)], previousAutomatic), [.. members]);
+    }
+
+    private ConfigEntity CurrentConfig(ConfigEntity snapshot)
+    {
+        var held = _db.Configs.Local.FirstOrDefault(one => one.Id == snapshot.Id);
+        if (held is null)
+        {
+            return _db.Configs.Attach(snapshot).Entity;
+        }
+        var entry = _db.Entry(held);
+        entry.CurrentValues.SetValues(snapshot);
+        entry.OriginalValues.SetValues(snapshot);
+        entry.State = EntityState.Unchanged;
+        return held;
+    }
+
+    private static bool WriteClientAddresses(ClientIpv6Plan plan, IReadOnlyList<ClientEntity> members, DateTimeOffset now)
+    {
+        var projected = plan.Clients.ToDictionary(one => one.Id);
+        var changed = false;
+        foreach (var member in members)
+        {
+            var addresses = projected[member.Id].Address;
+            if (!Parts(member.Address).SequenceEqual(addresses))
+            {
+                member.Address = string.Join(", ", addresses);
+                member.UpdatedUtc = now;
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
+    private async Task<ConfigResult> InTransactionAsync(Func<Task<ConfigResult>> write, CancellationToken ct)
+    {
+        if (_db.Database.CurrentTransaction is not null)
+        {
+            return await write().ConfigureAwait(false);
+        }
+        await using var transaction = await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct).ConfigureAwait(false);
+        var result = await write().ConfigureAwait(false);
+        if (result.IsOk)
+        {
+            await transaction.CommitAsync(ct).ConfigureAwait(false);
+        }
+        return result;
+    }
+
+    /// <summary>
     /// Turns an endpoint on or off.
     /// </summary>
-    public async Task<ConfigResult> SwitchAsync(long id, bool on, CancellationToken ct)
+    public Task<ConfigResult> SwitchAsync(long id, bool on, CancellationToken ct) =>
+        InTransactionAsync(() => SwitchCoreAsync(id, on, ct), ct);
+
+    private async Task<ConfigResult> SwitchCoreAsync(long id, bool on, CancellationToken ct)
     {
         var held = await _db.Configs.FirstOrDefaultAsync(row => row.Id == id, ct).ConfigureAwait(false);
         if (held is null)
         {
             return Missing(id);
+        }
+
+        if (on)
+        {
+            var previous = Read(held);
+            var proposed = previous with { IsEnabled = true };
+            if (await IdentityTakenAsync(proposed, id, ct).ConfigureAwait(false) is { } identity)
+            {
+                return identity;
+            }
+
+            if (await SubnetConflictAsync(proposed, previous, ct).ConfigureAwait(false) is { } overlap)
+            {
+                return overlap;
+            }
         }
 
         held.IsEnabled = on;
@@ -354,7 +523,12 @@ public sealed class ConfigStore
     /// <summary>
     /// Removes an endpoint, handing the default mark to the next endpoint in order.
     /// </summary>
-    public async Task<ConfigResult> RemoveAsync(long id, CancellationToken ct)
+    public Task<ConfigResult> RemoveAsync(long id, CancellationToken ct) => RemoveAsync(id, null, ct);
+
+    /// <summary>
+    /// Withdraws the endpoint before removing its stored configuration.
+    /// </summary>
+    public async Task<ConfigResult> RemoveAsync(long id, Func<ServerConfig, CancellationToken, Task>? withdraw, CancellationToken ct)
     {
         var entity = await _db.Configs.FirstOrDefaultAsync(config => config.Id == id, ct).ConfigureAwait(false);
         if (entity is null)
@@ -363,6 +537,11 @@ public sealed class ConfigStore
         }
 
         var gone = Read(entity);
+        if (withdraw is not null)
+        {
+            await withdraw(gone, ct).ConfigureAwait(false);
+        }
+
         var now = _time.GetUtcNow();
         var clients = await _db.Clients
             .Where(client => client.ConfigId == id)
@@ -407,6 +586,11 @@ public sealed class ConfigStore
 
         var port = ConfigServices.Port(draft);
         var path = ConfigServices.WebSocketPath(draft);
+        if (await new TransportProxyStore(_db).UnderAsync(port, path, id, ct).ConfigureAwait(false) is { } proxy)
+        {
+            return Taken($"the proxy {proxy.Name} comes under '/{path}' on TCP port {port}");
+        }
+
         var sockets = await _db.Configs
             .AsNoTracking()
             .Where(config => config.WebSocket && config.Id != id)
@@ -442,13 +626,62 @@ public sealed class ConfigStore
     private static ConfigResult Taken(string message) =>
         ConfigResult.No(ConfigOutcome.PortTaken, "websocket-path-taken", message);
 
+    /// <summary>
+    /// Checks newly introduced IPv4 conflicts.
+    /// </summary>
+    public async Task<ConfigResult?> SubnetConflictAsync(ServerConfig draft, ServerConfig? previous, CancellationToken ct)
+    {
+        if (!draft.IsEnabled)
+        {
+            return null;
+        }
+
+        var others = await _db.Configs.AsNoTracking().Where(one => one.Id != draft.Id && one.IsEnabled)
+            .OrderBy(one => one.Id).ToArrayAsync(ct).ConfigureAwait(false);
+        var conflict = ConfigSubnets.Conflict(draft, others.Select(Read), previous);
+        return conflict is null
+            ? null
+            : new ConfigResult(ConfigOutcome.SubnetOverlap, "config-subnet-overlap",
+                $"{conflict.Name} ({conflict.Range}) overlaps {conflict.OtherName} ({conflict.OtherRange})", null, conflict);
+    }
+
+    private async Task<ConfigResult?> IdentityTakenAsync(ServerConfig draft, long id, CancellationToken ct)
+    {
+        if (!draft.IsEnabled)
+        {
+            return null;
+        }
+
+        var key = Curve25519.PublicOf(draft.PrivateKey);
+        var others = await _db.Configs.AsNoTracking().Where(one => one.Id != id && one.IsEnabled && one.ListenPort == draft.ListenPort)
+            .ToListAsync(ct).ConfigureAwait(false);
+        return others.Any(one => Curve25519.PublicOf(one.PrivateKey) == key)
+            ? ConfigResult.No(ConfigOutcome.PortTaken, "udp-identity-taken", "VPN interfaces on one UDP port require distinct server keys") : null;
+    }
+
+    private async Task<ConfigResult?> Ipv6TakenAsync(ServerConfig config, long self, CancellationToken ct)
+    {
+        var automatic = ConfigIpv6.Automatic(config.Address, config.Ipv6AutoAddress);
+        if (automatic.Length == 0)
+        {
+            return null;
+        }
+        var own = AmneziaGeo.Server.Awg.Device.AwgAllowedIp.Parse(automatic);
+        var occupied = await _db.Configs.AsNoTracking().Where(one => one.Id != self).Select(one => one.Address).ToListAsync(ct).ConfigureAwait(false);
+        return occupied.SelectMany(Parts).Any(text => AmneziaGeo.Server.Awg.Device.AwgAllowedIp.TryParse(text, out var range) && range.IsSix && ConfigIpv6.Overlap(own, range))
+            ? ConfigResult.No(ConfigOutcome.AddressTaken, "ipv6-auto-address-taken", "another interface carries the automatic IPv6 subnet")
+            : null;
+    }
+
     private static ServerConfig Read(ConfigEntity entity) => new()
     {
         Id = entity.Id,
         Name = entity.Name,
         Host = entity.Host,
         ListenPort = entity.ListenPort,
+        UdpPrivate = entity.UdpPrivate,
         Address = Parts(entity.Address),
+        Ipv6AutoAddress = entity.Ipv6AutoAddress,
         Dns = Parts(entity.Dns),
         AllowedIps = Parts(entity.AllowedIps),
         Mtu = entity.Mtu,
@@ -470,6 +703,7 @@ public sealed class ConfigStore
         CreatedUtc = entity.CreatedUtc,
         UpdatedUtc = entity.UpdatedUtc,
         Obfuscation = Obfuscations.Of(entity),
+        CpsProfile = entity.CpsProfile,
     };
 
     private static void Write(ConfigEntity entity, ServerConfig config)
@@ -477,7 +711,9 @@ public sealed class ConfigStore
         entity.Name = config.Name;
         entity.Host = config.Host.Trim();
         entity.ListenPort = config.ListenPort;
+        entity.UdpPrivate = config.UdpPrivate;
         entity.Address = string.Join(", ", config.Address);
+        entity.Ipv6AutoAddress = ConfigIpv6.Automatic(config.Address, config.Ipv6AutoAddress);
         entity.Dns = string.Join(", ", config.Dns);
         entity.AllowedIps = string.Join(", ", config.AllowedIps);
         entity.Mtu = config.Mtu;
@@ -496,6 +732,7 @@ public sealed class ConfigStore
         entity.PublicKey = Curve25519.PublicOf(config.PrivateKey);
         entity.PresharedKey = config.PresharedKey.Trim();
         Obfuscations.Write(entity, config.Obfuscation);
+        entity.CpsProfile = config.CpsProfile;
     }
 
     private static IReadOnlyList<string> Parts(string text) =>

@@ -96,6 +96,7 @@ public sealed class OutboundHost : IDisposable
     public async Task<OutboundState> ApplyAsync(OutboundConfig outbound, CancellationToken ct, OutboundConfig? previous = null)
     {
         ArgumentNullException.ThrowIfNull(outbound);
+        _probes?.Observe(outbound);
 
         var key = Owner(outbound);
         var known = _standing.GetValueOrDefault(key);
@@ -125,7 +126,9 @@ public sealed class OutboundHost : IDisposable
 
             await _network.SealAsync(ct).ConfigureAwait(false);
             _sealed = true;
-            if (standing.Resources is { } retiring && (!outbound.IsEnabled || DifferentResources(retiring, outbound)))
+            var missingProxy = outbound is AwgOutboundConfig && outbound.UsesProxy
+                && (outbound.ActiveProxy is not null || outbound.ProxyId is not null) && outbound.CarrierLink is null;
+            if (standing.Resources is { } retiring && (!outbound.IsEnabled || missingProxy || DifferentResources(retiring, outbound)))
             {
                 RequireAvailable(retiring, outbound);
                 await TakeOffAsync(retiring, ct).ConfigureAwait(false);
@@ -137,6 +140,12 @@ public sealed class OutboundHost : IDisposable
             {
                 _standing.TryRemove(key, out _);
                 return OutboundState.Missing(outbound.Name);
+            }
+
+            if (missingProxy)
+            {
+                _standing[key] = standing with { Fault = "outbound-proxy-unavailable" };
+                return OutboundState.Missing(outbound.Name, "outbound-proxy-unavailable");
             }
 
             RequireAvailable(outbound);
@@ -171,6 +180,7 @@ public sealed class OutboundHost : IDisposable
     public async Task WithdrawAsync(OutboundConfig outbound, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(outbound);
+        _probes?.Forget(outbound.Name);
 
         var state = await ApplyAsync(outbound with { IsEnabled = false }, ct).ConfigureAwait(false);
         if (state.Fault.Length > 0)
@@ -213,6 +223,11 @@ public sealed class OutboundHost : IDisposable
     /// </summary>
     public async Task<bool> KeepSealAsync(CancellationToken ct) =>
         _sealed && await _network.SealAsync(ct).ConfigureAwait(false);
+
+    /// <summary>
+    /// Tells whether the outbound's policy rule was installed.
+    /// </summary>
+    public bool HasRule(uint mark) => _standing.Any(one => one.Key.Mark == mark && one.Value.Applied);
 
     /// <summary>
     /// Brings up the interface of an outbound the host holds down or lost, telling whether it had to.
@@ -272,6 +287,25 @@ public sealed class OutboundHost : IDisposable
 
         return changed;
     }
+
+    public async Task<bool> FollowPathAsync(OutboundConfig outbound, CancellationToken ct)
+    {
+        if (!outbound.IsEnabled || !_standing.TryGetValue(Owner(outbound), out var standing)
+            || standing.Desired is not AwgOutboundConfig previous || outbound is not AwgOutboundConfig awg
+            || SamePath(previous, awg))
+        {
+            return false;
+        }
+
+        await ApplyAsync(outbound, ct, standing.Resources).ConfigureAwait(false);
+        return true;
+    }
+
+    public Task<bool> TryAlternateAddressAsync(OutboundConfig outbound, CancellationToken ct) =>
+        outbound is AwgOutboundConfig awg && _standing.TryGetValue(Owner(outbound), out var standing)
+            && standing.Applied && Matches(standing, outbound) && Driver(outbound) is AwgOutboundDriver driver
+                ? driver.TryAlternateAddressAsync(awg, ct)
+                : Task.FromResult(false);
 
     private async Task TakeOffAsync(OutboundConfig outbound, CancellationToken ct)
     {
@@ -404,5 +438,10 @@ public sealed class OutboundHost : IDisposable
 
     private static bool Matches(Standing standing, OutboundConfig outbound) =>
         standing.Desired.UpdatedUtc == outbound.UpdatedUtc && standing.Desired.IsEnabled == outbound.IsEnabled
-        && !DifferentResources(standing.Desired, outbound);
+        && !DifferentResources(standing.Desired, outbound)
+        && (standing.Desired is not AwgOutboundConfig previous || outbound is not AwgOutboundConfig awg || SamePath(previous, awg));
+
+    private static bool SamePath(AwgOutboundConfig left, AwgOutboundConfig right) =>
+        left.UsesProxy == right.UsesProxy && left.ActiveProxy == right.ActiveProxy
+        && left.CarrierLink == right.CarrierLink && left.CarrierToken == right.CarrierToken && left.Proxy == right.Proxy;
 }

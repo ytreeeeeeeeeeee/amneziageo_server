@@ -105,7 +105,7 @@ public static class GeoEndpoints
         TemplateSchedule templates,
         CancellationToken ct)
     {
-        var result = await store.MoveAsync(id, request.Up, ct).ConfigureAwait(false);
+        var result = await store.MoveAsync(id, request.Up, ct, request.TargetId).ConfigureAwait(false);
 
         return await SettleAsync(result, routes, templates, ct).ConfigureAwait(false);
     }

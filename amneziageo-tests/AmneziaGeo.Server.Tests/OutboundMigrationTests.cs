@@ -59,6 +59,17 @@ public class OutboundMigrationTests
             }
             await insert.ExecuteNonQueryAsync();
         }
+        await migrator.MigrateAsync("20261113131456_SeparateAwgOutbounds");
+        await migrator.MigrateAsync("20261110081001_DnsRouting");
+        await using (var restored = connection.CreateCommand())
+        {
+            restored.CommandText = "SELECT PrivateKey, HeaderProtectionKey FROM Outbounds WHERE Kind = 'ws'";
+            await using var restoredReader = await restored.ExecuteReaderAsync();
+            Assert.True(await restoredReader.ReadAsync());
+            Assert.Equal("private-ws", restoredReader.GetString(0));
+            Assert.Equal("header-ws", restoredReader.GetString(1));
+        }
+
         await migrator.MigrateAsync();
         Assert.False(db.Database.HasPendingModelChanges());
         var rows = await db.Outbounds.AsNoTracking().OrderBy(row => row.Id).ToArrayAsync();
@@ -89,12 +100,6 @@ public class OutboundMigrationTests
             Assert.DoesNotContain("Host", common);
             Assert.DoesNotContain("Jc", common);
         }
-        await migrator.MigrateAsync(previous);
-        await using var restored = connection.CreateCommand();
-        restored.CommandText = "SELECT PrivateKey, HeaderProtectionKey FROM Outbounds WHERE Kind = 'ws'";
-        await using var restoredReader = await restored.ExecuteReaderAsync();
-        Assert.True(await restoredReader.ReadAsync());
-        Assert.Equal("private-ws", restoredReader.GetString(0));
-        Assert.Equal("header-ws", restoredReader.GetString(1));
+
     }
 }

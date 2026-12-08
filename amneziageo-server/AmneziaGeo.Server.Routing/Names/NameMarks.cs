@@ -29,9 +29,12 @@ public sealed class NameMarks
         }
 
         var count = (uint)exit.Marks.Count;
-        var at = exit.Strategy == BalanceStrategy.Sticky
-            ? Scale(Hash(client.GetAddressBytes(), exit.Seed), count)
-            : (uint)((ulong)Interlocked.Increment(ref _turn) % count);
+        var at = exit.Strategy switch
+        {
+            BalanceStrategy.Sticky => Scale(Hash(client.GetAddressBytes(), exit.Seed), count),
+            BalanceStrategy.Random => (uint)Random.Shared.Next(exit.Marks.Count),
+            _ => (uint)((ulong)Interlocked.Increment(ref _turn) % count),
+        };
 
         return exit.Marks[(int)at];
     }

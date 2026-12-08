@@ -1,3 +1,4 @@
+using AmneziaGeo.Server.Awg.Netlink;
 using System.Net.Sockets;
 using AmneziaGeo.Server.Api.Configs;
 using AmneziaGeo.Server.Api.Rules;
@@ -6,6 +7,7 @@ using AmneziaGeo.Server.Routing.Balance;
 using AmneziaGeo.Server.Routing.Host;
 using AmneziaGeo.Server.Routing.Outbound;
 using AmneziaGeo.Server.Routing.Probe;
+using AmneziaGeo.Server.Routing.Route;
 
 namespace AmneziaGeo.Server.Api.Outbounds;
 
@@ -72,13 +74,14 @@ public sealed class ProbeWatch : BackgroundService
             var changed = _changes.Take();
             await _endpoints.LookAsync(services, changed, ct).ConfigureAwait(false);
             var (outbounds, moved) = await KeepAsync(services, changed, ct).ConfigureAwait(false);
-            foreach (var outbound in outbounds.Where(_runner.IsDue))
+            var due = outbounds.Where(_runner.IsDue).ToArray();
+            foreach (var outbound in due)
             {
                 moved |= await _runner.RunAsync(outbound, ct).ConfigureAwait(false);
             }
 
             var routes = services.GetRequiredService<RouteApplier>();
-            if (!moved)
+            if (!moved && !SelectionChanged(services, outbounds, changed || due.Length > 0))
             {
                 await routes.RetryAsync(ct).ConfigureAwait(false);
                 return;
@@ -91,6 +94,50 @@ public sealed class ProbeWatch : BackgroundService
         {
             _logger.LogWarning(ex, "the outbounds were not probed");
         }
+    }
+
+    private bool SelectionChanged(IServiceProvider services, IReadOnlyList<OutboundConfig> outbounds, bool rechecked)
+    {
+        var plan = services.GetRequiredService<RoutePlans>().Held;
+        if (plan is null)
+        {
+            return false;
+        }
+
+        var watched = plan.Ways.Balancers.Where(one => one.IsEnabled &&
+            (one.Strategy == BalanceStrategy.Best
+                || rechecked && !one.Members.Any(name => plan.Ways.IsAlive(name) && plan.Ways.Outbound(name) is { IsEnabled: true }))).ToArray();
+        var linked = rechecked
+            ? plan.Legs.Where(leg => leg.IsOnHost && leg.Rule.Action == RouteAction.Out)
+                .Select(leg => leg.Rule.Outbound.Trim()).Distinct(StringComparer.Ordinal)
+                .Select(plan.Ways.Outbound).OfType<OutboundConfig>()
+                .Where(one => one.IsEnabled && OutboundKind.IsAwg(one.Kind)).ToArray()
+            : [];
+        if (watched.Length == 0 && linked.Length == 0)
+        {
+            return false;
+        }
+
+        var states = _host.States(outbounds);
+        var next = plan.Ways with
+        {
+            Latencies = RouteApplier.Latencies(states),
+            Alive = states.Where(one => one.Carries).Select(one => one.Name).ToHashSet(StringComparer.Ordinal),
+            Paths = RouteApplier.Paths(_host, outbounds, states),
+        };
+        return linked.Any(one => plan.Ways.CanUse(one) != next.CanUse(one))
+            || watched.Any(one => !Selected(plan.Ways, one, AddressFamily.InterNetwork)
+                    .SequenceEqual(Selected(next, one, AddressFamily.InterNetwork), StringComparer.Ordinal)
+                || !Selected(plan.Ways, one, AddressFamily.InterNetworkV6)
+                    .SequenceEqual(Selected(next, one, AddressFamily.InterNetworkV6), StringComparer.Ordinal));
+    }
+
+    private static IEnumerable<string> Selected(RouteWays ways, Balancer balancer, AddressFamily family)
+    {
+        var (_, candidates) = ways.Members(balancer, family);
+        return candidates.Length > 0 && !BalanceStrategy.Spreads(balancer.Strategy)
+            ? [ways.Preferred(balancer, candidates).Name]
+            : candidates.Select(one => one.Name);
     }
 
     // Reads the outbounds when the database changed and, when the host or the outbounds changed or something the host
@@ -115,27 +162,19 @@ public sealed class ProbeWatch : BackgroundService
         }
 
         var outbounds = _outbounds;
-        _live.Hold(outbounds.Select(one => one.Id));
+        var moved = _live.Sync(outbounds);
         var now = _time.GetUtcNow();
-        if (!changed && !fresh && !_resting.Values.Any(again => again <= now)
-            && !(_rulesAgain <= now) && !(_host.FirewallPending && _rulesAgain is null)
-            && !(_retireAgain <= now))
-        {
-            return (outbounds, false);
-        }
-
         if (fresh)
         {
             Forget(outbounds);
         }
 
         carrying ??= _host.Carrying(outbounds);
-        var moved = false;
         if (fresh || !(_retireAgain > now))
         {
             try
             {
-                moved = await _host.RetireMissingAsync(outbounds, ct).ConfigureAwait(false);
+                moved |= await _host.RetireMissingAsync(outbounds, ct).ConfigureAwait(false);
                 _retireAgain = null;
             }
             catch (Exception ex) when (ex is HostNetworkException or SocketException)
@@ -145,7 +184,22 @@ public sealed class ProbeWatch : BackgroundService
             }
         }
 
-        moved |= await MendAsync(outbounds, fresh, now, ct).ConfigureAwait(false);
+        foreach (var outbound in outbounds)
+        {
+            try
+            {
+                moved |= await _host.TryAlternateAddressAsync(outbound, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is HostNetworkException or NetlinkException or SocketException)
+            {
+                _logger.LogWarning(ex, "the alternate address of '{Outbound}' could not be installed", outbound.Name);
+            }
+        }
+
+        if (changed || fresh || _rulesAgain <= now || _resting.Values.Any(again => again <= now))
+        {
+            moved |= await MendAsync(outbounds, fresh, now, ct).ConfigureAwait(false);
+        }
         _firewallPending |= moved || settingsChanged;
         if (fresh || !(_rulesAgain > now))
         {

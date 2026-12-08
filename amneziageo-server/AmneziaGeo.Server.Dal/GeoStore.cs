@@ -209,28 +209,32 @@ public sealed class GeoStore
     /// <summary>
     /// Moves a source one place up or down the order.
     /// </summary>
-    public async Task<GeoResult> MoveAsync(long id, bool up, CancellationToken ct)
+    public Task<GeoResult> MoveAsync(long id, bool up, CancellationToken ct, long? targetId = null) => _db.AloneAsync(async () =>
     {
-        var entity = await _db.GeoSources.FirstOrDefaultAsync(source => source.Id == id, ct).ConfigureAwait(false);
-        if (entity is null)
+        var all = await _db.GeoSources
+            .OrderBy(one => one.Position).ThenBy(one => one.Id).ToListAsync(ct).ConfigureAwait(false);
+        var index = all.FindIndex(one => one.Id == id);
+        if (index < 0)
         {
             return Missing(id);
         }
 
-        var neighbour = up
-            ? await _db.GeoSources.Where(source => source.Position < entity.Position)
-                .OrderByDescending(source => source.Position).FirstOrDefaultAsync(ct).ConfigureAwait(false)
-            : await _db.GeoSources.Where(source => source.Position > entity.Position)
-                .OrderBy(source => source.Position).FirstOrDefaultAsync(ct).ConfigureAwait(false);
-
-        if (neighbour is not null)
+        var source = all[index];
+        var target = targetId.HasValue ? all.FindIndex(one => one.Id == targetId.Value) : index + (up ? -1 : 1);
+        if (targetId.HasValue && target < 0)
         {
-            (entity.Position, neighbour.Position) = (neighbour.Position, entity.Position);
+            return Missing(targetId.Value);
+        }
+
+        var next = targetId.HasValue ? RowOrder.Destination(index, target, up) : target;
+        if (next >= 0 && next < all.Count && next != index)
+        {
+            RowOrder.Place(all, index, next, one => one.Position, (one, position) => one.Position = position);
             await _db.SaveChangesAsync(ct).ConfigureAwait(false);
         }
 
-        return GeoResult.Done(Read(entity));
-    }
+        return GeoResult.Done(Read(source));
+    }, ct);
 
     /// <summary>
     /// Records what a download left on a source.

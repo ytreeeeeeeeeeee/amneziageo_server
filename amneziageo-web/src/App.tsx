@@ -7,21 +7,24 @@ import {
   createBrowserRouter,
   createRoutesFromElements,
   useLocation,
+  useParams,
 } from "react-router-dom"
 import { scopes } from "@/api/scopes"
 import { Boot } from "@/components/Boot"
 import { Layout } from "@/components/Layout"
 import { RequireAuth, RequireScope } from "@/components/RequireAuth"
-import { Cards, Sectioned } from "@/components/Section"
-import { clients, interfaces, routing, settings } from "@/components/menu"
+import { Sectioned } from "@/components/Section"
+import { clients, interfaces, proxies, settings } from "@/components/menu"
+import { RoutingSection } from "@/components/RoutingEditor"
+import { ServiceStatus } from "@/components/ServiceStatus"
+import { Balancers } from "@/pages/Balancers"
+import { Directions } from "@/pages/Directions"
 import { About } from "@/pages/About"
 import { AboutText } from "@/pages/AboutText"
 import { Accounts } from "@/pages/Accounts"
 import { BalancerPage } from "@/pages/BalancerPage"
-import { BasicRouting } from "@/pages/BasicRouting"
 import { BalancerRemove } from "@/pages/BalancerRemove"
-import { Channels } from "@/pages/Channels"
-import { ClientExport, ClientSettings, ClientView, NewClient } from "@/pages/ClientPage"
+import { ClientExport, ClientInformation, ClientSettings, ClientStart, ClientView, NewClient } from "@/pages/ClientPage"
 import { ClientReleasePage } from "@/pages/ClientReleasePage"
 import { ClientReleaseRemove } from "@/pages/ClientReleaseRemove"
 import { ClientUpdates } from "@/pages/ClientUpdates"
@@ -46,13 +49,20 @@ import { Password } from "@/pages/Password"
 import { RolePage } from "@/pages/RolePage"
 import { RoleRemove } from "@/pages/RoleRemove"
 import { RouteTest } from "@/pages/RouteTest"
-import { RulePage } from "@/pages/RulePage"
 import { RuleRemove } from "@/pages/RuleRemove"
 import { Rules } from "@/pages/Rules"
+import { RulePage } from "@/pages/RulePage"
+import { EntryPage } from "@/pages/EntryPage"
+import { EntryRemove } from "@/pages/EntryRemove"
+import { RoutingTable } from "@/pages/RoutingTable"
 import { PresetPage } from "@/pages/PresetPage"
 import { PresetRemove } from "@/pages/PresetRemove"
 import { Presets } from "@/pages/Presets"
-import { PanelCertificates, PanelServer } from "@/pages/Settings"
+import { Proxies } from "@/pages/Proxies"
+import { ProxyPage, ProxyRemove } from "@/pages/ProxyPage"
+import { ProxyTokenPage, ProxyTokenRemove } from "@/pages/ProxyTokenPage"
+import { PanelCertificates, PanelNames, PanelServer } from "@/pages/Settings"
+import { SettingsCatalog } from "@/pages/SettingsCatalog"
 import { Subscriptions } from "@/pages/Subscriptions"
 import { TemplatePage } from "@/pages/TemplatePage"
 import { TemplateRemove } from "@/pages/TemplateRemove"
@@ -62,15 +72,15 @@ import { TokenRemove } from "@/pages/TokenRemove"
 import { UserPage } from "@/pages/UserPage"
 import { UserPassword } from "@/pages/UserPassword"
 import { UserRemove } from "@/pages/UserRemove"
+import { useSpot } from "@/store/spots"
 import { useAppearance } from "@/theme/theme"
 
 const moved: { from: string; to: string }[] = [
   { from: "configs", to: "/interfaces" },
-  { from: "proxies", to: "/interfaces" },
-  { from: "rules", to: "/routing" },
+  { from: "rules", to: "/routing/rules" },
   { from: "outbounds", to: "/routing/channels" },
-  { from: "balancers", to: "/routing/channels" },
-  { from: "geo", to: "/routing/geo" },
+  { from: "balancers", to: "/routing/balancers" },
+  { from: "geo", to: "/settings/geo" },
   { from: "dns", to: "/routing/dns" },
   { from: "access/*", to: "/settings/users" },
   { from: "routing/ruleset", to: "/routing" },
@@ -116,50 +126,84 @@ const router = createBrowserRouter(
                 <Route path="presets/:presetId/delete" element={<PresetRemove />} />
               </Route>
               <Route path=":clientId" element={<ClientView />}>
-                <Route index element={<Navigate to="export" replace />} />
-                <Route path="export" element={<ClientExport />} />
+                <Route index element={<ClientStart />} />
+                <Route path="info" element={<ClientInformation />} />
                 <Route path="edit" element={<Navigate to="../settings" replace />} />
                 <Route element={<RequireScope scope={scopes.manageClients} />}>
+                  <Route path="export" element={<ClientExport />} />
                   <Route path="settings" element={<ClientSettings />} />
                 </Route>
               </Route>
             </Route>
             <Route path="connections/*" element={<Moved />} />
-            <Route path="routing" element={<Sectioned title="nav.routing" to="/routing" items={routing} />}>
-              <Route index element={<Cards items={routing} />} />
-              <Route path="rules" element={<Rules />} />
-              <Route element={<RequireScope scope={scopes.manageRouting} />}>
-                <Route path="rules/new" element={<RulePage />} />
-                <Route path="rules/:ruleId/edit" element={<RulePage />} />
-                <Route path="rules/:ruleId/delete" element={<RuleRemove />} />
+            <Route path="proxies" element={<Sectioned title="proxies.title" to="/proxies" items={proxies} />}>
+              <Route index element={<Proxies />} />
+              <Route element={<RequireScope scope={scopes.manageProxies} />}>
+                <Route path="new" element={<ProxyPage />} />
+                <Route path=":proxyId/edit" element={<ProxyPage />} />
+                <Route path=":proxyId/delete" element={<ProxyRemove />} />
+                <Route path=":proxyId/tokens/new" element={<ProxyTokenPage />} />
+                <Route path=":proxyId/tokens/:tokenId/delete" element={<ProxyTokenRemove />} />
               </Route>
-              <Route path="basic" element={<BasicRouting />} />
+            </Route>
+            <Route path="routing" element={<RoutingSection />}>
+              <Route index element={<RoutingIndex />} />
+              <Route path="rules" element={<RoutingTable />} />
+              <Route path="addresses" element={<Rules />} />
+              <Route element={<RequireScope scope={scopes.manageRouting} />}>
+                <Route path="addresses/new" element={<RulePage />} />
+                <Route path="rules/new" element={<EntryPage />} />
+                <Route path="rules/:entryId/edit" element={<EntryPage />} />
+                <Route path="rules/:entryId/delete" element={<EntryRemove />} />
+                <Route path="addresses/:ruleId/edit" element={<RulePage />} />
+                <Route path="addresses/:ruleId/delete" element={<RuleRemove />} />
+              </Route>
+              <Route path="basic" element={<Navigate to="/routing/rules" replace />} />
               <Route path="test" element={<RouteTest />} />
-              <Route path="channels" element={<Channels />} />
+              <Route path="channels" element={<Directions />} />
+              <Route path="balancers" element={<Balancers />} />
+              <Route path="address-groups" element={<RoutingAlias addresses />} />
+              <Route path="table" element={<RoutingAlias />} />
+              <Route path="table/new" element={<RoutingAlias fresh />} />
+              <Route path="table/:entryId/:operation" element={<RoutingAlias />} />
               <Route element={<RequireScope scope={scopes.manageRouting} />}>
                 <Route path="channels/new" element={<OutboundPage />} />
-                <Route path="channels/groups/new" element={<BalancerPage />} />
-                <Route path="channels/groups/:balancerId/edit" element={<BalancerPage />} />
-                <Route path="channels/groups/:balancerId/delete" element={<BalancerRemove />} />
+                <Route path="channels/groups/new" element={<Navigate to="/routing/balancers/new" replace />} />
+                <Route path="channels/groups/:balancerId/edit" element={<BalancerLegacy />} />
+                <Route path="channels/groups/:balancerId/delete" element={<BalancerLegacy remove />} />
+                <Route path="balancers/new" element={<BalancerPage />} />
+                <Route path="balancers/:balancerId/edit" element={<BalancerPage />} />
+                <Route path="balancers/:balancerId/delete" element={<BalancerRemove />} />
                 <Route path="channels/:outboundId/edit" element={<OutboundPage />} />
+                <Route path="channels/:outboundId/connections/new" element={<OutboundPage addingConnection />} />
                 <Route path="channels/:outboundId/delete" element={<OutboundRemove />} />
               </Route>
-              <Route path="geo" element={<Geo />} />
-              <Route element={<RequireScope scope={scopes.manageRouting} />}>
-                <Route path="geo/new" element={<GeoPage />} />
-                <Route path="geo/:sourceId/edit" element={<GeoPage />} />
-                <Route path="geo/:sourceId/delete" element={<GeoRemove />} />
-              </Route>
+              <Route path="geo/*" element={<GeoAlias />} />
+              <Route path="proxies/*" element={<ProxyAlias />} />
               <Route path="dns" element={<Dns />} />
             </Route>
             {moved.map((one) => (
               <Route key={one.from} path={one.from} element={<Navigate to={one.to} replace />} />
             ))}
           </Route>
-          <Route element={<RequireScope scope={scopes.manageAccess} />}>
-            <Route path="settings" element={<Sectioned title="nav.settings" to="/settings" items={settings} />}>
-              <Route index element={<Cards items={settings} />} />
+          <Route path="settings" element={<Sectioned title="nav.settings" to="/settings" items={settings} />}>
+            <Route element={<RequireScope scope={scopes.manageAccess} or={scopes.readState} />}>
+              <Route index element={<SettingsCatalog />} />
+            </Route>
+            <Route element={<RequireScope scope={scopes.readState} />}>
+              <Route path="services" element={<ServiceStatus />} />
+            </Route>
+            <Route element={<RequireScope scope={scopes.readState} />}>
+              <Route path="geo" element={<Geo />} />
+              <Route element={<RequireScope scope={scopes.manageRouting} />}>
+                <Route path="geo/new" element={<GeoPage />} />
+                <Route path="geo/:sourceId/edit" element={<GeoPage />} />
+                <Route path="geo/:sourceId/delete" element={<GeoRemove />} />
+              </Route>
+            </Route>
+            <Route element={<RequireScope scope={scopes.manageAccess} />}>
               <Route path="server" element={<PanelServer />} />
+              <Route path="names" element={<PanelNames />} />
               <Route path="certificates" element={<PanelCertificates />} />
               <Route path="subscriptions" element={<Subscriptions />} />
               <Route element={<RequireScope scope={scopes.manageClientUpdates} />}>
@@ -203,9 +247,15 @@ function Root() {
       <Boot>
         <Outlet />
       </Boot>
-      <ScrollRestoration />
+      <ScrollRestoration getKey={({ pathname, search, key }) =>
+        pathname === "/routing/channels" || pathname === "/routing/balancers" ? pathname + search : key} />
     </>
   )
+}
+
+function RoutingIndex() {
+  const rules = useSpot("/routing/rules")
+  return <Navigate to={rules} replace />
 }
 
 // Leads an address of the part the interfaces, the clients and the templates shared before to where they are now.
@@ -231,4 +281,35 @@ function movedTo(path: string): string {
   }
 
   return rest.startsWith("/interfaces") ? rest : "/clients"
+}
+
+function ProxyAlias() {
+  const { pathname, search, hash } = useLocation()
+
+  return <Navigate to={pathname.replace(/^\/routing\/proxies/, "/proxies") + search + hash} replace />
+}
+
+function GeoAlias() {
+  const { pathname, search, hash } = useLocation()
+
+  return <Navigate to={pathname.replace(/^\/routing\/geo/, "/settings/geo") + search + hash} replace />
+}
+
+function BalancerLegacy({ remove = false }: { remove?: boolean }) {
+  const { balancerId } = useParams()
+  const { search, hash } = useLocation()
+
+  return <Navigate to={`/routing/balancers/${balancerId}/${remove ? "delete" : "edit"}${search}${hash}`} replace />
+}
+
+function RoutingAlias({ addresses = false, fresh = false }: { addresses?: boolean; fresh?: boolean }) {
+  const { entryId, operation } = useParams()
+  const { search, hash } = useLocation()
+  const params = new URLSearchParams(search)
+  const edit = params.get("edit")
+  params.delete("edit")
+  const id = entryId ?? edit
+  const suffix = fresh || id === "new" ? "/new" : id && /^\d+$/.test(id) ? `/${id}/${operation === "delete" ? "delete" : "edit"}` : ""
+  const query = params.size ? `?${params.toString()}` : ""
+  return <Navigate to={`/routing/${addresses ? "addresses" : "rules"}${suffix}${query}${hash}`} replace />
 }

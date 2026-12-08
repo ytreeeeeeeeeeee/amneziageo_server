@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using AmneziaGeo.Server.Awg.Client;
 
 namespace AmneziaGeo.Server.Awg.Config;
@@ -159,9 +160,16 @@ public sealed record ServerConfig
     public int ListenPort { get; init; }
 
     /// <summary>
+    /// Restricts UDP ingress to the local host.
+    /// </summary>
+    public bool UdpPrivate { get; init; }
+
+    /// <summary>
     /// The address ranges the interface itself carries.
     /// </summary>
     public IReadOnlyList<string> Address { get; init; } = [];
+
+    public string Ipv6AutoAddress { get; init; } = string.Empty;
 
     /// <summary>
     /// The name servers given to clients.
@@ -258,6 +266,12 @@ public sealed record ServerConfig
     /// The obfuscation the endpoint carries.
     /// </summary>
     public ObfuscationSettings Obfuscation { get; init; } = new();
+
+    /// <summary>
+    /// Identifies the selected signature profile.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? CpsProfile { get; init; }
 
     /// <summary>
     /// When the endpoint was added.

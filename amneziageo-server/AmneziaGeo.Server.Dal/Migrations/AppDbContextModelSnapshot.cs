@@ -266,12 +266,22 @@ namespace AmneziaGeo.Server.Dal.Migrations
 
             modelBuilder.Entity("AmneziaGeo.Server.Dal.BalancerEntity", b =>
                 {
+                    b.Property<string>("ProxyChoices")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
                     b.Property<long>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("INTEGER");
 
                     b.Property<DateTimeOffset>("CreatedUtc")
                         .HasColumnType("TEXT");
+
+                    b.Property<string>("Dns")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT")
+                        .HasDefaultValue("");
 
                     b.Property<bool>("IsEnabled")
                         .HasColumnType("INTEGER");
@@ -304,6 +314,59 @@ namespace AmneziaGeo.Server.Dal.Migrations
                     b.HasIndex("Position");
 
                     b.ToTable("Balancers");
+                });
+
+            modelBuilder.Entity("AmneziaGeo.Server.Dal.CertificateBindingEntity", b =>
+                {
+                    b.Property<string>("Transport")
+                        .HasMaxLength(8)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Address")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("Port")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("ServerName")
+                        .HasMaxLength(253)
+                        .HasColumnType("TEXT");
+
+                    b.Property<long>("CertificateId")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("Transport", "Address", "Port", "ServerName");
+
+                    b.HasIndex("CertificateId");
+
+                    b.ToTable("CertificateBindings", (string)null);
+                });
+
+            modelBuilder.Entity("AmneziaGeo.Server.Dal.CertificateCatalogEntity", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("ChainPath")
+                        .IsRequired()
+                        .HasMaxLength(4096)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("KeyPath")
+                        .IsRequired()
+                        .HasMaxLength(4096)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("CertificateCatalog", (string)null);
                 });
 
             modelBuilder.Entity("AmneziaGeo.Server.Dal.ClientEntity", b =>
@@ -346,6 +409,9 @@ namespace AmneziaGeo.Server.Dal.Migrations
                     b.Property<bool>("IsEnabled")
                         .HasColumnType("INTEGER");
 
+                    b.Property<string>("LimitsJson")
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("Name")
                         .IsRequired()
                         .HasMaxLength(64)
@@ -356,12 +422,20 @@ namespace AmneziaGeo.Server.Dal.Migrations
                         .HasMaxLength(255)
                         .HasColumnType("TEXT");
 
+                    b.Property<bool>("OverrideLimits")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER")
+                        .HasDefaultValue(false);
+
                     b.Property<string>("PresharedKey")
                         .IsRequired()
                         .HasColumnType("TEXT");
 
                     b.Property<string>("PrivateKey")
                         .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ProxyIds")
                         .HasColumnType("TEXT");
 
                     b.Property<string>("PublicKey")
@@ -378,6 +452,17 @@ namespace AmneziaGeo.Server.Dal.Migrations
 
                     b.Property<long?>("TemplateId")
                         .HasColumnType("INTEGER");
+
+                    b.Property<string>("TrafficResetRx")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("TrafficResetTx")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTimeOffset?>("TrafficResetUtc")
+                        .HasColumnType("TEXT");
 
                     b.Property<DateTimeOffset>("UpdatedUtc")
                         .HasColumnType("TEXT");
@@ -445,6 +530,27 @@ namespace AmneziaGeo.Server.Dal.Migrations
                     b.ToTable("ClientUpdates");
                 });
 
+            modelBuilder.Entity("AmneziaGeo.Server.Dal.ConfigDraftEntity", b =>
+                {
+                    b.Property<long>("ConfigId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("BaseRevision")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTimeOffset>("CreatedUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Payload")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("ConfigId");
+
+                    b.ToTable("ConfigDrafts");
+                });
+
             modelBuilder.Entity("AmneziaGeo.Server.Dal.ConfigEntity", b =>
                 {
                     b.Property<long>("Id")
@@ -465,6 +571,9 @@ namespace AmneziaGeo.Server.Dal.Migrations
 
                     b.Property<string>("ContentPaddingAddition")
                         .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("CpsProfile")
                         .HasColumnType("TEXT");
 
                     b.Property<DateTimeOffset>("CreatedUtc")
@@ -519,6 +628,12 @@ namespace AmneziaGeo.Server.Dal.Migrations
 
                     b.Property<int>("Inbound")
                         .HasColumnType("INTEGER");
+
+                    b.Property<string>("Ipv6AutoAddress")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT")
+                        .HasDefaultValue("");
 
                     b.Property<bool>("IsDefault")
                         .HasColumnType("INTEGER");
@@ -611,6 +726,9 @@ namespace AmneziaGeo.Server.Dal.Migrations
                     b.Property<int>("ServicesPort")
                         .HasColumnType("INTEGER");
 
+                    b.Property<bool>("UdpPrivate")
+                        .HasColumnType("INTEGER");
+
                     b.Property<DateTimeOffset>("UpdatedUtc")
                         .HasColumnType("TEXT");
 
@@ -628,6 +746,21 @@ namespace AmneziaGeo.Server.Dal.Migrations
                         .IsUnique();
 
                     b.ToTable("Configs");
+                });
+
+            modelBuilder.Entity("AmneziaGeo.Server.Dal.DefaultTemplateEntity", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Payload")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("DefaultTemplates");
                 });
 
             modelBuilder.Entity("AmneziaGeo.Server.Dal.DnsSettingsEntity", b =>
@@ -664,19 +797,10 @@ namespace AmneziaGeo.Server.Dal.Migrations
                     b.Property<int>("NameMinutes")
                         .HasColumnType("INTEGER");
 
-                    b.Property<string>("Outbound")
-                        .IsRequired()
-                        .HasColumnType("TEXT");
-
                     b.Property<int>("Port")
                         .HasColumnType("INTEGER");
 
                     b.Property<DateTimeOffset>("UpdatedUtc")
-                        .HasColumnType("TEXT");
-
-                    b.Property<string>("Upstreams")
-                        .IsRequired()
-                        .HasMaxLength(512)
                         .HasColumnType("TEXT");
 
                     b.HasKey("Id");
@@ -785,7 +909,14 @@ namespace AmneziaGeo.Server.Dal.Migrations
                     b.Property<bool>("ClosePrivate")
                         .HasColumnType("INTEGER");
 
+                    b.Property<string>("CpsProfile")
+                        .HasColumnType("TEXT");
+
                     b.Property<DateTimeOffset>("CreatedUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("DiscoveryJson")
+                        .IsRequired()
                         .HasColumnType("TEXT");
 
                     b.Property<string>("Dns")
@@ -824,6 +955,18 @@ namespace AmneziaGeo.Server.Dal.Migrations
 
                     b.Property<DateTimeOffset>("UpdatedUtc")
                         .HasColumnType("TEXT");
+
+                    b.Property<long?>("ParentId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long?>("ProxyId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("ProxyToken")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.HasIndex("ParentId");
 
                     b.HasKey("Id");
 
@@ -890,12 +1033,41 @@ namespace AmneziaGeo.Server.Dal.Migrations
                     b.Property<bool>("Prereleases")
                         .HasColumnType("INTEGER");
 
+                    b.Property<string>("ProxyNameTemplate")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT")
+                        .HasDefaultValue("{PROXY}-{HOST}-{TRANSPORT}");
+
                     b.Property<DateTimeOffset>("UpdatedUtc")
                         .HasColumnType("TEXT");
 
                     b.HasKey("Id");
 
                     b.ToTable("Panel");
+                });
+
+            modelBuilder.Entity("AmneziaGeo.Server.Dal.ProxySourceEntity", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("IdentityKey")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("IdentityVersion")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Source")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("ProxySources");
                 });
 
             modelBuilder.Entity("AmneziaGeo.Server.Dal.RefreshTokenEntity", b =>
@@ -936,30 +1108,11 @@ namespace AmneziaGeo.Server.Dal.Migrations
                     b.ToTable("RefreshTokens");
                 });
 
-            modelBuilder.Entity("AmneziaGeo.Server.Dal.RouteBasicEntity", b =>
+            modelBuilder.Entity("AmneziaGeo.Server.Dal.RoutingEntryEntity", b =>
                 {
-                    b.Property<long>("Id")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("INTEGER");
-
-                    b.Property<string>("Block")
-                        .IsRequired()
+                    b.Property<string>("ProxyChoice")
                         .HasColumnType("TEXT");
 
-                    b.Property<string>("Direct")
-                        .IsRequired()
-                        .HasColumnType("TEXT");
-
-                    b.Property<DateTimeOffset>("UpdatedUtc")
-                        .HasColumnType("TEXT");
-
-                    b.HasKey("Id");
-
-                    b.ToTable("RouteBasics");
-                });
-
-            modelBuilder.Entity("AmneziaGeo.Server.Dal.RouteRuleEntity", b =>
-                {
                     b.Property<long>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("INTEGER");
@@ -1009,10 +1162,6 @@ namespace AmneziaGeo.Server.Dal.Migrations
                         .IsRequired()
                         .HasColumnType("TEXT");
 
-                    b.Property<string>("Targets")
-                        .IsRequired()
-                        .HasColumnType("TEXT");
-
                     b.Property<DateTimeOffset>("UpdatedUtc")
                         .HasColumnType("TEXT");
 
@@ -1020,7 +1169,28 @@ namespace AmneziaGeo.Server.Dal.Migrations
 
                     b.HasIndex("Position");
 
-                    b.ToTable("Rules");
+                    b.ToTable("RoutingEntries", (string)null);
+                });
+
+            modelBuilder.Entity("AmneziaGeo.Server.Dal.RoutingEntryRuleEntity", b =>
+                {
+                    b.Property<long>("EntryId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long>("RuleId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("Position")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("EntryId", "RuleId");
+
+                    b.HasIndex("RuleId");
+
+                    b.HasIndex("EntryId", "Position")
+                        .IsUnique();
+
+                    b.ToTable("RoutingEntryRules");
                 });
 
             modelBuilder.Entity("AmneziaGeo.Server.Dal.RoutingPresetEntity", b =>
@@ -1037,6 +1207,10 @@ namespace AmneziaGeo.Server.Dal.Migrations
                         .HasColumnType("TEXT");
 
                     b.Property<DateTimeOffset>("CreatedUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("DefaultKey")
+                        .HasMaxLength(32)
                         .HasColumnType("TEXT");
 
                     b.Property<string>("Direct")
@@ -1070,6 +1244,9 @@ namespace AmneziaGeo.Server.Dal.Migrations
                         .HasColumnType("TEXT");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("DefaultKey")
+                        .IsUnique();
 
                     b.HasIndex("Name")
                         .IsUnique();
@@ -1154,12 +1331,19 @@ namespace AmneziaGeo.Server.Dal.Migrations
                         .HasMaxLength(64)
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("Scope")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(2048)
+                        .HasColumnType("TEXT")
+                        .HasDefaultValue("");
+
                     b.Property<DateTimeOffset>("SeenUtc")
                         .HasColumnType("TEXT");
 
                     b.HasKey("Id");
 
-                    b.HasIndex("Name")
+                    b.HasIndex("Name", "Scope")
                         .IsUnique();
 
                     b.ToTable("StandIns");
@@ -1187,6 +1371,9 @@ namespace AmneziaGeo.Server.Dal.Migrations
                         .HasColumnType("TEXT");
 
                     b.Property<bool>("IsEnabled")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("LinkedRefreshMinutes")
                         .HasColumnType("INTEGER");
 
                     b.Property<string>("Listen")
@@ -1251,6 +1438,9 @@ namespace AmneziaGeo.Server.Dal.Migrations
                     b.Property<int?>("Keepalive")
                         .HasColumnType("INTEGER");
 
+                    b.Property<string>("LimitsJson")
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("Missed")
                         .IsRequired()
                         .HasColumnType("TEXT");
@@ -1270,7 +1460,18 @@ namespace AmneziaGeo.Server.Dal.Migrations
                     b.Property<bool>("PresetsOnly")
                         .HasColumnType("INTEGER");
 
+                    b.Property<bool>("ProxyFailover")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("ProxyIds")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
                     b.Property<DateTimeOffset?>("RefreshedUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("RoutingDnsJson")
+                        .IsRequired()
                         .HasColumnType("TEXT");
 
                     b.Property<bool>("StandIns")
@@ -1342,6 +1543,223 @@ namespace AmneziaGeo.Server.Dal.Migrations
                         .IsUnique();
 
                     b.ToTable("Traffic");
+                });
+
+            modelBuilder.Entity("AmneziaGeo.Server.Dal.TrafficPeriodEntity", b =>
+                {
+                    b.Property<long>("ClientId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Period")
+                        .HasMaxLength(5)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTimeOffset>("EndsUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Generation")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTimeOffset>("ObservedUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<long>("Rx")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long>("SeenRx")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long>("SeenTx")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTimeOffset>("StartedUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<long>("Tx")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("ClientId", "Period");
+
+                    b.ToTable("TrafficPeriods");
+                });
+
+            modelBuilder.Entity("AmneziaGeo.Server.Dal.TrafficRuleEntity", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTimeOffset>("CreatedUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("DefaultKey")
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Dns")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("DnsMembers")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("DnsMode")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(16)
+                        .HasColumnType("TEXT")
+                        .HasDefaultValue("custom");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Targets")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTimeOffset>("UpdatedUtc")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("DefaultKey")
+                        .IsUnique();
+
+                    b.HasIndex("Name")
+                        .IsUnique();
+
+                    b.ToTable("TrafficRules");
+                });
+
+            modelBuilder.Entity("AmneziaGeo.Server.Dal.TransportProxyEntity", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long>("AccessVersion")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER")
+                        .HasDefaultValue(0L);
+
+                    b.Property<bool>("AllowAnonymous")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER")
+                        .HasDefaultValue(false);
+
+                    b.Property<string>("Certificate")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("CertificateKey")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Host")
+                        .IsRequired()
+                        .HasMaxLength(253)
+                        .HasColumnType("TEXT");
+
+                    b.Property<bool>("Hosted")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER")
+                        .HasDefaultValue(true);
+
+                    b.Property<string>("HttpMethod")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(4)
+                        .HasColumnType("TEXT")
+                        .HasDefaultValue("GET");
+
+                    b.Property<bool>("IsEnabled")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long?>("LegacyConfigId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("ListenPort")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT")
+                        .UseCollation("NOCASE");
+
+                    b.Property<bool>("Opened")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<bool>("OriginHttp")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Path")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Pin")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<long>("Position")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("Port")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("ProtocolVersion")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Secret")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ServerName")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("TargetsJson")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT")
+                        .HasDefaultValue("");
+
+                    b.Property<string>("TokensJson")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT")
+                        .HasDefaultValue("");
+
+                    b.Property<string>("Transport")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTimeOffset>("UpdatedUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<bool?>("UseCertificate")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("LegacyConfigId")
+                        .IsUnique();
+
+                    b.HasIndex("Name", "Transport")
+                        .IsUnique();
+
+                    b.Property<string>("UpstreamCredential")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.ToTable("TransportProxies");
                 });
 
             modelBuilder.Entity("Microsoft.AspNetCore.Identity.IdentityRoleClaim<long>", b =>
@@ -1618,6 +2036,24 @@ namespace AmneziaGeo.Server.Dal.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("AmneziaGeo.Server.Dal.CertificateBindingEntity", b =>
+                {
+                    b.HasOne("AmneziaGeo.Server.Dal.CertificateCatalogEntity", null)
+                        .WithMany()
+                        .HasForeignKey("CertificateId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("AmneziaGeo.Server.Dal.ConfigDraftEntity", b =>
+                {
+                    b.HasOne("AmneziaGeo.Server.Dal.ConfigEntity", null)
+                        .WithOne()
+                        .HasForeignKey("AmneziaGeo.Server.Dal.ConfigDraftEntity", "ConfigId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("AmneziaGeo.Server.Dal.RefreshTokenEntity", b =>
                 {
                     b.HasOne("AmneziaGeo.Server.Dal.SessionEntity", "Session")
@@ -1627,6 +2063,23 @@ namespace AmneziaGeo.Server.Dal.Migrations
                         .IsRequired();
 
                     b.Navigation("Session");
+                });
+
+            modelBuilder.Entity("AmneziaGeo.Server.Dal.RoutingEntryRuleEntity", b =>
+                {
+                    b.HasOne("AmneziaGeo.Server.Dal.RoutingEntryEntity", null)
+                        .WithMany("Matches")
+                        .HasForeignKey("EntryId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("AmneziaGeo.Server.Dal.TrafficRuleEntity", "Rule")
+                        .WithMany()
+                        .HasForeignKey("RuleId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Rule");
                 });
 
             modelBuilder.Entity("AmneziaGeo.Server.Dal.SessionEntity", b =>
@@ -1641,6 +2094,15 @@ namespace AmneziaGeo.Server.Dal.Migrations
                 });
 
             modelBuilder.Entity("AmneziaGeo.Server.Dal.TrafficEntity", b =>
+                {
+                    b.HasOne("AmneziaGeo.Server.Dal.ClientEntity", null)
+                        .WithMany()
+                        .HasForeignKey("ClientId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("AmneziaGeo.Server.Dal.TrafficPeriodEntity", b =>
                 {
                     b.HasOne("AmneziaGeo.Server.Dal.ClientEntity", null)
                         .WithMany()
@@ -1725,6 +2187,11 @@ namespace AmneziaGeo.Server.Dal.Migrations
                         .HasForeignKey("AmneziaGeo.Server.Dal.LocalOutboundEntity", "Id")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+                });
+
+            modelBuilder.Entity("AmneziaGeo.Server.Dal.RoutingEntryEntity", b =>
+                {
+                    b.Navigation("Matches");
                 });
 #pragma warning restore 612, 618
         }

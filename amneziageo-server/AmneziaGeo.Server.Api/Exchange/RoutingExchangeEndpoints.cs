@@ -37,6 +37,7 @@ public static class RoutingExchangeEndpoints
         RouteStore rules,
         PresetStore presets,
         GeoStore sources,
+        BalanceStore balancers,
         IAuditLog audit,
         CancellationToken ct)
     {
@@ -45,7 +46,7 @@ public static class RoutingExchangeEndpoints
             return Results.Unauthorized();
         }
 
-        var doc = await RoutingExport.TakeAsync(rules, presets, sources, ct).ConfigureAwait(false);
+        var doc = await RoutingExport.TakeAsync(rules, presets, sources, ct, balancers).ConfigureAwait(false);
         await audit.WriteAsync(DateTimeOffset.UtcNow, caller.Id, caller.Scheme, "routing.export", null, null, context.Address(), ct)
             .ConfigureAwait(false);
 
@@ -62,6 +63,7 @@ public static class RoutingExchangeEndpoints
         GeoStore sources,
         OutboundStore outbounds,
         ClientStore clients,
+        BalanceStore balancers,
         CancellationToken ct)
     {
         if (context.Caller() is null)
@@ -75,7 +77,7 @@ public static class RoutingExchangeEndpoints
             return Refuse(read);
         }
 
-        var plan = await RoutingImport.PlanAsync(read.Doc!, rules, presets, sources, outbounds, clients, ct).ConfigureAwait(false);
+        var plan = await RoutingImport.PlanAsync(read.Doc!, rules, presets, sources, outbounds, clients, ct, balancers).ConfigureAwait(false);
 
         return Results.Ok(plan);
     }
@@ -87,6 +89,7 @@ public static class RoutingExchangeEndpoints
         GeoStore sources,
         OutboundStore outbounds,
         ClientStore clients,
+        BalanceStore balancers,
         RouteApplier applier,
         IAuditLog audit,
         CancellationToken ct)
@@ -102,12 +105,12 @@ public static class RoutingExchangeEndpoints
             return Refuse(read);
         }
 
-        var plan = await RoutingImport.PlanAsync(read.Doc!, rules, presets, sources, outbounds, clients, ct).ConfigureAwait(false);
-        var answer = await RoutingImport.ApplyAsync(plan, rules, presets, sources, ct).ConfigureAwait(false);
+        var plan = await RoutingImport.PlanAsync(read.Doc!, rules, presets, sources, outbounds, clients, ct, balancers).ConfigureAwait(false);
+        var answer = await RoutingImport.ApplyAsync(plan, rules, presets, sources, ct, balancers).ConfigureAwait(false);
 
         try
         {
-            await applier.SettleAsync(ct).ConfigureAwait(false);
+            await applier.SettlePathsAsync(ct).ConfigureAwait(false);
         }
         catch (HostNetworkException ex)
         {

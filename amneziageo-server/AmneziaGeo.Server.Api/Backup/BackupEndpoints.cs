@@ -133,7 +133,7 @@ public static class BackupEndpoints
             return Refuse("backup-empty", "the backup is empty");
         }
 
-        var verdict = DatabaseCheck.Judge(file, DatabaseCheck.Newest());
+        var verdict = DatabaseCheck.JudgeRestore(file, DatabaseCheck.Newest());
         if (!verdict.IsSound)
         {
             return Refuse(verdict.Code, verdict.Message);

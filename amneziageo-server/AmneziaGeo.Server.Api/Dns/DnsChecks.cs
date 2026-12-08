@@ -58,6 +58,7 @@ public static class DnsChecks
     /// </summary>
     public static async Task<IResult> ConflictsAsync(
         DnsStore store,
+        TrafficRuleStore trafficRules,
         ConfigStore configs,
         TemplateStore templates,
         ClientStore clients,
@@ -65,7 +66,7 @@ public static class DnsChecks
         ResolverDoors doors,
         CancellationToken ct)
     {
-        var world = await WorldAsync(store, configs, templates, clients, plans, doors, ct).ConfigureAwait(false);
+        var world = await WorldAsync(store, trafficRules, configs, templates, clients, plans, doors, ct).ConfigureAwait(false);
 
         return Results.Ok(DnsConflicts.Of(world));
     }
@@ -76,6 +77,7 @@ public static class DnsChecks
     public static async Task<IResult> CheckAsync(
         DnsCheckRequest request,
         DnsStore store,
+        TrafficRuleStore trafficRules,
         ConfigStore configs,
         TemplateStore templates,
         ClientStore clients,
@@ -94,7 +96,7 @@ public static class DnsChecks
                 statusCode: StatusCodes.Status400BadRequest);
         }
 
-        var world = await WorldAsync(store, configs, templates, clients, plans, doors, ct).ConfigureAwait(false);
+        var world = await WorldAsync(store, trafficRules, configs, templates, clients, plans, doors, ct).ConfigureAwait(false);
         var ranges = await RangesAsync(world, request, refresher, ct).ConfigureAwait(false);
 
         return Results.Ok(Check(world, request, ranges));
@@ -158,7 +160,7 @@ public static class DnsChecks
 
         if (request.Template is { } template)
         {
-            var held = id > 0 ? world.Templates.FirstOrDefault(one => one.Id == id) : null;
+            var held = id >= 0 ? world.Templates.FirstOrDefault(one => one.Id == id) : null;
             var draft = TemplateAnswers.Draft(template) with { Id = id, AllowedIps = ranges ?? held?.AllowedIps ?? [] };
             var handed = TemplateAnswers.Members(template);
             var after = world with
@@ -166,7 +168,7 @@ public static class DnsChecks
                 Templates = [.. world.Templates.Where(one => one.Id != id), draft],
                 Clients = Handed(world.Clients, id, handed),
             };
-            var members = id > 0 || handed is not null ? after.Clients.Where(one => one.TemplateId == id).ToArray() : [];
+            var members = id >= 0 || handed is not null ? after.Clients.Where(one => (one.TemplateId ?? 0) == id).ToArray() : [];
 
             return Spread(
                 after,
@@ -196,7 +198,8 @@ public static class DnsChecks
 
         if (request.Rule is { } rule)
         {
-            var draft = RouteAnswers.Draft(rule) with { Id = id };
+            var draft = RouteAnswers.Draft(rule, world.Rules.FirstOrDefault(one => one.Id == id)) with { Id = id };
+            draft = draft with { Criteria = [.. draft.RuleIds.Select(key => world.TrafficRules.FirstOrDefault(one => one.Id == key)).OfType<TrafficRule>()] };
             var rules = world.Rules.Where(one => one.Id != id).ToList();
             if (draft.IsEnabled && ByName(draft))
             {
@@ -205,7 +208,7 @@ public static class DnsChecks
 
             var ruled = world with { Rules = rules };
 
-            return Answer(ruled, null, DnsConflicts.Of(ruled).Findings.Where(one => Names(one, "rule", id)));
+            return Answer(ruled, null, DnsConflicts.Of(ruled).Findings.Where(one => Names(one, id < 0 ? "basic" : "rule", id)));
         }
 
         if (request.Dns is { } dns)
@@ -260,7 +263,7 @@ public static class DnsChecks
         return
         [
             .. clients.Select(one => members.Contains(one.Id)
-                ? one with { TemplateId = template }
+                ? one with { TemplateId = template == 0 ? null : template }
                 : one.TemplateId == template ? one with { TemplateId = null } : one),
         ];
     }
@@ -268,6 +271,7 @@ public static class DnsChecks
     // Reads what the panel holds that decides the name servers of the clients.
     private static async Task<DnsWorld> WorldAsync(
         DnsStore store,
+        TrafficRuleStore trafficRules,
         ConfigStore configs,
         TemplateStore templates,
         ClientStore clients,
@@ -283,9 +287,10 @@ public static class DnsChecks
             Settings = settings,
             KeptOut = await doors.KeptOutAsync(settings with { IsEnabled = true }, endpoints, ct).ConfigureAwait(false),
             Configs = endpoints,
-            Templates = await templates.ListAsync(ct).ConfigureAwait(false),
+            Templates = await templates.EffectiveListAsync(ct).ConfigureAwait(false),
             Clients = await clients.ListAsync(ct).ConfigureAwait(false),
             Holders = await clients.ResolverHeldAsync(ct).ConfigureAwait(false),
+            TrafficRules = await trafficRules.ListAsync(ct).ConfigureAwait(false),
             Rules = plans.Held is { } plan
                 ? [.. plan.Legs.Where(leg => leg.IsOnHost && leg.Domains.Count > 0).Select(leg => leg.Rule)]
                 : [],
@@ -335,5 +340,6 @@ public static class DnsChecks
         finding.Subjects.Any(subject => subject.Kind == kind && subject.Id == id);
 
     private static bool ByName(RouteRule rule) =>
-        rule.Targets.Select(RouteRules.Target).Any(target => target?.Kind is GeoRuleKind.Domain or GeoRuleKind.GeoSite);
+        rule.Targets.Concat(rule.Criteria.SelectMany(one => one.Targets))
+            .Select(RouteRules.Target).Any(target => target?.Kind is GeoRuleKind.Domain or GeoRuleKind.GeoSite);
 }

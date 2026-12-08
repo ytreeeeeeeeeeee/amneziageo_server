@@ -67,7 +67,14 @@ public static class DatabaseCheck
     /// Returns what looking the file over found: a sound database of the panel, or the code and the words of what is
     /// wrong with it; a database of a newer release is turned down.
     /// </summary>
-    public static DatabaseVerdict Judge(string path, string newest)
+    public static DatabaseVerdict Judge(string path, string newest) => Judge(path, newest, restore: false);
+
+    /// <summary>
+    /// Checks the database and assigned TLS material before a restore.
+    /// </summary>
+    public static DatabaseVerdict JudgeRestore(string path, string newest) => Judge(path, newest, restore: true);
+
+    private static DatabaseVerdict Judge(string path, string newest, bool restore)
     {
         ArgumentNullException.ThrowIfNull(path);
         ArgumentNullException.ThrowIfNull(newest);
@@ -112,9 +119,13 @@ public static class DatabaseCheck
             migrations.CommandText = "select max(MigrationId) from __EFMigrationsHistory";
             var mine = Column(migrations).FirstOrDefault() ?? string.Empty;
 
-            return string.CompareOrdinal(mine, newest) > 0
-                ? new DatabaseVerdict(Newer, "the backup comes from a newer release of the panel, update the panel first")
-                : new DatabaseVerdict(string.Empty, Sound);
+            if (string.CompareOrdinal(mine, newest) > 0)
+            {
+                return new DatabaseVerdict(Newer, "the backup comes from a newer release of the panel, update the panel first");
+            }
+
+            var fault = restore ? BackupCertificates.Fault(connection, mine, tables) : null;
+            return fault ?? new DatabaseVerdict(string.Empty, Sound);
         }
         catch (SqliteException)
         {

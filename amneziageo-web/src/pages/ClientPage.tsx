@@ -1,11 +1,15 @@
-import { Navigate, Outlet, useNavigate, useOutletContext, useParams, useSearchParams } from "react-router-dom"
+import { Navigate, Outlet, useLocation, useNavigate, useOutletContext, useParams, useSearchParams } from "react-router-dom"
 import { draftOf, useAddClient, useChangeClient, useClientDraft, useClients } from "@/api/clients"
 import type { Client } from "@/api/clients"
 import { scopes } from "@/api/scopes"
+import { ClientInfo } from "@/components/ClientInfo"
 import { ClientConfig } from "@/components/ClientConfig"
+import { ClientLimits } from "@/components/ClientLimits"
 import { ClientForm } from "@/components/ClientForm"
+import { PendingConfigChange } from "@/components/PendingConfigChange"
 import { Tabs } from "@/components/Tabs"
 import { useTail } from "@/components/crumbs"
+import { useEditorRevision } from "@/components/EditorExit"
 import { useText } from "@/i18n"
 import { holds } from "@/store/authSlice"
 import { useAppSelector } from "@/store/hooks"
@@ -17,6 +21,7 @@ export function NewClient() {
   const [params] = useSearchParams()
   const draft = useClientDraft()
   const add = useAddClient()
+  const [revision, restart] = useEditorRevision()
   const asked = Number(params.get("config") ?? 0)
   const back = useSpot("/clients")
 
@@ -33,18 +38,20 @@ export function NewClient() {
       start={{ ...start, name: "", configId: asked > 0 ? asked : start.configId, address: [] }}
       pending={add.isPending}
       error={add.error}
-      onSave={(body) => void add.mutateAsync(body).then((made) => navigate(`/clients/${made.id}/export`))}
+      key={revision}
+      onSave={(draft, leave) => void add.mutateAsync(draft).then((made) => leave(() => navigate(`/clients/${made.id}/settings`, { replace: true }))).catch(() => undefined)}
+      onCancel={() => { add.reset(); restart() }}
       onClose={() => navigate(back)}
     />
   )
 }
 
-// A client with its two tabs: what it is handed out as, and its settings.
 export function ClientView() {
   const t = useText()
   const user = useAppSelector((s) => s.auth.user)
   const { clientId } = useParams()
   const clients = useClients()
+  const location = useLocation()
   const back = useSpot("/clients")
   const held = (clients.data ?? []).find((one) => one.id === Number(clientId))
 
@@ -58,17 +65,32 @@ export function ClientView() {
     )
   }
 
-  const tabs = [{ to: `/clients/${held.id}/export`, label: t("tab.export") }]
+  const tabs = [{ to: `/clients/${held.id}/info`, label: t("tab.info") }]
   if (holds(user, scopes.manageClients)) {
+    tabs.push({ to: `/clients/${held.id}/export`, label: t("tab.export") })
     tabs.push({ to: `/clients/${held.id}/settings`, label: t("tab.settings") })
   }
 
   return (
     <>
       <Tabs items={tabs} />
+      {holds(user, scopes.manageInterfaces) && <PendingConfigChange id={held.configId} />}
+      {!location.pathname.replace(/\/+$/, "").endsWith("/info") && <ClientLimits key={held.id} one={held} editable={holds(user, scopes.manageClients)} />}
       <Outlet context={held} />
     </>
   )
+}
+
+export function ClientStart() {
+  const user = useAppSelector((s) => s.auth.user)
+
+  return <Navigate to={holds(user, scopes.manageClients) ? "export" : "info"} replace />
+}
+
+export function ClientInformation() {
+  const held = useOutletContext<Client>()
+
+  return <ClientInfo key={held.id} id={held.id} />
 }
 
 export function ClientExport() {
@@ -86,16 +108,18 @@ export function ClientSettings() {
   const navigate = useNavigate()
   const held = useOutletContext<Client>()
   const change = useChangeClient()
+  const [revision, restart] = useEditorRevision()
   const back = useSpot("/clients")
 
   return (
     <ClientForm
-      key={held.id}
+      key={`${held.id}:${revision}`}
       start={draftOf(held)}
       self={held.id}
       pending={change.isPending}
       error={change.error}
-      onSave={(draft) => void change.mutateAsync({ id: held.id, draft }).then(() => navigate(back))}
+      onSave={(draft) => void change.mutateAsync({ id: held.id, draft }).then(restart).catch(() => undefined)}
+      onCancel={() => { change.reset(); restart() }}
       onClose={() => navigate(back)}
       onRemove={() => navigate(`/clients/${held.id}/delete`)}
     />

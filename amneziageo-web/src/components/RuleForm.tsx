@@ -1,218 +1,83 @@
 import { useState } from "react"
+import { EditorClose, useEditorExit } from "@/components/EditorExit"
+import type { EditorNavigation } from "@/components/EditorExit"
 import { Link } from "react-router-dom"
 import { complaint } from "@/api/auth"
-import { useBalancers } from "@/api/balancers"
-import { useClients } from "@/api/clients"
-import { useConfigs } from "@/api/configs"
-import { useDnsCheck } from "@/api/dns"
-import { useOutbounds } from "@/api/outbounds"
-import type { RuleAction, RuleDraft, RuleProtocol } from "@/api/rules"
-import { DnsNotes } from "@/components/DnsMark"
-import { Line, ListArea, ListLine, Multi, Part, Switch } from "@/components/fields"
-import { clientTo, configTo, wayTo } from "@/components/members"
-import { danger, field, footer, label, primary, secondary } from "@/components/styles"
+import { useRoutingEntries } from "@/api/routingEntries"
+import type { EntryReturn } from "@/components/routingReturn"
+import type { TrafficRuleDraft } from "@/api/trafficRules"
+import { dnsChoice, dnsChosen, dnsPresets } from "@/components/dnsPolicy"
+import type { DnsChoice } from "@/components/dnsPolicy"
+import { EffectiveDns } from "@/components/EffectiveDns"
+import { Line, ListArea, Part, Pick } from "@/components/fields"
+import { danger, footer, primary, secondary } from "@/components/styles"
 import { useText } from "@/i18n"
-import type { TextKey } from "@/i18n"
 import { same } from "@/store/draftSlice"
 
-export function RuleForm({
-  start,
-  self,
-  pending,
-  error,
-  onSave,
-  onClose,
-  onRemove,
-}: {
-  start: RuleDraft
+export function RuleForm({ start, self, returning, pending, error, onSave, onCancel, onClose, onRemove }: {
+  start: TrafficRuleDraft
   self?: number
+  returning?: EntryReturn
   pending: boolean
   error: unknown
-  onSave: (draft: RuleDraft) => void
+  onSave: (draft: TrafficRuleDraft, leave: EditorNavigation) => void
+  onCancel: () => void
   onClose: () => void
   onRemove?: () => void
 }) {
   const t = useText()
-  const outbounds = useOutbounds()
-  const balancers = useBalancers()
-  const clients = useClients()
-  const configs = useConfigs()
   const [draft, setDraft] = useState(start)
+  const entries = useRoutingEntries()
+  const returnedId = returning?.to.match(/\/rules\/(\d+)\/edit/)?.[1]
+  const uses = (entries.data ?? []).filter((one) => one.ruleIds.includes(self ?? 0) && String(one.id) !== returnedId)
   const edited = !same(draft, start)
-  const check = useDnsCheck({ id: self, rule: draft })
-  const way = wayTo(draft.outbound, outbounds.data ?? [], balancers.data ?? [])
+  const { leave, prompt } = useEditorExit(edited, pending)
+  const [choice, setChoice] = useState<DnsChoice>(dnsChoice(start))
+  const hasDns = draft.dnsMode === "default" || draft.dns.length > 0 || Object.values(draft.dnsMembers).some((values) => values.length > 0)
+  const hasTargets = draft.targets.length > 0 || self !== undefined && start.targets.length === 0
 
-  function put(change: Partial<RuleDraft>) {
+  function put(change: Partial<TrafficRuleDraft>) {
     setDraft({ ...draft, ...change })
   }
 
-  return (
-    <div className="mt-4 flex flex-col gap-4">
-      <Part title={t("rules.partMain")}>
-        <div className="sm:col-span-2">
-          <Switch
-            id="rule-enabled"
-            caption={t("rules.enabled")}
-            value={draft.isEnabled}
-            onChange={(isEnabled) => put({ isEnabled })}
-          />
-        </div>
-
-        <Line id="rule-name" caption={t("rules.name")} value={draft.name} onChange={(name) => put({ name })} />
-
-        <div>
-          <label className={label} htmlFor="rule-action">
-            {t("rules.action")}
-          </label>
-          <select
-            id="rule-action"
-            value={draft.action}
-            onChange={(e) => put({ action: e.target.value as RuleAction })}
-            className={`mt-1 ${field}`}
-          >
-            <option value="out">{t("rules.actionOut")}</option>
-            <option value="direct">{t("rules.actionDirect")}</option>
-            <option value="block">{t("rules.actionBlock")}</option>
-          </select>
-        </div>
-
-        {draft.action === "out" && (
-          <div>
-            <label className={label} htmlFor="rule-outbound">
-              {t("rules.outbound")}
-            </label>
-            <select
-              id="rule-outbound"
-              value={draft.outbound}
-              onChange={(e) => put({ outbound: e.target.value })}
-              className={`mt-1 ${field}`}
-            >
-              <option value="">{t("rules.pick")}</option>
-              <optgroup label={t("rules.outbounds")}>
-                {(outbounds.data ?? []).map((outbound) => (
-                  <option key={outbound.id} value={outbound.name}>
-                    {outbound.name}
-                  </option>
-                ))}
-              </optgroup>
-              {(balancers.data ?? []).length > 0 && (
-                <optgroup label={t("rules.balancers")}>
-                  {(balancers.data ?? []).map((balancer) => (
-                    <option key={balancer.id} value={balancer.name}>
-                      {balancer.name}
-                    </option>
-                  ))}
-                </optgroup>
-              )}
-            </select>
-            {way !== undefined && (
-              <div className="mt-1 flex justify-end">
-                <Link to={way} className="text-sm text-brand-ink hover:text-brand-lit">
-                  {t("action.goTo")}
-                </Link>
-              </div>
-            )}
-          </div>
-        )}
-
-        <div>
-          <label className={label} htmlFor="rule-protocol">
-            {t("rules.protocol")}
-          </label>
-          <select
-            id="rule-protocol"
-            value={draft.protocol}
-            onChange={(e) => put({ protocol: e.target.value as RuleProtocol })}
-            className={`mt-1 ${field}`}
-          >
-            <option value="any">{t("rules.protocolAny")}</option>
-            <option value="tcp">TCP</option>
-            <option value="udp">UDP</option>
-          </select>
-        </div>
-
-        <ListLine
-          id="rule-ports"
-          caption={t("rules.ports")}
-          value={draft.ports}
-          onChange={(ports) => put({ ports })}
-        />
-
-        <ListLine
-          id="rule-source-ports"
-          caption={t("rules.sourcePorts")}
-          value={draft.sourcePorts}
-          onChange={(sourcePorts) => put({ sourcePorts })}
-        />
-      </Part>
-
-      <Part title={t("rules.partAddresses")}>
-        <ListArea
-          id="rule-targets"
-          caption={t("rules.targets")}
-          value={draft.targets}
-          onChange={(targets) => put({ targets })}
-        />
-
-        <div className="flex flex-col gap-3.5">
-          <div>
-            <label className={label} htmlFor="rule-clients">
-              {t("rules.clients")}
-            </label>
-            <div className="mt-1">
-              <Multi
-                id="rule-clients"
-                value={draft.clients}
-                offers={(clients.data ?? []).map((one) => one.name)}
-                placeholder={t("rules.anyone")}
-                linkOf={(name) => clientTo(name, clients.data ?? [])}
-                onChange={(value) => put({ clients: value })}
-              />
-            </div>
-          </div>
-
-          <div>
-            <label className={label} htmlFor="rule-inbounds">
-              {t("rules.interfaces")}
-            </label>
-            <div className="mt-1">
-              <Multi
-                id="rule-inbounds"
-                value={draft.inbounds}
-                offers={(configs.data ?? []).map((one) => one.name)}
-                placeholder={t("rules.anyInbound")}
-                linkOf={(name) => configTo(name, configs.data ?? [])}
-                onChange={(value) => put({ inbounds: value })}
-              />
-            </div>
-          </div>
-        </div>
-      </Part>
-
-      <DnsNotes findings={check.data?.findings ?? []} view="rule" />
-
-      {error !== null && error !== undefined && (
-        <div className="text-sm text-alarm">{t(complaint(error) as TextKey)}</div>
-      )}
-
-      <div className={footer}>
-        {onRemove !== undefined && (
-          <button type="button" onClick={onRemove} className={`mr-auto ${danger}`}>
-            {t("rules.remove")}
-          </button>
-        )}
-        <button type="button" onClick={onClose} disabled={!edited || pending} className={secondary}>
-          {t("rules.cancel")}
-        </button>
-        <button
-          type="button"
-          onClick={() => onSave(draft)}
-          disabled={!edited || pending || draft.name.length === 0}
-          className={primary}
-        >
-          {pending ? t("rules.busy") : t("rules.save")}
-        </button>
+  return <div className="mt-4 flex flex-col gap-4">
+    <EditorClose onClose={onClose} pending={pending} />
+    {prompt}
+    <Part title={t("routing.addressSet")}>
+      <Line id="rule-name" caption={t("rules.name")} value={draft.name} onChange={(name) => put({ name })} wide />
+      <div className="sm:col-span-2"><ListArea id="rule-targets" caption={t("rules.targets")} value={draft.targets} onChange={(targets) => put({ targets })} /></div>
+    </Part>
+    <Part title={t("tab.dns")}>
+      <div className="sm:col-span-2"><Pick id="rule-dns-mode" caption={t("tab.dns")} value={choice} onChange={(value) => { setChoice(value as DnsChoice); put(dnsChosen(draft, value as DnsChoice)) }}>
+        <option value="default">{t("routing.dnsDefaultFromHandling")}</option>
+        {dnsPresets.map((one) => <option key={one.key} value={one.key}>{one.name} · {one.servers.join(", ")}</option>)}
+        <option value="custom">{t("routing.dnsCustom")}</option>
+      </Pick></div>
+      {choice === "custom" && <div className="sm:col-span-2"><ListArea id="rule-dns" caption={t("routing.dnsAddresses")} value={draft.dns} onChange={(dns) => put({ dns })} /></div>}
+      {draft.dnsMode === "custom" && Object.keys(draft.dnsMembers ?? {}).length > 0 && <div className="sm:col-span-2 grid gap-3.5 sm:grid-cols-2">
+        {Object.entries(draft.dnsMembers).map(([name, servers]) => <ListArea key={name} id={`rule-member-dns-${name}`} caption={name}
+          value={servers} onChange={(dns) => put({ dnsMembers: { ...draft.dnsMembers, [name]: dns } })} />)}
+      </div>}
+      <div className="sm:col-span-2 border-t border-line pt-4">
+        <h3 className="mb-3 text-sm font-semibold">{t("routing.addressUsage")}</h3>
+        {returning && <div className="grid gap-2 border-b border-line py-3 text-sm sm:grid-cols-2">
+          <button type="button" onClick={onClose} className="text-left text-brand-ink">{returning.draft.name || t("routing.newEntry")}</button>
+          <EffectiveDns rule={draft} entry={returning.draft} />
+        </div>}
+        {uses.map((one) => <div key={one.id} className="grid gap-2 border-b border-line py-3 text-sm last:border-b-0 sm:grid-cols-2">
+          <Link to={`/routing/rules/${one.id}/edit`} className="text-brand-ink">{one.name}</Link>
+          <EffectiveDns rule={draft} entry={one} />
+        </div>)}
+        {uses.length === 0 && returning === undefined && <div className="text-sm text-muted">{t("routing.addressUnused")}</div>}
       </div>
+    </Part>
+    {error != null && <div className="text-sm text-alarm">{t(complaint(error))}</div>}
+    <div className={footer}>
+      {onRemove && <button type="button" className={`mr-auto ${danger}`} onClick={onRemove}>{t("rules.remove")}</button>}
+      <button type="button" className={secondary} onClick={onCancel} disabled={!edited || pending}>{t("rules.cancel")}</button>
+      <button type="button" className={primary} onClick={() => onSave(draft, leave)} disabled={!edited || pending || draft.name.trim() === "" || !hasTargets || !hasDns}>
+        {t(pending ? "rules.busy" : "rules.save")}
+      </button>
     </div>
-  )
+  </div>
 }

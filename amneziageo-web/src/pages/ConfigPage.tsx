@@ -1,10 +1,17 @@
 import { useState } from "react"
 import { Navigate, useLocation, useNavigate, useParams } from "react-router-dom"
-import { downedOf, draftOf, failure, useAddConfig, useChangeConfig, useConfigs, useFreshConfig } from "@/api/configs"
+import { downedOf, draftOf, failure, subnetOverlapText, useAddConfig, useChangeConfig, useConfigPreview, useConfigs, useFreshConfig, usePendingConfig } from "@/api/configs"
+import type { ConfigChangePreview, ConfigDraft } from "@/api/configs"
+import type { Holding } from "@/api/firewall"
+import { Dialog } from "@/components/Dialog"
+import { configChangeField } from "@/components/configChangeFields"
+import { PendingConfigChange } from "@/components/PendingConfigChange"
+import { primary, secondary } from "@/components/styles"
 import type { Config } from "@/api/configs"
 import { scopes } from "@/api/scopes"
 import { ConfigForm } from "@/components/ConfigForm"
 import { useTail } from "@/components/crumbs"
+import { useEditorRevision } from "@/components/EditorExit"
 import { useText } from "@/i18n"
 import { holds } from "@/store/authSlice"
 import { useAppSelector } from "@/store/hooks"
@@ -22,6 +29,7 @@ function NewConfig() {
   const configs = useConfigs()
   const fresh = useFreshConfig(configs.data !== undefined, nextName(configs.data))
   const add = useAddConfig()
+  const [revision, restart] = useEditorRevision()
   const back = useSpot("/interfaces")
 
   useTail([{ label: t("configs.newTitle") }])
@@ -36,19 +44,21 @@ function NewConfig() {
       publicKey={fresh.data.publicKey}
       pending={add.isPending}
       error={add.error}
-      onSave={(draft, holding) =>
+      key={revision}
+      onSave={(draft, holding, leave) =>
         void add.mutateAsync({ ...draft, ...holding }).then(
-          () => navigate(back),
+          (made) => leave(() => navigate(`/interfaces/${made.id}/edit`, { replace: true })),
           (error: unknown) => {
             const downed = downedOf(error)
             if (downed !== null) {
-              navigate(`/interfaces/${downed.id}/edit`, {
-                state: { fault: failure(t, error), of: downed.error },
-              })
+              leave(() => navigate(`/interfaces/${downed.id}/edit`, {
+                replace: true, state: { fault: failure(t, error), of: downed.error },
+              }))
             }
           },
         )
       }
+      onCancel={() => { add.reset(); restart() }}
       onClose={() => navigate(back)}
       importable
     />
@@ -62,8 +72,11 @@ function HeldConfig({ configId }: { configId: number }) {
   const { state } = useLocation()
   const configs = useConfigs()
   const change = useChangeConfig()
-  const [round, setRound] = useState(0)
+  const preview = useConfigPreview()
   const may = holds(user, scopes.manageInterfaces)
+  const pending = usePendingConfig(configId, may)
+  const [proposed, setProposed] = useState<{ draft: ConfigDraft & Holding; preview: ConfigChangePreview; draftRevision?: string } | null>(null)
+  const [revision, restart] = useEditorRevision()
   const arrived = (state as { fault?: string } | null)?.fault ?? ""
   const arrivedOf = (state as { of?: string } | null)?.of ?? ""
   const all = configs.data ?? []
@@ -80,30 +93,49 @@ function HeldConfig({ configId }: { configId: number }) {
     )
   }
 
-  return (
+  function save(draft: ConfigDraft & Holding, impact?: ConfigChangePreview, defer = false, draftRevision?: string) {
+    void change.mutateAsync({ id: configId, draft: { ...draft, defer, expectedRevision: impact?.baseRevision, expectedClientsRevision: impact?.clientsRevision, expectedDraftRevision: draftRevision } }).then(
+      () => { setProposed(null); restart() },
+      () => setProposed(null),
+    )
+  }
+
+  return (<>
+    {may && <PendingConfigChange id={configId} />}
+    {held.subnetOverlap && <div role="alert" className="mt-3 text-sm text-alarm">{subnetOverlapText(t, held.subnetOverlap)}</div>}
+    {preview.error && <div role="alert" className="mt-3 text-alarm">{failure(t, preview.error)}</div>}
     <ConfigForm
-      key={round}
+      key={`${held.id}:${revision}`}
       start={draftOf(held)}
       publicKey={held.publicKey}
       self={held.id}
-      pending={change.isPending}
+      pending={change.isPending || preview.isPending}
       error={change.error}
-      fault={change.error === null ? arrived : ""}
-      faultOf={change.error === null ? arrivedOf : ""}
-      onSave={(draft, holding) =>
-        void change.mutateAsync({ id: held.id, draft: { ...draft, ...holding } }).then(
-          () => navigate(back),
-          (error: unknown) => {
-            if (downedOf(error) !== null) {
-              setRound((one) => one + 1)
-            }
-          },
-        )
-      }
+      fault={revision === 0 && change.error === null ? arrived : ""}
+      faultOf={revision === 0 && change.error === null ? arrivedOf : ""}
+      onSave={(draft, holding) => {
+        const submitted = { ...draft, ...holding }
+        void preview.mutateAsync({ id: held.id, draft: submitted }).then(impact => {
+          if (impact.clients.length > 0 || pending.data) setProposed({ draft: submitted, preview: impact, draftRevision: pending.data?.draftRevision })
+          else save(submitted, impact)
+        }, () => {})
+      }}
+      onCancel={() => { change.reset(); preview.reset(); restart() }}
       onClose={() => navigate(back)}
       onRemove={may ? () => navigate(`/interfaces/${held.id}/delete`) : undefined}
     />
-  )
+    {proposed && <Dialog title={t("configs.applyChangeTitle")} onClose={() => { if (!change.isPending) setProposed(null) }} actions={<>
+      <button className={secondary} disabled={change.isPending} onClick={() => setProposed(null)}>{t("configs.cancel")}</button>
+      <button className={secondary} disabled={change.isPending} onClick={() => save(proposed.draft, proposed.preview, true, proposed.draftRevision)}>{t("configs.applyLater")}</button>
+      <button className={primary} disabled={change.isPending} onClick={() => save(proposed.draft, proposed.preview, false, proposed.draftRevision)}>{t("configs.applyNow")}</button>
+    </>}>
+      <div>{t("configs.interfaceChange", { name: held.name })}</div>
+      {proposed.draftRevision && <div className="mt-2">{t("configs.replacePendingChange")}</div>}
+      <div>{t("configs.affectedClients", { count: proposed.preview.clients.length })}</div>
+      {proposed.preview.clients.some(one => one.requiresCoordination) && <div className="mt-2 text-alarm">{t("configs.connectionChangeWarning")}</div>}
+      <div className="mt-2 max-h-56 overflow-auto">{proposed.preview.clients.map(one => <div key={one.id} className="break-words">{one.name}: {one.fields.map(field => configChangeField(t, field)).join(", ")}</div>)}</div>
+    </Dialog>}
+  </>)
 }
 
 function nextName(configs: Config[] | undefined): string {

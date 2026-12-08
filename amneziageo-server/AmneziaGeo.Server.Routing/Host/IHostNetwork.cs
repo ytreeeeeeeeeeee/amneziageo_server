@@ -28,14 +28,9 @@ public interface IHostNetwork
     Task RemoveLinkAsync(string name, CancellationToken ct);
 
     /// <summary>
-    /// Replaces the address ranges of an interface.
+    /// Sets the MTU and addresses and brings the interface up.
     /// </summary>
-    Task AddressAsync(string name, IReadOnlyList<string> addresses, CancellationToken ct);
-
-    /// <summary>
-    /// Sets the packet size of an interface and brings it up.
-    /// </summary>
-    Task UpAsync(string name, int mtu, CancellationToken ct);
+    Task<int> UpAsync(string name, IReadOnlyList<string> addresses, int mtu, CancellationToken ct);
 
     /// <summary>
     /// Ensures both default routes go through the interface, telling whether either changed.
@@ -47,6 +42,7 @@ public interface IHostNetwork
 
     /// <summary>Sets an unreachable default route for one IP family, telling whether it changed.</summary>
     Task<bool> UnreachableRouteAsync(int table, AddressFamily family, CancellationToken ct);
+    Task<bool> RouteAsync(string name, int table, int mtu, CancellationToken ct);
 
     /// <summary>
     /// Clears a routing table.

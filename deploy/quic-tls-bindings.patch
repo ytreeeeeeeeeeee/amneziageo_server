@@ -1,0 +1,261 @@
+--- a/wstunnel/src/tunnel/server/handler_webtransport.rs
++++ b/wstunnel/src/tunnel/server/handler_webtransport.rs
+@@ -17,6 +17,7 @@
+ use hyper::{Request, StatusCode};
+ use std::any::Any;
+ use std::net::SocketAddr;
++mod certificate_map;
+ use std::sync::Arc;
+ use tokio::sync::oneshot;
+ use tokio_rustls::rustls::pki_types::CertificateDer;
+@@ -38,6 +39,10 @@
+             "webtransport requires TLS: QUIC mandates TLS 1.3, so it cannot be served on a cleartext ws:// or http:// endpoint"
+         ));
+     };
++
++    if let Some(path) = std::env::var_os("AMNEZIAGEO_QUIC_CERTIFICATE_MAP") {
++        return certificate_map::serve(server.clone(), restrictions, tls_config, path.into()).await;
++    }
+ 
+     let bind = server.config.bind;
+     let mut endpoint = web_transport_quinn::Server::new(mk_quic_endpoint(&server, tls_config)?);
+--- /dev/null
++++ b/wstunnel/src/tunnel/server/handler_webtransport/certificate_map.rs
+@@ -0,0 +1,237 @@
++use super::{handle_session, mk_transport_config};
++use crate::executor::TokioExecutorRef;
++use crate::protocols::tls;
++use crate::restrictions::types::RestrictionsRules;
++use crate::tunnel::server::{Server, TlsServerConfig};
++use crate::tunnel::transport::webtransport::bind_udp_socket;
++use anyhow::{Context, bail};
++use arc_swap::ArcSwap;
++use base64::Engine;
++use serde::Deserialize;
++use std::collections::HashMap;
++use std::fs::File;
++use std::io::Read;
++use std::net::IpAddr;
++use std::path::{Path, PathBuf};
++use std::sync::Arc;
++use std::time::Duration;
++use tokio_rustls::rustls;
++use tokio_rustls::rustls::server::{ClientHello, ResolvesServerCert};
++use tokio_rustls::rustls::sign::CertifiedKey;
++use tracing::{info, warn};
++use web_transport_quinn::quinn;
++use web_transport_quinn::quinn::crypto::rustls::QuicServerConfig;
++
++#[derive(Deserialize)]
++#[serde(deny_unknown_fields)]
++struct Manifest {
++    version: u8,
++    relayed: bool,
++    addresses: Vec<Address>,
++}
++
++#[derive(Deserialize)]
++#[serde(deny_unknown_fields)]
++struct Address {
++    address: Option<IpAddr>,
++    default: Option<Files>,
++    names: HashMap<String, Option<Files>>,
++}
++
++#[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq)]
++#[serde(rename_all = "camelCase", deny_unknown_fields)]
++struct Files {
++    chain_path: PathBuf,
++    key_path: PathBuf,
++    leaf: String,
++}
++
++type Names = Arc<HashMap<String, Option<Arc<CertifiedKey>>>>;
++
++#[derive(Debug)]
++struct Resolver {
++    default: Option<Arc<CertifiedKey>>,
++    names: Names,
++    wildcard: Option<Names>,
++}
++
++impl ResolvesServerCert for Resolver {
++    fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
++        let name = hello
++            .server_name()
++            .map(|name| name.trim_end_matches('.').to_ascii_lowercase());
++        name.and_then(|name| {
++            self.names.get(&name)
++                .or_else(|| self.wildcard.as_ref().and_then(|wildcard| wildcard.get(&name)))
++                .cloned()
++        }).unwrap_or_else(|| self.default.clone())
++    }
++}
++
++struct Certificates {
++    relayed: bool,
++    default: Arc<quinn::ServerConfig>,
++    addresses: HashMap<IpAddr, Arc<quinn::ServerConfig>>,
++}
++
++impl Certificates {
++    fn load(bytes: &[u8], tls_config: &TlsServerConfig, ping: Option<Duration>) -> anyhow::Result<Self> {
++        let mut manifest: Manifest = serde_yaml::from_slice(bytes).context("invalid QUIC certificate manifest")?;
++        if manifest.version != 1 {
++            bail!("unsupported QUIC certificate manifest version");
++        }
++        let crypto = rustls::crypto::CryptoProvider::get_default().context("missing TLS crypto provider")?;
++        let tls = tls::quic_server_config(tls_config)?;
++        let transport = Arc::new(mk_transport_config(ping)?);
++        let mut keys = HashMap::new();
++        let fallback = manifest.addresses.iter().position(|bind| bind.address.is_none())
++            .context("missing default QUIC address")?;
++        let fallback = manifest.addresses.swap_remove(fallback);
++        let defaults = names(fallback.names, crypto, &mut keys)?;
++        let default = configuration(&tls, &transport, Resolver {
++            default: key(fallback.default.as_ref(), crypto, &mut keys)?,
++            names: defaults.clone(),
++            wildcard: None,
++        })?;
++        let mut addresses = HashMap::new();
++        for bind in manifest.addresses {
++            let address = bind.address.context("duplicate QUIC default certificate address")?.to_canonical();
++            let config = configuration(&tls, &transport, Resolver {
++                default: key(bind.default.as_ref(), crypto, &mut keys)?,
++                names: names(bind.names, crypto, &mut keys)?,
++                wildcard: Some(defaults.clone()),
++            })?;
++            if addresses.insert(address, config).is_some() {
++                bail!("duplicate QUIC certificate address");
++            }
++        }
++        Ok(Self {
++            relayed: manifest.relayed,
++            default,
++            addresses,
++        })
++    }
++
++    fn for_connection(&self, incoming: &quinn::Incoming) -> Arc<quinn::ServerConfig> {
++        let address = if self.relayed {
++            Some(incoming.remote_address().ip())
++        } else {
++            incoming.local_ip()
++        };
++        address.and_then(|address| self.addresses.get(&address.to_canonical()))
++            .unwrap_or(&self.default).clone()
++    }
++}
++
++fn configuration(
++    tls: &rustls::ServerConfig,
++    transport: &Arc<quinn::TransportConfig>,
++    resolver: Resolver,
++) -> anyhow::Result<Arc<quinn::ServerConfig>> {
++    let mut tls = tls.clone();
++    tls.cert_resolver = Arc::new(resolver);
++    let mut config = quinn::ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls)?));
++    config.transport_config(transport.clone());
++    Ok(Arc::new(config))
++}
++
++fn names(
++    files: HashMap<String, Option<Files>>,
++    crypto: &rustls::crypto::CryptoProvider,
++    loaded: &mut HashMap<Files, Arc<CertifiedKey>>,
++) -> anyhow::Result<Names> {
++    files.into_iter().map(|(name, files)| {
++        key(files.as_ref(), crypto, loaded).map(|key| (name, key))
++    }).collect::<anyhow::Result<HashMap<_, _>>>().map(Arc::new)
++}
++
++fn key(
++    files: Option<&Files>,
++    crypto: &rustls::crypto::CryptoProvider,
++    loaded: &mut HashMap<Files, Arc<CertifiedKey>>,
++) -> anyhow::Result<Option<Arc<CertifiedKey>>> {
++    let Some(files) = files else { return Ok(None); };
++    if let Some(key) = loaded.get(files) {
++        return Ok(Some(key.clone()));
++    }
++    let chain = tls::load_certificates_from_pem(&files.chain_path)?;
++    let leaf = base64::engine::general_purpose::STANDARD.decode(&files.leaf)?;
++    if chain.first().map(|cert| cert.as_ref()) != Some(leaf.as_slice()) {
++        bail!("the QUIC certificate changed before it was loaded");
++    }
++    let private = tls::load_private_key_from_file(&files.key_path)?;
++    let key = Arc::new(CertifiedKey::from_der(chain, private, crypto)?);
++    loaded.insert(files.clone(), key.clone());
++    Ok(Some(key))
++}
++
++fn read(path: &Path) -> anyhow::Result<Vec<u8>> {
++    const LIMIT: u64 = 4 * 1024 * 1024;
++    let mut bytes = Vec::new();
++    File::open(path)?.take(LIMIT + 1).read_to_end(&mut bytes)?;
++    if bytes.len() as u64 > LIMIT {
++        bail!("the QUIC certificate manifest is too large");
++    }
++    Ok(bytes)
++}
++
++pub(super) async fn serve(
++    server: Server<impl TokioExecutorRef>,
++    restrictions: Arc<ArcSwap<RestrictionsRules>>,
++    tls: &TlsServerConfig,
++    path: PathBuf,
++) -> anyhow::Result<()> {
++    let mut bytes = read(&path).context("cannot read the QUIC certificate manifest")?;
++    let ping = server.config.websocket_ping_frequency;
++    let mut certificates = Certificates::load(&bytes, tls, ping)?;
++    let socket = bind_udp_socket(Some(server.config.bind), server.config.socket_so_mark)?;
++    let endpoint = quinn::Endpoint::new(
++        quinn::EndpointConfig::default(),
++        Some((*certificates.default).clone()),
++        socket,
++        Arc::new(quinn::TokioRuntime),
++    )?;
++    let mut refresh = tokio::time::interval(Duration::from_secs(1));
++    let mut warned = false;
++    info!("Starting wstunnel webtransport server listening on udp://{}", server.config.bind);
++    loop {
++        tokio::select! {
++            incoming = endpoint.accept() => {
++                let Some(incoming) = incoming else { return Ok(()); };
++                let crypto = certificates.for_connection(&incoming);
++                let restricted = restrictions.load_full();
++                let app = server.clone();
++                server.executor.spawn(async move {
++                    let Ok(connecting) = incoming.accept_with(crypto) else { return; };
++                    let Ok(connection) = connecting.await else { return; };
++                    let Ok(request) = web_transport_quinn::Request::accept(connection).await else { return; };
++                    if let Err(error) = handle_session(app, restricted, request).await {
++                        warn!("{error:?}");
++                    }
++                });
++            }
++            _ = refresh.tick() => {
++                let candidate = read(&path).and_then(|next| {
++                    if next == bytes {
++                        return Ok(None);
++                    }
++                    Certificates::load(&next, tls, ping).map(|updated| Some((next, updated)))
++                });
++                match candidate {
++                    Ok(Some((next, updated))) => {
++                        endpoint.set_server_config(Some((*updated.default).clone()));
++                        bytes = next;
++                        certificates = updated;
++                        warned = false;
++                    }
++                    Ok(None) => warned = false,
++                    Err(error) if !warned => {
++                        warn!("Cannot reload the QUIC certificate manifest: {error:#}");
++                        warned = true;
++                    }
++                    Err(_) => {}
++                }
++            }
++        }
++    }
++}

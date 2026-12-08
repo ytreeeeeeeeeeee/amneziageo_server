@@ -1,4 +1,6 @@
 import { useState } from "react"
+import { EditorClose, useEditorExit } from "@/components/EditorExit"
+import type { EditorNavigation } from "@/components/EditorExit"
 import { Link } from "react-router-dom"
 import { nth, numberOf, parse, reserved, span, write } from "@/address"
 import type { Span } from "@/address"
@@ -8,15 +10,18 @@ import type { Client, ClientDraft, Inbound } from "@/api/clients"
 import { useConfigs } from "@/api/configs"
 import type { Config } from "@/api/configs"
 import { useDnsCheck, useResolver } from "@/api/dns"
-import { useRules } from "@/api/rules"
-import type { Rule } from "@/api/rules"
+import { useProxies } from "@/api/proxies"
+import { useRoutingEntries } from "@/api/routingEntries"
+import type { RoutingEntry } from "@/api/routingEntries"
 import { scopes } from "@/api/scopes"
-import { useTemplates } from "@/api/templates"
+import { useDefaultTemplate, useTemplates } from "@/api/templates"
+import { TrafficLimitsFields } from "@/components/TrafficLimitsFields"
+import { useTrafficLimits } from "@/components/useTrafficLimits"
 import { AppCaption } from "@/components/AppMark"
 import { DnsOutcome, DnsPick, DnsServers } from "@/components/DnsField"
 import { choiceKey, lacksServers } from "@/components/dnsWords"
 import { Help, Line, LinkLine, Links, Part, Pick, Regenerate, Switch } from "@/components/fields"
-import { few, names, ruleItems } from "@/components/members"
+import { few, names, proxyItems, ruleItems } from "@/components/members"
 import { danger, field, footer, label, primary, secondary } from "@/components/styles"
 import { useText } from "@/i18n"
 import type { Text, TextKey } from "@/i18n"
@@ -31,6 +36,7 @@ export function ClientForm({
   pending,
   error,
   onSave,
+  onCancel,
   onClose,
   onRemove,
 }: {
@@ -38,7 +44,8 @@ export function ClientForm({
   self?: number
   pending: boolean
   error: unknown
-  onSave: (draft: ClientDraft) => void
+  onSave: (draft: ClientDraft, leave: EditorNavigation) => void
+  onCancel: () => void
   onClose: () => void
   onRemove?: () => void
 }) {
@@ -47,17 +54,28 @@ export function ClientForm({
   const others = (useClients().data ?? []).filter((one) => one.id !== self)
   const templates = useTemplates()
   const [draft, setDraft] = useState(start)
+  const defaults = useDefaultTemplate()
+  const template = draft.templateId === null ? defaults.data : (templates.data ?? []).find((one) => one.id === draft.templateId)
+  const proxies = useProxies()
+  const proxyIds = draft.proxyIds ?? null
+  const inheritedProxies = template?.proxyIds ?? []
+  const mayChooseProxyList = template !== undefined || proxyIds !== null
+  const limits = useTrafficLimits(draft.overrideLimits ? start.limits : template?.limits ?? null)
+  const overrideLimits = draft.overrideLimits || limits.changed
+  const limitsLoading = !draft.overrideLimits && (draft.templateId === null ? defaults.data === undefined : templates.data === undefined)
   const [number, setNumber] = useState<string | null>(null)
   const [text, setText] = useState<string | null>(null)
   const [limit, setLimit] = useState(gigabytes(start.dailyLimit))
   const spans = spansOf(configs, draft.configId)
   const taken = holders(others, draft.configId)
-  const legacy = start.address.length > 0 && carried(spans, start.address) === null
+  const moving = self !== undefined && draft.configId !== start.configId
+  const automatic = moving && number === null
+  const legacy = !moving && start.address.length > 0 && carried(spans, start.address) === null
   const base = start.address.length > 0 ? (carried(spans, start.address) ?? "") : first(spans, taken)
-  const shown = number ?? base
+  const shown = number ?? (moving ? "" : base)
   const listed = text ?? start.address.join(", ")
   const whole = /^\d+$/.test(shown)
-  const problem = legacy ? "" : fault(t, spans, taken, shown)
+  const problem = legacy || automatic ? "" : fault(t, spans, taken, shown)
   const head = spans[0]
   const prefix =
     head !== undefined && !head.six && head.bits >= 24 && head.network % 256n === 0n
@@ -67,10 +85,10 @@ export function ClientForm({
   const derived = whole ? rest.map((one) => nth(one, BigInt(shown))).join(", ") : ""
   const clash = others.some((one) => one.name.toLowerCase() === draft.name.trim().toLowerCase())
   const misnamed = !/^[A-Za-z0-9_-]{0,64}$/.test(draft.subscriptionId)
-  const allowed = allowanceOf(limit)
-  const check = useDnsCheck(draft.configId > 0 ? { id: self, client: draft } : null)
+  const allowed = limit === gigabytes(start.dailyLimit) ? start.dailyLimit : allowanceOf(limit)
+  const check = useDnsCheck(draft.configId > 0 ? { id: self, client: moving ? { ...draft, address: [] } : draft } : null)
   const files = useResolver(false).data?.filesMode ?? "routing"
-  const template = (templates.data ?? []).find((one) => one.id === draft.templateId)
+  const limitsOn = limits.input.enabled
   const above =
     template === undefined
       ? t("dnsPick.asServer", { choice: t(choiceKey(files)) })
@@ -78,13 +96,14 @@ export function ClientForm({
           choice: t(choiceKey(template.standIns ? "panel" : template.dnsMode === "auto" ? files : template.dnsMode)),
         })
   const user = useAppSelector((s) => s.auth.user)
-  const rules = useRules().data ?? []
+  const rules = useRoutingEntries().data ?? []
   const mayRoute = holds(user, scopes.manageRouting)
-  const endpoint = configs.find((one) => one.id === draft.configId)?.name ?? ""
+  const config = configs.find((one) => one.id === draft.configId)
+  const endpoint = config?.name ?? ""
   const naming = start.name.length === 0 ? [] : rules.filter((one) => names(one, "clients", start.name))
   const picked = draft.rules ?? naming.map((one) => one.id)
   const lastOnes = naming.filter((one) => one.clients.length === 1).map((one) => String(one.id))
-  const elsewhere = (one: Rule) => endpoint.length > 0 && one.inbounds.length > 0 && !one.inbounds.includes(endpoint)
+  const elsewhere = (one: RoutingEntry) => endpoint.length > 0 && one.inbounds.length > 0 && !one.inbounds.includes(endpoint)
   const ruled = ruleItems(
     rules.filter((one) => one.clients.length > 0),
     (one) => few(one.clients, (count) => t("templates.more", { count: String(count) })),
@@ -93,19 +112,24 @@ export function ClientForm({
   const everyone = rules.filter((one) => one.clients.length === 0 && !elsewhere(one))
   const edited =
     !same(draft, start) ||
+    limits.changed ||
     shown !== base ||
     listed !== start.address.join(", ") ||
     limit !== gigabytes(start.dailyLimit)
+  const { leave, prompt } = useEditorExit(edited, pending)
   const ready =
     edited &&
     !pending &&
+    !limitsLoading &&
     draft.name.trim().length > 0 &&
     !clash &&
     !misnamed &&
-    allowed !== null &&
+    (limitsOn || allowed !== null) &&
+    limits.valid &&
     draft.configId > 0 &&
     !lacksServers(draft.dnsMode, draft.dns) &&
-    (legacy ? parts(listed).length > 0 : whole && spans.length > 0 && problem.length === 0)
+    (!moving || !draft.isEnabled || config?.isEnabled === true) &&
+    (legacy ? parts(listed).length > 0 : spans.length > 0 && (automatic || whole && problem.length === 0))
 
   function put(change: Partial<ClientDraft>) {
     setDraft({ ...draft, ...change })
@@ -113,10 +137,15 @@ export function ClientForm({
 
   function pick(configId: number) {
     setDraft({ ...draft, configId })
-    setNumber(first(spansOf(configs, configId), holders(others, configId)))
+    setNumber(self === undefined ? first(spansOf(configs, configId), holders(others, configId)) : null)
+    setText(null)
   }
 
   function addresses(): string[] {
+    if (automatic) {
+      return []
+    }
+
     if (legacy) {
       return parts(listed)
     }
@@ -126,6 +155,8 @@ export function ClientForm({
 
   return (
     <div className="mt-4 flex flex-col gap-4">
+      <EditorClose onClose={onClose} pending={pending} />
+      {prompt}
       <Part title={t("clients.partMain")}>
         <div className="sm:col-span-2">
           <Switch
@@ -141,11 +172,11 @@ export function ClientForm({
             caption={t("clients.endpointName")}
             value={draft.configId === 0 ? "" : String(draft.configId)}
             onChange={(value) => pick(Number(value))}
-            disabled={self !== undefined}
+            disabled={pending}
           >
             <option value="">{t("clients.noConfig")}</option>
             {configs.map((one) => (
-              <option key={one.id} value={one.id}>
+              <option key={one.id} value={one.id} disabled={self !== undefined && one.id !== start.configId && draft.isEnabled && !one.isEnabled}>
                 {one.name}
               </option>
             ))}
@@ -172,6 +203,7 @@ export function ClientForm({
           id="client-preshared"
           caption={t("clients.preshared")}
           value={draft.presharedKey}
+          placeholder={config?.hasPresharedKey || config?.presharedKey ? t("clients.interfacePreshared") : ""}
           onChange={(presharedKey) => put({ presharedKey })}
           after={<Regenerate title={t("clients.generate")} onClick={() => put({ presharedKey: randomKey() })} />}
         />
@@ -191,7 +223,11 @@ export function ClientForm({
                   inputMode="numeric"
                   value={shown}
                   disabled={draft.configId === 0}
-                  onChange={(e) => setNumber(e.target.value.trim())}
+                  placeholder={moving ? t("clients.addressAuto") : undefined}
+                  onChange={(e) => {
+                    const value = e.target.value.trim()
+                    setNumber(moving && value === "" ? null : value)
+                  }}
                   className={field}
                 />
               </div>
@@ -246,6 +282,30 @@ export function ClientForm({
         <DnsOutcome check={check.data} caption="dnsCheck.lineClient" view="client" />
       </Part>
 
+      <Part title={t("templates.partProxies")}>
+        <Pick
+          id="client-proxy-list"
+          caption={t("clients.proxyList")}
+          value={proxyIds === null ? "template" : "own"}
+          disabled={!mayChooseProxyList}
+          onChange={(source) => put({ proxyIds: source === "template" ? null : inheritedProxies })}
+        >
+          <option value="template">{t("clients.proxyListTemplate")}</option>
+          <option value="own">{t("clients.proxyListOwn")}</option>
+        </Pick>
+        <div className="sm:col-span-2">
+          <Links
+            id="client-proxies"
+            value={(proxyIds ?? inheritedProxies).map(String)}
+            items={proxyItems(proxies.data ?? [])}
+            placeholder={t("templates.addProxy")}
+            orderLabels={[t("templates.proxyEarlier"), t("templates.proxyLater")]}
+            onChange={proxyIds === null ? undefined : (keys) => put({ proxyIds: keys.map(Number) })}
+          />
+          {proxies.error !== null && <div className="mt-2 text-sm text-alarm">{t(complaint(proxies.error))}</div>}
+        </div>
+      </Part>
+
       <Part title={t("clients.partRouting")}>
         <div className="sm:col-span-2">
           <span className={label}>{t("clients.rules")}</span>
@@ -270,15 +330,25 @@ export function ClientForm({
         )}
       </Part>
 
-      <Part title={t("clients.partAccess")}>
-        <Line
-          id="client-limit"
-          caption={t("clients.limit")}
-          value={limit}
-          placeholder={t("clients.noLimit")}
-          onChange={(value) => setLimit(value.trim())}
-          fault={allowed === null ? t("error.badClientLimit") : ""}
+      <Part title={t("clients.partLimitsAccess")}>
+        <TrafficLimitsFields
+          id="client-limits"
+          input={limits.input}
+          onChange={limits.setInput}
+          faults={limits.faults}
+          readOnly={limitsLoading}
         />
+        {draft.templateId === null && defaults.error !== null && <div className="text-sm text-alarm sm:col-span-2">{t(complaint(defaults.error))}</div>}
+        {!limitsOn && (
+          <Line
+            id="client-limit"
+            caption={t("clients.limit")}
+            value={limit}
+            placeholder={t("clients.noLimit")}
+            onChange={(value) => setLimit(value.trim())}
+            fault={allowed === null ? t("error.badClientLimit") : ""}
+          />
+        )}
 
         <Line
           id="client-subscription"
@@ -326,12 +396,20 @@ export function ClientForm({
             {t("clients.remove")}
           </button>
         )}
-        <button type="button" onClick={onClose} disabled={!edited || pending} className={secondary}>
+        <button type="button" onClick={onCancel} disabled={!edited || pending} className={secondary}>
           {t("clients.cancel")}
         </button>
         <button
           type="button"
-          onClick={() => onSave({ ...draft, name: draft.name.trim(), address: addresses(), dailyLimit: allowed ?? 0 })}
+          onClick={() => onSave({
+            ...draft,
+            name: draft.name.trim(),
+            address: addresses(),
+            dailyLimit: limitsOn ? start.dailyLimit : (allowed ?? start.dailyLimit),
+            limits: overrideLimits ? limits.value : start.limits,
+            proxyIds: same(proxyIds, start.proxyIds ?? null) ? undefined : proxyIds,
+            overrideLimits,
+          }, leave)}
           disabled={!ready}
           className={primary}
         >

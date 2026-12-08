@@ -5,6 +5,8 @@ namespace AmneziaGeo.Server.Routing.Carrier;
 /// </summary>
 public readonly record struct WsEndpoint(string Host, int Port, string PathPrefix, string Credentials)
 {
+    public string? ServerName { get; init; }
+
     /// <summary>
     /// Returns the front an outbound names, falling back to the address and port of the server itself.
     /// </summary>

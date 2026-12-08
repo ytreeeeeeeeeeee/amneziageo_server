@@ -68,6 +68,11 @@ public sealed record TunnelClient
     public IReadOnlyList<string> Dns { get; init; } = [];
 
     /// <summary>
+    /// Overrides the ordered proxy list.
+    /// </summary>
+    public IReadOnlyList<long>? ProxyIds { get; init; }
+
+    /// <summary>
     /// The subscription that hands the client out, empty for none.
     /// </summary>
     public string SubscriptionId { get; init; } = string.Empty;
@@ -76,6 +81,16 @@ public sealed record TunnelClient
     /// How many bytes a day the client moves, 0 for no limit.
     /// </summary>
     public long DailyLimit { get; init; }
+
+    /// <summary>
+    /// Holds the traffic limits of the client.
+    /// </summary>
+    public TrafficLimits? Limits { get; init; }
+
+    /// <summary>
+    /// Overrides the traffic limits of the template.
+    /// </summary>
+    public bool OverrideLimits { get; init; }
 
     /// <summary>
     /// What the client takes from the tunnel.

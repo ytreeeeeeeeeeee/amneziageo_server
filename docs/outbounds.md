@@ -1,10 +1,28 @@
-# The ways out
+# Outbounds and linked servers
 
-An outbound is a way traffic leaves the host: through the uplink of the host itself, through an
-AmneziaWG tunnel the host holds as a client of another server, or through such a tunnel carried inside a
-websocket to a wstunnel proxy, or through an existing interface configured outside the service. Every outbound carries a mark of its own;
-a packet marked with it is routed out through that outbound. The panel keeps the outbounds in SQLite and
-puts them on the host through the `ip` and `nft` tools.
+An outbound sends traffic through the host uplink, an existing interface, or an AmneziaWG tunnel.
+An AmneziaWG tunnel can connect directly to a linked server or through a WebSocket proxy.
+Each outbound has its own mark, and the mark selects the associated routing table.
+
+The panel opens a separate settings page from **Routing → Outbounds**. DNS saved here is the source for rules
+that inherit it from this linked server. Use the configuration section to paste an AmneziaWG or WireGuard client
+configuration or choose a file. Import fills the endpoint, interface addresses, DNS, keys, MTU, Keepalive and
+supported AmneziaWG settings. Review or edit the populated fields before saving.
+
+## IPv4 and IPv6 transport
+
+For a direct tunnel to a linked server, enter a DNS name under **Address** and expose the same UDP **Port** on
+the addresses published in its `A` and `AAAA` records. The panel prefers a routable IPv4 address on the first
+attempt. If the tunnel stops answering, it resolves the name again and tries the next routable address. It
+keeps using an address that answers.
+
+For a linked server used through **WebSocket**, publish the `A` and `AAAA` records for the proxy's public host.
+If the carrier fails, it can try another address of that host using the configured proxy port, path, TLS name and
+certificate settings.
+
+A literal IP in **Address** selects that one destination address. Enter an IPv6 literal such as `2001:db8::10`
+without brackets in the panel, with the port in its own field. In a client configuration use
+`Endpoint = [2001:db8::10]:51820`. **Interface address** and **Server DNS** apply to traffic inside the tunnel.
 
 ## Rights
 
@@ -36,7 +54,8 @@ caller without a fresh login is refused. Keys are answered only to a caller that
 | `wg` | an AmneziaWG interface the host raises as a client of another server |
 | `ws` | the same interface, with its UDP carried inside a websocket to a wstunnel proxy |
 
-A fresh database is seeded with one `local` outbound named `direct`.
+Choose Direct in a routing rule to use the host route. The outbound list also shows local paths, including
+paths used by existing rules and balancers, and lets you manage their settings.
 
 ## Through an existing interface
 
@@ -121,7 +140,7 @@ without a path it comes under `v1`, the path of the endpoints of the releases be
 | Name | the name of the interface, up to 15 characters |
 | Address, Port | where the server is reached |
 | Interface address | the ranges the interface carries, as the server handed them out |
-| Name servers | the servers reachable through the tunnel |
+| Server DNS | the default resolvers reachable through this connection, including those read from an imported configuration |
 | MTU, Keepalive | the packet size and how often the path is held open |
 | Close private networks | whether a client is kept out of the private ranges behind the tunnel, on for a new tunnel |
 | Private key | the key of the interface; the public one is derived from it |
@@ -130,7 +149,8 @@ without a path it comes under `v1`, the path of the endpoints of the releases be
 | Obfuscation | the AmneziaWG shape, which has to match the server exactly |
 
 A tunnel with no obfuscation at all is a plain WireGuard tunnel, and nothing is sent to the kernel about
-it. A tunnel that carries some of it is checked the way an endpoint is.
+it. A tunnel that carries some of it is checked the way an endpoint is. The linked server uses the same
+[signature packet profiles](configs.md#signature-packet-profiles) in its **Obfuscation** section.
 
 ## The probe
 
@@ -237,10 +257,12 @@ All outbound entities are declared in `Entities.cs`.
 EF uses TPT inheritance: `Outbounds` stores common settings, `LocalOutbounds` identifies local rows,
 and `AwgOutbounds` stores keys and tunnel settings. The local migration creates the matching derived rows
 for existing local outbounds without changing their identity or settings.
+Interface outbounds store their device and gateway settings in `InterfaceOutbounds`.
 The migration copies existing `wg` and `ws` rows before removing their protocol columns from `Outbounds`;
-the downgrade restores these columns and their contents.
+the isolated downgrade of that migration restores these columns and their contents. To revert an upgrade
+that also applied the routing-table migrations, restore the pre-upgrade database backup.
 
-JSON requests use `kind` (`local`, `wg`, `ws`) to select the request subtype. A local request and response
+JSON requests use `kind` (`local`, `interface`, `wg`, `ws`) to select the request subtype. A local request and response
 have no server, key, obfuscation or handshake fields; sending protocol fields in a local request is refused.
 AWG and WS retain these fields in their own response subtype. Lists can contain all subtypes; key visibility
 still follows the caller's permissions. Key generation and config import use `/api/outbounds/awg/keys` and
@@ -276,19 +298,11 @@ crash can leave an unused old interface to be removed separately, while startup 
 rules against the saved configuration.
 
 Adding, changing, turning on and off, and removing an outbound each put it on the host straight away.
-Renaming an outbound writes the new name into the rules and the balancers that name it and into the settings of
-the resolver, the saved and the running ones alike, so nothing that left through the outbound loses it. An
-outbound that a rule, a balancer or the resolver leaves through is not removed: the panel answers
-`outbound-in-use` and names what holds it, and the page that removes it names every rule, balancer and the
-resolver at once. The part `Use` of the settings names the rules that leave through the outbound and the balancers
-it is in, each a link: a rule leaving through another way is moved onto the outbound there, a rule is not taken
-off it (another way is picked in the rule, `way-keeps-rules`), and only a rule that leaves through a way can be
-moved (`rule-not-out`); a balancer added there takes the outbound last, one taken off drops it, and the last
-outbound of a balancer stays (`no-members`). `PUT /api/outbounds/{id}` takes them in `rules` and `balancers`, the
-numbers of every rule and balancer that holds the outbound after the request; a request without a field leaves
-that side as it is. The resolver holds both the outbound its settings name and the one
-it asks through right now: while the two differ, that is while `pending` stands, neither of them is removed,
-and the refusal of the running one ends with `until it is restarted`.
+Renaming a linked server updates processing rules, balancer memberships and migrated member-DNS overrides that
+reference it. A referenced connection is not removed: the response is `outbound-in-use`. The settings and deletion
+page link to its rules and balancers. Rules select their processing object on their own page; the Use section here
+shows those references without independently retargeting them. Balancer memberships may still be edited here.
+DNS inheritance reads this connection's current saved DNS rather than an independent resolver-exit policy.
 `POST /api/outbounds/apply` goes over every outbound, rewrites the firewall table and lays the rules again;
 the panel does the same when it starts, so the outbounds and the rules come back after a reboot. An interface
 that already carries the server of its outbound and no other peer keeps it, with the handshake and the
@@ -320,13 +334,26 @@ background check retries the routing rules independently of that firewall and an
 
 ## What the panel shows
 
-The table names the kind, the server, the mark and the table, the last handshake and the traffic each way.
-A `ws` outbound names the server behind the proxy, and the proxy itself stands in the form.
-A tunnel counts as alive while its handshake is under three minutes old and its interface is up; while the
-interface is down or gone the state says which of the two it is in `fault`, and the panel shows the outbound
-as refused with that text behind it. `isAlive` also requires the shared outbound firewall to be applied.
-`carries` additionally requires a passing probe when one is configured. A rule stays off the host with
-`outbound-down` when its outbound, or every member of its balancer, cannot carry traffic.
-An outbound through the host has no interface of its own, so there is nothing to count the bytes on: `rxBytes` and
-`txBytes` come back empty rather
-than as zeros, and the panel leaves the traffic of such an outbound blank.
+Open **Routing → Outbounds**. Import a client configuration with **Read** to fill the
+editor, or **Apply** to save the pasted configuration immediately. The editor includes the
+address, port, keys, DNS, obfuscation and reachability check. Save keeps the editor open.
+Use Close or the breadcrumbs to return.
+
+### Connection discovery
+
+**Check now** in Connections probes the active link and refreshes the authenticated
+hello catalogue. An enabled linked server refreshes automatically at the interval configured
+under **Settings → Subscriptions**, 15 minutes by default (0 disables periodic updates).
+Successful refreshes replace the advertised list, including removals. Failed refreshes
+retain the preceding list. The UI shows each advertised transport, public host, port, path
+and reachability when known.
+
+Select the primary connection or an offered proxy in a routing rule or at the balancer
+member. WebSocket is supported for the advertised proxy path in this version. A removed
+or incompatible offer cannot carry traffic. The server holds the rule rather than falling
+back directly. A WireGuard/AmneziaWG peer has one active connection path. Use different
+client profiles when independent paths must run at the same time.
+
+The Connections section requires a saved linked server. The endpoint
+`POST /api/outbounds/{id}/probe` requires `routing:write`. The read response returns
+`discovery` with availability metadata, without proxy credentials.

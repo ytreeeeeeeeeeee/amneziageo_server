@@ -74,18 +74,34 @@ public class PresetStoreTests
     }
 
     [Theory]
-    [InlineData(1023, true)]
-    [InlineData(1024, false)]
-    public void APresetFitsTheClientLimitAcrossAllBuckets(int directCount, bool fits)
+    [InlineData(1024, 0, 0, true)]
+    [InlineData(0, 1024, 0, true)]
+    [InlineData(0, 0, 1024, true)]
+    [InlineData(341, 341, 342, true)]
+    [InlineData(341, 341, 343, false)]
+    public void APresetFitsTheClientLimitAcrossAllBuckets(int proxyCount, int directCount, int blockCount, bool fits)
     {
         var preset = Fresh("android") with
         {
-            Proxy = [],
+            Proxy = Enumerable.Range(0, proxyCount).Select(index => $"domain:proxy{index}.example.com").ToArray(),
             Direct = Enumerable.Range(0, directCount).Select(index => $"app:pkg=org.example.app{index}").ToArray(),
-            Block = ["domain:ads.example.com"],
+            Block = Enumerable.Range(0, blockCount).Select(index => $"domain:ads{index}.example.com").ToArray(),
         };
 
         Assert.Equal(fits ? null : "too-many-preset-entries", PresetRules.Check(preset)?.Code);
+    }
+
+    [Fact]
+    public async Task TheWholePresetLimitCanBeStoredInBlock()
+    {
+        using var bench = new Bench();
+        var entries = Enumerable.Range(0, PresetRules.MaxEntries)
+            .Select(index => $"domain:ads{index}.example.com").ToArray();
+        var added = await bench.Presets.AddAsync(Fresh("blocked") with { Proxy = [], Block = entries }, CancellationToken.None);
+
+        Assert.True(added.IsOk, added.Message);
+        var stored = await bench.Presets.FindAsync(added.Record!.Id, CancellationToken.None);
+        Assert.Equal(entries, stored!.Block);
     }
 
     [Fact]

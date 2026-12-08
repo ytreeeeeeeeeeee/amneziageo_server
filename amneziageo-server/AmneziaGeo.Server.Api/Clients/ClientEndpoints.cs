@@ -1,3 +1,4 @@
+using AmneziaGeo.Server.Core.Tls;
 using System.Net;
 using AmneziaGeo.Server.Api.Auth;
 using AmneziaGeo.Server.Api.Dns;
@@ -18,7 +19,7 @@ namespace AmneziaGeo.Server.Api.Clients;
 /// <summary>
 /// The routes the clients of the endpoints are managed through.
 /// </summary>
-public static class ClientEndpoints
+public static partial class ClientEndpoints
 {
     /// <summary>
     /// Maps the client management routes.
@@ -28,18 +29,29 @@ public static class ClientEndpoints
         var reading = routes.MapGroup("/api/clients").RequireScope(Scopes.ReadState);
         reading.MapGet("/", ListAsync);
         reading.MapGet("/{id:long}", FindAsync);
+        reading.MapGet("/{id:long}/info", InfoAsync);
+        reading.MapGet("/{id:long}/statistics", StatisticsAsync).RequireScope(Scopes.ManageAccess);
 
         var writing = routes.MapGroup("/api/clients").RequireScope(Scopes.ManageClients);
         writing.MapGet("/draft", DraftAsync);
         writing.MapGet("/{id:long}/config", TextAsync);
-        writing.MapPost("/", AddAsync);
-        writing.MapPost("/apply", ApplyAsync);
-        writing.MapPost("/import", ImportAsync);
-        writing.MapPost("/switch", SwitchAllAsync);
-        writing.MapPost("/remove", RemoveAllAsync);
-        writing.MapPut("/{id:long}", ChangeAsync);
-        writing.MapPost("/{id:long}/switch", SwitchAsync);
-        writing.MapDelete("/{id:long}", RemoveAsync);
+        var changing = writing.MapGroup(string.Empty).AddEndpointFilter(async (context, next) =>
+        {
+            var host = context.HttpContext.RequestServices.GetRequiredService<EndpointKeeper>();
+            using var hold = await host.HoldAsync(context.HttpContext.RequestAborted).ConfigureAwait(false);
+
+            return await next(context).ConfigureAwait(false);
+        });
+        changing.MapPost("/", AddAsync);
+        changing.MapPost("/apply", ApplyAsync);
+        changing.MapPost("/import", ImportAsync);
+        changing.MapPost("/switch", SwitchAllAsync);
+        changing.MapPost("/remove", RemoveAllAsync);
+        changing.MapPut("/{id:long}", ChangeAsync);
+        changing.MapPost("/{id:long}/limits/reset", ResetLimitsAsync);
+        changing.MapPost("/{id:long}/traffic/reset", ResetTrafficAsync);
+        changing.MapPost("/{id:long}/switch", SwitchAsync);
+        changing.MapDelete("/{id:long}", RemoveAsync);
 
         return routes;
     }
@@ -106,6 +118,45 @@ public static class ClientEndpoints
 
         var endpoint = await configs.FindAsync(client.ConfigId, ct).ConfigureAwait(false);
 
+        return Results.Ok(Told(Answer(client, endpoint, host, guard, ledger, Secrets(context)), signals));
+    }
+
+    private static async Task<IResult> ResetTrafficAsync(long id, ClientMeter meter, CancellationToken ct)
+    {
+        return await meter.ResetTrafficAsync(id, ct).ConfigureAwait(false)
+            ? Results.NoContent()
+            : Refuse(StatusCodes.Status404NotFound, "unknown-client", $"there is no client under the number {id}");
+    }
+
+    private static async Task<IResult> ResetLimitsAsync(
+        long id,
+        HttpContext context,
+        ConfigStore configs,
+        ClientStore store,
+        ClientHost host,
+        ClientGuard guard,
+        TrafficLedger ledger,
+        ClientMeter meter,
+        ClientSignals signals,
+        CancellationToken ct)
+    {
+        var client = await store.FindAsync(id, ct).ConfigureAwait(false);
+        if (client is null)
+        {
+            return Refuse(StatusCodes.Status404NotFound, "unknown-client", $"there is no client under the number {id}");
+        }
+
+        if (!await meter.ResetAsync(id, ct).ConfigureAwait(false))
+        {
+            return Refuse(StatusCodes.Status400BadRequest, "client-quota-unavailable", "the client has no active traffic quota");
+        }
+
+        if (ledger.Of(client).Limits is { Applied: false, Error.Length: > 0 } limits)
+        {
+            return Refuse(StatusCodes.Status409Conflict, "client-limits-not-applied", limits.Error);
+        }
+
+        var endpoint = await configs.FindAsync(client.ConfigId, ct).ConfigureAwait(false);
         return Results.Ok(Told(Answer(client, endpoint, host, guard, ledger, Secrets(context)), signals));
     }
 
@@ -201,9 +252,7 @@ public static class ClientEndpoints
             return Missing(client.ConfigId);
         }
 
-        var template = client.TemplateId is { } chosen
-            ? await templates.FindAsync(chosen, ct).ConfigureAwait(false)
-            : null;
+        var template = await templates.EffectiveAsync(client.TemplateId, ct).ConfigureAwait(false);
 
         var held = await dns.ReadAsync(ct).ConfigureAwait(false);
         var names = DnsHandout.For(endpoint, resolver.Handing ?? held with { IsEnabled = false }, resolver.KeptOut);
@@ -212,7 +261,8 @@ public static class ClientEndpoints
         await (ClientText.Dns(endpoint, client, template, names, picked, held.Files).IsPanel
             ? holders.HandedAsync(store, handed, [], ct)
             : holders.HandedAsync(store, [], handed, ct)).ConfigureAwait(false);
-        var naming = (await panels.ReadAsync(ct).ConfigureAwait(false)).NameTemplate;
+        var settings = await panels.ReadAsync(ct).ConfigureAwait(false);
+        var naming = settings.NameTemplate;
         var host = context.Request.Host.Host;
         var address = SubscriptionAnswer.Address(
             subscriptions.Current,
@@ -220,20 +270,34 @@ public static class ClientEndpoints
             Listening.Chain(options, panel).Length > 0,
             context.Request.Host.Host,
             endpoint,
-            client.PrivateKey.Length > 0 ? client.SubscriptionId : string.Empty);
+            client.PrivateKey.Length > 0 ? client.SubscriptionId : string.Empty,
+            context.RequestServices.GetService<CertificateSelection>());
         var carried = certificates.Of(address);
         var asked = Asked(context, certificates, Listening.Chain(options, panel));
+        var proxyStore = context.RequestServices.GetRequiredService<TransportProxyStore>();
+        var configuredProxies = await proxyStore.ListAsync(ct).ConfigureAwait(false);
+        var runtime = context.RequestServices.GetService<AmneziaGeo.Server.Api.Services.ServiceServer>();
+        var selectedFiles = runtime is null ? null
+            : await runtime.CertificateFilesAsync(ConfigServices.Port(endpoint), ct).ConfigureAwait(false);
+        var servicesTls = runtime is not null && selectedFiles is null ? null
+            : AmneziaGeo.Server.Api.Services.ServiceTrust.Of(endpoint, options, runtime is null ? panel : settings, publicName: host,
+                subscription: subscriptions.Current, proxies: context.RequestServices.GetService<AmneziaGeo.Server.Api.Proxies.ProxyCertificates>(),
+                configured: configuredProxies, selectedFiles: selectedFiles,
+                selection: context.RequestServices.GetService<CertificateSelection>());
 
+        var proxyList = await AmneziaGeo.Server.Api.Services.ProxyOffer.ConfigAsync(
+            context.RequestServices, endpoint, client, template, host, ct).ConfigureAwait(false);
         return Results.Ok(new ClientConfigResponse(
             ClientText.FileName(endpoint, client, naming, host),
-            ClientText.Text(endpoint, client, template, names, picked, held.Files),
-            ClientLink.Link(endpoint, client, template, names, ClientText.Title(endpoint, client, naming, host), picked, held.Files),
+            ClientText.Text(endpoint, client, template, names, picked, held.Files, servicesTls, proxyList),
+            ClientLink.Link(endpoint, client, template, names, ClientText.Title(endpoint, client, naming, host), picked, held.Files, servicesTls, proxyList),
             address,
             Miss(subscriptions.Current, client),
             carried.Fault,
             carried.Detail,
             asked.Fault,
-            asked.Detail));
+            asked.Detail,
+            ClientWireLink.Link(endpoint, client, template, ClientText.Title(endpoint, client, naming, host))));
     }
 
     // What keeps the certificate of the panel from being taken at the host it was asked at; nothing over the loopback.
@@ -282,6 +346,11 @@ public static class ClientEndpoints
             return refused;
         }
 
+        if (await TemplateEndpoints.ProxyRefusalAsync(settled.ProxyIds, null, http.RequestServices, ct).ConfigureAwait(false) is { } security)
+        {
+            return security;
+        }
+
         var result = await store.AddAsync(settled, ct).ConfigureAwait(false);
         if (!result.IsOk)
         {
@@ -291,10 +360,8 @@ public static class ClientEndpoints
         var endpoint = await SettleAsync(result.Record!.ConfigId, [], configs, store, host, endpoints, ct)
             .ConfigureAwait(false);
 
-        await FollowAsync(
-            await RuleNaming.NameAsync(rules, RuleSide.Clients, result.Record.Name, listed, ct).ConfigureAwait(false),
-            routes,
-            ct).ConfigureAwait(false);
+        var rulesChanged = await RuleNaming.NameAsync(rules, RuleSide.Clients, result.Record.Name, listed, ct).ConfigureAwait(false);
+        await routes.FollowClientsAsync(ct, rulesChanged).ConfigureAwait(false);
 
         return Results.Created(
             $"/api/clients/{result.Record.Id}",
@@ -314,6 +381,7 @@ public static class ClientEndpoints
         TrafficLedger ledger,
         RouteApplier routes,
         ClientSignals signals,
+        ClientMeter meter,
         CancellationToken ct)
     {
         var held = await store.FindAsync(id, ct).ConfigureAwait(false);
@@ -327,34 +395,101 @@ public static class ClientEndpoints
             return refused;
         }
 
-        if (held.IsEnabled && request.IsEnabled is false)
+        var draft = ClientAnswers.Draft(request, held);
+        if (request.ProxyIdsSpecified
+            && await TemplateEndpoints.ProxyRefusalAsync(draft.ProxyIds, held.ProxyIds, http.RequestServices, ct).ConfigureAwait(false) is { } security)
+        {
+            return security;
+        }
+
+        if (draft.ConfigId != held.ConfigId)
+        {
+            await meter.MeasureAsync(ct).ConfigureAwait(false);
+        }
+
+        if (held.IsEnabled && request.IsEnabled is false && draft.ConfigId == held.ConfigId)
         {
             await signals.SendAsync([held], await configs.ListAsync(ct).ConfigureAwait(false), ct).ConfigureAwait(false);
         }
 
-        var result = await store.ChangeAsync(id, ClientAnswers.Draft(request, held), ct).ConfigureAwait(false);
+        var result = await store.ChangeAsync(id, draft, ct, expectedConfigId: held.ConfigId, replaceProxyIds: request.ProxyIdsSpecified).ConfigureAwait(false);
         if (!result.IsOk)
         {
             return Explain(result);
         }
 
-        if (result.Record!.IsEnabled)
+        var saved = result.Record!;
+        if (saved.IsEnabled)
         {
             signals.Forget(id);
         }
 
-        var gone = string.Equals(held.PublicKey, result.Record!.PublicKey, StringComparison.Ordinal)
-            ? Array.Empty<string>()
-            : [held.PublicKey];
-        var endpoint = await SettleAsync(result.Record.ConfigId, gone, configs, store, host, endpoints, ct)
-            .ConfigureAwait(false);
+        if (saved.ConfigId != held.ConfigId)
+        {
+            ct = CancellationToken.None;
+        }
 
-        await FollowAsync(
-            await RuleNaming.NameAsync(rules, RuleSide.Clients, result.Record.Name, request.Rules, ct).ConfigureAwait(false),
-            routes,
-            ct).ConfigureAwait(false);
+        var (endpoint, fault) = saved.ConfigId == held.ConfigId
+            ? (await SettleAsync(saved.ConfigId, saved.PublicKey == held.PublicKey ? [] : [held.PublicKey],
+                configs, store, host, endpoints, ct).ConfigureAwait(false), (IResult?)null)
+            : await MoveAsync(held, saved, configs, store, host, endpoints, ct).ConfigureAwait(false);
+        if (fault is not null)
+        {
+            await routes.FollowClientsAsync(ct).ConfigureAwait(false);
+            return fault;
+        }
 
-        return Results.Ok(Told(Answer(result.Record, endpoint, host, guard, ledger, true), signals));
+        var rulesChanged = await RuleNaming.NameAsync(rules, RuleSide.Clients, saved.Name, request.Rules, ct).ConfigureAwait(false);
+        await routes.FollowClientsAsync(ct, rulesChanged).ConfigureAwait(false);
+
+        return Results.Ok(Told(Answer(saved, endpoint, host, guard, ledger, true), signals));
+    }
+
+    private static async Task<(ServerConfig? Config, IResult? Fault)> MoveAsync(
+        TunnelClient before,
+        TunnelClient moved,
+        ConfigStore configs,
+        ClientStore store,
+        ClientHost host,
+        EndpointHost endpoints,
+        CancellationToken ct)
+    {
+        var from = await configs.FindAsync(before.ConfigId, ct).ConfigureAwait(false);
+        var to = await configs.FindAsync(moved.ConfigId, ct).ConfigureAwait(false);
+        var taken = await PutAsync(from, before.PublicKey).ConfigureAwait(false);
+        var laid = taken.IsDone ? await PutAsync(to, moved.PublicKey).ConfigureAwait(false) : taken;
+        var message = laid.Message;
+        if (laid.IsDone)
+        {
+            var firewall = await FirewallAsync(configs, store, endpoints, ct).ConfigureAwait(false);
+            if (firewall.IsDone)
+            {
+                return (to, null);
+            }
+
+            message = firewall.Message;
+        }
+
+        var restored = await store.RestoreMoveAsync(before, moved, ct).ConfigureAwait(false);
+        var target = await PutAsync(to, moved.PublicKey).ConfigureAwait(false);
+        var source = await PutAsync(from, before.PublicKey).ConfigureAwait(false);
+        var guard = await FirewallAsync(configs, store, endpoints, ct).ConfigureAwait(false);
+        var recovered = restored.IsOk && target.IsDone && source.IsDone && guard.IsDone;
+        var detail = string.Join(" ", new[] { message, restored.Message, target.Message, source.Message, guard.Message }
+            .Where(text => text.Length > 0).Distinct(StringComparer.Ordinal));
+        return (null, Refuse(StatusCodes.Status409Conflict, recovered ? "client-move-refused" : "client-move-recovery", detail));
+
+        async Task<ClientSync> PutAsync(ServerConfig? config, string key)
+        {
+            if (config is null)
+            {
+                return new ClientSync(false, "an interface used by the transfer no longer exists");
+            }
+
+            var clients = await store.ListAsync(config.Id, ct).ConfigureAwait(false);
+            var gone = clients.Any(client => client.PublicKey == key) ? Array.Empty<string>() : [key];
+            return await host.SyncAsync(config, clients, gone, ct, allowDisabled: true).ConfigureAwait(false);
+        }
     }
 
     private static async Task<IResult> SwitchAsync(
@@ -367,6 +502,7 @@ public static class ClientEndpoints
         ClientGuard guard,
         TrafficLedger ledger,
         ClientSignals signals,
+        RouteApplier routes,
         CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -395,6 +531,8 @@ public static class ClientEndpoints
         var endpoint = await SettleAsync(result.Record!.ConfigId, [], configs, store, host, endpoints, ct)
             .ConfigureAwait(false);
 
+        await routes.FollowClientsAsync(ct).ConfigureAwait(false);
+
         return Results.Ok(Told(Answer(result.Record, endpoint, host, guard, ledger, true), signals));
     }
 
@@ -409,7 +547,7 @@ public static class ClientEndpoints
         ClientSignals signals,
         CancellationToken ct)
     {
-        var before = await rules.ListAsync(ct).ConfigureAwait(false);
+        var before = await rules.TableAsync(ct).ConfigureAwait(false);
         var result = await store.RemoveAsync(id, ct).ConfigureAwait(false);
         if (!result.IsOk)
         {
@@ -421,7 +559,7 @@ public static class ClientEndpoints
         await SettleAsync(result.Record!.ConfigId, [result.Record.PublicKey], configs, store, host, endpoints, ct)
             .ConfigureAwait(false);
 
-        await FollowAsync(RuleNaming.Names(before, RuleSide.Clients, [result.Record.Name]), routes, ct).ConfigureAwait(false);
+        await routes.FollowClientsAsync(ct, RuleNaming.Names(before, RuleSide.Clients, [result.Record.Name])).ConfigureAwait(false);
 
         return Results.NoContent();
     }
@@ -433,6 +571,7 @@ public static class ClientEndpoints
         ClientHost host,
         EndpointHost endpoints,
         ClientSignals signals,
+        RouteApplier routes,
         CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -458,6 +597,11 @@ public static class ClientEndpoints
 
         var unsynced = await SettleAllAsync(batch.Done, [], configs, store, host, endpoints, ct).ConfigureAwait(false);
 
+        if (batch.Done.Count > 0)
+        {
+            await routes.FollowClientsAsync(ct).ConfigureAwait(false);
+        }
+
         return Results.Ok(new ClientBatchBody([.. batch.Done.Select(client => client.Id)], batch.Failed, unsynced));
     }
 
@@ -479,7 +623,7 @@ public static class ClientEndpoints
             return Refuse(StatusCodes.Status400BadRequest, "incomplete", "a removal of many clients needs the ids");
         }
 
-        var before = await rules.ListAsync(ct).ConfigureAwait(false);
+        var before = await rules.TableAsync(ct).ConfigureAwait(false);
         var batch = await store.RemoveAllAsync(ids, ct).ConfigureAwait(false);
         foreach (var client in batch.Done)
         {
@@ -489,24 +633,11 @@ public static class ClientEndpoints
         var unsynced = await SettleAllAsync(batch.Done, batch.Done, configs, store, host, endpoints, ct).ConfigureAwait(false);
         if (batch.Done.Count > 0)
         {
-            await FollowAsync(RuleNaming.Names(before, RuleSide.Clients, batch.Done.Select(client => client.Name)), routes, ct)
-                .ConfigureAwait(false);
+            var rulesChanged = RuleNaming.Names(before, RuleSide.Clients, batch.Done.Select(client => client.Name));
+            await routes.FollowClientsAsync(ct, rulesChanged).ConfigureAwait(false);
         }
 
         return Results.Ok(new ClientBatchBody([.. batch.Done.Select(client => client.Id)], batch.Failed, unsynced));
-    }
-
-    // Puts the rules on the host anew when they changed, and when the rules that match by clients may have.
-    private static async Task FollowAsync(bool changed, RouteApplier routes, CancellationToken ct)
-    {
-        if (changed)
-        {
-            await routes.SettleAsync(ct).ConfigureAwait(false);
-
-            return;
-        }
-
-        await routes.FollowClientsAsync(ct).ConfigureAwait(false);
     }
 
     private static async Task<IResult> ImportAsync(
@@ -625,17 +756,16 @@ public static class ClientEndpoints
         return unsynced;
     }
 
-    private static async Task FirewallAsync(
+    private static async Task<EndpointSync> FirewallAsync(
         ConfigStore configs,
         ClientStore store,
         EndpointHost endpoints,
         CancellationToken ct)
     {
-        await endpoints.FirewallAsync(
-                await configs.ListAsync(ct).ConfigureAwait(false),
-                await store.ListAsync(ct).ConfigureAwait(false),
-                ct)
-            .ConfigureAwait(false);
+        return await endpoints.FirewallAsync(
+            await configs.ListAsync(ct).ConfigureAwait(false),
+            await store.ListAsync(ct).ConfigureAwait(false),
+            ct).ConfigureAwait(false);
     }
 
     private static ClientResponse Answer(
@@ -696,7 +826,7 @@ public static class ClientEndpoints
     private static int Status(ClientOutcome outcome) => outcome switch
     {
         ClientOutcome.Unknown or ClientOutcome.UnknownConfig => StatusCodes.Status404NotFound,
-        ClientOutcome.NameTaken or ClientOutcome.KeyTaken or ClientOutcome.AddressTaken => StatusCodes.Status409Conflict,
+        ClientOutcome.NameTaken or ClientOutcome.KeyTaken or ClientOutcome.AddressTaken or ClientOutcome.Changed => StatusCodes.Status409Conflict,
         _ => StatusCodes.Status400BadRequest,
     };
 

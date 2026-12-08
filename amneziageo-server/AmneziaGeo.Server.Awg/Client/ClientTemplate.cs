@@ -12,6 +12,8 @@ public sealed record ClientTemplate
     /// </summary>
     public long Id { get; init; }
 
+    public bool IsDefault { get; init; }
+
     /// <summary>
     /// The name the template is listed under.
     /// </summary>
@@ -57,15 +59,29 @@ public sealed record ClientTemplate
     /// </summary>
     public bool StandIns { get; init; }
 
+    public TemplateRoutingDns? RoutingDns { get; init; }
+
     /// <summary>
     /// The numbers of the routing presets the clients of the template are handed, in the order they get them.
     /// </summary>
     public IReadOnlyList<long> Presets { get; init; } = [];
 
     /// <summary>
+    /// The transport proxies published to the clients.
+    /// </summary>
+    public IReadOnlyList<long> ProxyIds { get; init; } = [];
+
+    public bool ProxyFailover { get; init; }
+
+    /// <summary>
     /// Whether the application of a client routes the configuration by the routing presets of the template alone.
     /// </summary>
     public bool PresetsOnly { get; init; }
+
+    /// <summary>
+    /// Limits the traffic of clients.
+    /// </summary>
+    public TrafficLimits? Limits { get; init; }
 
     /// <summary>
     /// When the ranges were last worked out.

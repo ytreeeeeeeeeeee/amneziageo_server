@@ -45,12 +45,15 @@ public sealed class TemplateResolver
 
     private readonly IDnsUpstream _upstream;
 
+    private readonly Func<string, IDnsUpstream>? _forEntry;
+
     /// <summary>
     /// ctor
     /// </summary>
-    public TemplateResolver(IDnsUpstream upstream)
+    public TemplateResolver(IDnsUpstream upstream, Func<string, IDnsUpstream>? forEntry = null)
     {
         _upstream = upstream;
+        _forEntry = forEntry;
     }
 
     /// <summary>
@@ -73,7 +76,7 @@ public sealed class TemplateResolver
         ArgumentNullException.ThrowIfNull(index);
 
         var found = new Dictionary<string, List<AwgAllowedIp>>(StringComparer.Ordinal);
-        var named = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+        var named = new Dictionary<string, Question[]>(StringComparer.Ordinal);
         var stood = new HashSet<string>(StringComparer.Ordinal);
         foreach (var entry in entries)
         {
@@ -104,15 +107,18 @@ public sealed class TemplateResolver
             }
             else
             {
-                named[entry] = rule.Kind == GeoRuleKind.Domain ? [rule.Value] : Names(index.Domains(rule.Value));
+                var source = _forEntry?.Invoke(entry) ?? _upstream;
+                var names = rule.Kind == GeoRuleKind.Domain ? [rule.Value.ToLowerInvariant()] : Names(index.Domains(rule.Value));
+                named[entry] = [.. names.Select(name => new Question(source, name))];
             }
         }
 
-        var answers = await AskAllAsync(Wanted(named), ct).ConfigureAwait(false);
-        foreach (var (entry, names) in named)
+        var questions = named.Values.SelectMany(one => one).Distinct().Take(MaxNames).ToArray();
+        var answers = await AskAllAsync(questions, ct).ConfigureAwait(false);
+        foreach (var (entry, asked) in named)
         {
-            found[entry].AddRange(names
-                .SelectMany(name => Answered(answers, name))
+            found[entry].AddRange(asked
+                .SelectMany(question => answers.TryGetValue(question, out var addresses) ? addresses : [])
                 .Where(Destined)
                 .Select(address => new AwgAllowedIp(address, Width(address))));
         }
@@ -125,24 +131,24 @@ public sealed class TemplateResolver
             [.. kept.Select(entry => new TemplatePart(entry, Written(found[entry])))]);
     }
 
-    private async Task<Dictionary<string, IReadOnlyList<IPAddress>>> AskAllAsync(string[] names, CancellationToken ct)
+    private async Task<Dictionary<Question, IReadOnlyList<IPAddress>>> AskAllAsync(Question[] questions, CancellationToken ct)
     {
         using var gate = new SemaphoreSlim(Parallel);
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
         budget.CancelAfter(Budget);
-        var answers = await Task.WhenAll(names.Select(name => OneAsync(name, gate, budget.Token))).ConfigureAwait(false);
+        var answers = await Task.WhenAll(questions.Select(question => OneAsync(question, gate, budget.Token))).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
 
-        var found = new Dictionary<string, IReadOnlyList<IPAddress>>(StringComparer.OrdinalIgnoreCase);
-        for (var at = 0; at < names.Length; at++)
+        var found = new Dictionary<Question, IReadOnlyList<IPAddress>>();
+        for (var at = 0; at < questions.Length; at++)
         {
-            found[names[at]] = answers[at];
+            found[questions[at]] = answers[at];
         }
 
         return found;
     }
 
-    private async Task<IReadOnlyList<IPAddress>> OneAsync(string name, SemaphoreSlim gate, CancellationToken ct)
+    private async Task<IReadOnlyList<IPAddress>> OneAsync(Question question, SemaphoreSlim gate, CancellationToken ct)
     {
         try
         {
@@ -155,7 +161,7 @@ public sealed class TemplateResolver
 
         try
         {
-            return await DnsLookup.AskAsync(_upstream, name, ct).ConfigureAwait(false);
+            return await DnsLookup.AskAsync(question.Upstream, question.Name, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -170,11 +176,7 @@ public sealed class TemplateResolver
     private static IReadOnlyList<string> Written(IEnumerable<AwgAllowedIp> ranges) =>
         [.. RangeMerge.Merge(ranges).Select(range => range.ToString())];
 
-    private static string[] Wanted(Dictionary<string, IReadOnlyList<string>> named) =>
-        [.. named.Values.SelectMany(names => names).Distinct(StringComparer.OrdinalIgnoreCase).Take(MaxNames)];
-
-    private static IReadOnlyList<IPAddress> Answered(Dictionary<string, IReadOnlyList<IPAddress>> answers, string name) =>
-        answers.TryGetValue(name, out var found) ? found : [];
+    private readonly record struct Question(IDnsUpstream Upstream, string Name);
 
     private static IReadOnlyList<string> Names(IReadOnlyList<GeoDomain> domains) =>
     [

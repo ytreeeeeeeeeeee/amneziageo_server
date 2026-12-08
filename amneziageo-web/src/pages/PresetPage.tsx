@@ -4,6 +4,7 @@ import { draftOf, freshPreset, useAddPreset, useChangePreset, usePresets } from 
 import { PresetForm } from "@/components/PresetForm"
 import { HeadActions } from "@/components/Section"
 import { useTail } from "@/components/crumbs"
+import { useEditorRevision } from "@/components/EditorExit"
 import { secondary } from "@/components/styles"
 import { useText } from "@/i18n"
 import { useSpot } from "@/store/spots"
@@ -14,6 +15,7 @@ export function PresetPage() {
   const { presetId } = useParams()
   const presets = usePresets()
   const add = useAddPreset()
+  const [revision, restart] = useEditorRevision()
   const change = useChangePreset()
   const held = presetId === undefined ? undefined : presets.data?.find((one) => one.id === Number(presetId))
   const back = useSpot("/clients/presets")
@@ -26,7 +28,9 @@ export function PresetPage() {
         start={freshPreset}
         pending={add.isPending}
         error={add.error}
-        onSave={(draft) => void add.mutateAsync(draft).then(() => navigate(back))}
+        key={`new:${revision}`}
+        onSave={(draft, leave) => void add.mutateAsync(draft).then((made) => leave(() => navigate(`/clients/presets/${made.id}/edit`, { replace: true }))).catch(() => undefined)}
+        onCancel={() => { add.reset(); restart() }}
         onClose={() => navigate(back)}
       />
     )
@@ -60,12 +64,13 @@ export function PresetPage() {
       {add.error !== null && <div className="mt-2 text-sm text-alarm">{t(complaint(add.error))}</div>}
 
       <PresetForm
-        key={held.id}
+        key={`${held.id}:${revision}`}
         start={draftOf(held)}
         held={held}
         pending={change.isPending}
         error={change.error}
-        onSave={(draft) => void change.mutateAsync({ id: held.id, draft }).then(() => navigate(back))}
+        onSave={(draft) => void change.mutateAsync({ id: held.id, draft }).then(restart).catch(() => undefined)}
+        onCancel={() => { change.reset(); restart() }}
         onClose={() => navigate(back)}
         onRemove={() => navigate(`/clients/presets/${held.id}/delete`)}
       />

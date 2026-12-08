@@ -6,9 +6,9 @@ import type { TextKey } from "@/i18n"
 export interface Item {
   to: string
   label: TextKey
-  about?: TextKey
+  tabLabel?: TextKey
   icon: GlyphName
-  scope: string
+  scope: string | readonly string[]
   add?: { to: string; scope: string }
   unlisted?: boolean
   only?: AppOnly
@@ -18,8 +18,7 @@ export interface Section {
   to: string
   label: TextKey
   icon: GlyphName
-  scope: string
-  items: Item[]
+  scopes: readonly string[]
 }
 
 export const interfaces: Item[] = [
@@ -59,86 +58,74 @@ export const clients: Item[] = [
   },
 ]
 
+export const routingMain: Item[] = [
+  { to: "/routing/rules", label: "routing.table", tabLabel: "routing.tab", icon: "fork", scope: scopes.readState },
+  { to: "/routing/channels", label: "routing.linkedServers", icon: "route", scope: scopes.readState },
+  { to: "/routing/balancers", label: "routing.balancers", icon: "fork", scope: scopes.readState },
+  { to: "/routing/dns", label: "routing.dnsTool", icon: "globe", scope: scopes.readState },
+]
+
 export const routing: Item[] = [
-  {
-    to: "/routing/rules",
-    label: "tab.rules",
-    about: "about.rules",
-    icon: "fork",
-    scope: scopes.readState,
-    add: { to: "/routing/rules/new", scope: scopes.manageRouting },
-  },
-  { to: "/routing/basic", label: "tab.basic", about: "about.basic", icon: "list", scope: scopes.readState },
-  {
-    to: "/routing/test",
-    label: "tab.test",
-    about: "about.test",
-    icon: "flask",
-    scope: scopes.readState,
-    unlisted: true,
-  },
-  {
-    to: "/routing/channels",
-    label: "tab.channels",
-    about: "about.channels",
-    icon: "route",
-    scope: scopes.readState,
-    add: { to: "/routing/channels/new", scope: scopes.manageRouting },
-  },
-  {
-    to: "/routing/geo",
-    label: "tab.geo",
-    about: "about.geo",
-    icon: "map",
-    scope: scopes.readState,
-    add: { to: "/routing/geo/new", scope: scopes.manageRouting },
-    only: "geo",
-  },
-  { to: "/routing/dns", label: "tab.dns", about: "about.dns", icon: "globe", scope: scopes.readState },
+  ...routingMain,
+  { to: "/routing/addresses", label: "routing.addresses", icon: "fork", scope: scopes.readState, unlisted: true },
+  { to: "/routing/basic", label: "tab.basic", icon: "list", scope: scopes.readState, unlisted: true },
+  { to: "/routing/test", label: "tab.test", icon: "flask", scope: scopes.readState, unlisted: true },
 ]
 
-export const settings: Item[] = [
-  { to: "/settings/server", label: "tab.server", about: "about.server", icon: "server", scope: scopes.manageAccess },
-  {
-    to: "/settings/certificates",
-    label: "tab.certificates",
-    about: "about.certificates",
-    icon: "lock",
-    scope: scopes.manageAccess,
-  },
-  {
-    to: "/settings/subscriptions",
-    label: "tab.subscriptions",
-    about: "about.subscriptions",
-    icon: "feed",
-    scope: scopes.manageAccess,
-    only: "subscriptions",
-  },
-  {
-    to: "/settings/client-updates",
-    label: "tab.clientUpdates",
-    about: "about.clientUpdates",
-    icon: "download",
-    scope: scopes.manageClientUpdates,
-    only: "clientUpdates",
-  },
-  { to: "/settings/users", label: "tab.users", about: "about.users", icon: "people", scope: scopes.manageAccess },
-  {
-    to: "/settings/diagnostics",
-    label: "tab.diagnostics",
-    about: "about.diagnostics",
-    icon: "pulse",
-    scope: scopes.manageAccess,
-  },
+export const proxies: Item[] = [
+  { to: "/proxies", label: "proxies.title", icon: "route", scope: scopes.readState },
 ]
 
-// The overview leads the menu and every other part of the panel comes under it.
+export const settingsBlocks: { label: TextKey; items: Item[] }[][] = [
+  [
+    {
+      label: "settings.serverServices",
+      items: [
+        { to: "/settings/server", label: "tab.server", icon: "server", scope: scopes.manageAccess },
+        { to: "/settings/services", label: "services.title", icon: "pulse", scope: scopes.readState },
+        { to: "/settings/certificates", label: "tab.certificates", icon: "lock", scope: scopes.manageAccess },
+        { to: "/settings/diagnostics", label: "tab.diagnostics", icon: "pulse", scope: scopes.manageAccess },
+      ],
+    },
+  ],
+  [
+    {
+      label: "settings.panelAccess",
+      items: [
+        { to: "/settings/users", label: "tab.users", icon: "people", scope: scopes.manageAccess },
+      ],
+    },
+    {
+      label: "settings.dataTemplates",
+      items: [
+        { to: "/settings/geo", label: "routing.geoTool", icon: "map", scope: scopes.readState,
+          add: { to: "/settings/geo/new", scope: scopes.manageRouting }, only: "geo" },
+        { to: "/settings/names", label: "tab.nameTemplates", icon: "list", scope: scopes.manageAccess },
+      ],
+    },
+  ],
+  [
+    {
+      label: "settings.clientDelivery",
+      items: [
+        { to: "/settings/subscriptions", label: "tab.subscriptions", icon: "feed", scope: scopes.manageAccess,
+          only: "subscriptions" },
+        { to: "/settings/client-updates", label: "tab.clientUpdates", icon: "download",
+          scope: [scopes.manageAccess, scopes.manageClientUpdates], only: "clientUpdates" },
+      ],
+    },
+  ],
+]
+
+export const settings = settingsBlocks.flat().flatMap((group) => group.items)
+
 export const sections: Section[] = [
-  { to: "/", label: "nav.overview", icon: "home", scope: scopes.readState, items: [] },
-  { to: "/interfaces", label: "nav.interfaces", icon: "shield", scope: scopes.readState, items: [] },
-  { to: "/clients", label: "nav.clients", icon: "devices", scope: scopes.readState, items: [] },
-  { to: "/routing", label: "nav.routing", icon: "fork", scope: scopes.readState, items: routing },
-  { to: "/settings", label: "nav.settings", icon: "gear", scope: scopes.manageAccess, items: settings },
+  { to: "/", label: "nav.overview", icon: "home", scopes: [scopes.readState] },
+  { to: "/interfaces", label: "nav.interfaces", icon: "shield", scopes: [scopes.readState] },
+  { to: "/clients", label: "nav.clients", icon: "devices", scopes: [scopes.readState] },
+  { to: "/routing", label: "nav.routing", icon: "fork", scopes: [scopes.readState] },
+  { to: "/proxies", label: "proxies.title", icon: "route", scopes: [scopes.readState] },
+  { to: "/settings", label: "nav.settings", icon: "gear", scopes: [scopes.manageAccess, scopes.readState] },
 ]
 
 // Leaves out the items that keep their page and stand in no list.

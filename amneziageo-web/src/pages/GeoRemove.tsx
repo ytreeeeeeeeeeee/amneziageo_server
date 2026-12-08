@@ -9,7 +9,7 @@ import { useSpot } from "@/store/spots"
 export function GeoRemove() {
   const t = useText()
   const navigate = useNavigate()
-  const back = useSpot("/routing/geo")
+  const back = useSpot("/settings/geo")
   const { sourceId } = useParams()
   const sources = useGeoSources()
   const remove = useRemoveGeoSource()
@@ -17,7 +17,7 @@ export function GeoRemove() {
   const held = all.find((one) => one.id === Number(sourceId))
 
   useTail(
-    held === undefined ? [] : [{ label: held.name, to: `/routing/geo/${held.id}/edit` }, { label: t("geo.remove") }],
+    held === undefined ? [] : [{ label: held.name, to: `/settings/geo/${held.id}/edit` }, { label: t("geo.remove") }],
   )
 
   if (held === undefined) {

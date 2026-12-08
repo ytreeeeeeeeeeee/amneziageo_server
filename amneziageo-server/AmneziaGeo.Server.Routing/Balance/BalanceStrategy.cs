@@ -23,7 +23,13 @@ public static class BalanceStrategy
     /// <summary>
     /// Every strategy a balancer takes.
     /// </summary>
-    public static readonly string[] All = [Priority, Round, Sticky];
+    public static readonly string[] All = [Priority, Random, Best];
+
+    public const string Random = "random";
+
+    public const string Best = "best";
+
+    public static string Current(string strategy) => strategy is Round or Sticky ? Priority : strategy;
 
     /// <summary>
     /// Tells whether a name is a strategy the server knows.
@@ -33,5 +39,5 @@ public static class BalanceStrategy
     /// <summary>
     /// Tells whether a strategy spreads the traffic over every live member.
     /// </summary>
-    public static bool Spreads(string? strategy) => strategy is Round or Sticky;
+    public static bool Spreads(string? strategy) => strategy is Random or Round or Sticky;
 }

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json.Serialization;
 using AmneziaGeo.Server.Api.Services;
 using AmneziaGeo.Server.Awg.Config;
 using AmneziaGeo.Server.Core.Panel;
@@ -30,8 +31,8 @@ public sealed record ServiceFault(string Code, string Detail);
 /// <summary>
 /// Whether one service the server runs for its clients works.
 /// </summary>
-/// <param name="Kind">subscription, endpoint, dns or certificate.</param>
-/// <param name="Name">The interface of an endpoint or the name of a certificate, empty for the others.</param>
+/// <param name="Kind">The type of service.</param>
+/// <param name="Name">The name of an interface, certificate or proxy, empty for the others.</param>
 /// <param name="Ports">The ports the service answers on.</param>
 /// <param name="Shared">Whether the service answers on the port of the panel.</param>
 /// <param name="Parts">What the TCP port of an endpoint hands out.</param>
@@ -60,6 +61,12 @@ public sealed record ServiceHealth(
     /// When a certificate runs out, null for another service and for a certificate that did not read.
     /// </summary>
     public DateTimeOffset? Until { get; init; }
+
+    /// <summary>
+    /// Identifies a proxy in the catalog.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? ProxyId { get; init; }
 }
 
 /// <summary>
@@ -120,6 +127,11 @@ public sealed record CertificateFacts(string Name, DateTimeOffset? Until, string
 public sealed record ClientUpdateFacts(bool IsEnabled, bool Own, int Port, bool Shared, string Fault, string AddressFault);
 
 /// <summary>
+/// Describes the listener and fault of a proxy.
+/// </summary>
+public sealed record ProxyFacts(long Id, string Name, ServicePort? Port, ServiceFault? Fault);
+
+/// <summary>
 /// What the checks of the services read off the panel and the host.
 /// </summary>
 /// <param name="Configs">The endpoints the panel holds.</param>
@@ -149,7 +161,14 @@ public sealed record ServiceFacts(
     ResolverFacts Resolver,
     IReadOnlyList<CertificateFacts> Certificates,
     ClientUpdateFacts? Updates = null,
-    CertificateVerdict? SubscriptionCertificate = null);
+    CertificateVerdict? SubscriptionCertificate = null)
+{
+    public IReadOnlyList<ProxyFacts> Proxies { get; init; } = [];
+
+    public bool TunnelRunning { get; init; } = true;
+
+    public IReadOnlyList<TunnelFirewallCheck> TunnelFirewall { get; init; } = [];
+}
 
 /// <summary>
 /// Tells which services the server runs for its clients and what keeps each from working.
@@ -185,6 +204,10 @@ public static class ServiceChecks
     /// The releases of the client.
     /// </summary>
     public const string Updates = "updates";
+
+    public const string Proxy = "proxy";
+
+    public const string ProxyFault = "proxy-fault";
 
     /// <summary>
     /// The endpoint names no host, so its clients get no address to reach it at.
@@ -286,9 +309,10 @@ public static class ServiceChecks
         }
 
         services.AddRange(endpoints.Select(one => OfEndpoint(facts, one, now)));
+        services.AddRange(facts.Proxies.Select(one => OfProxy(one, facts.PanelPort, now)));
         if (facts.Resolver.IsEnabled)
         {
-            services.Add(OfResolver(facts.Resolver, now));
+            services.Add(OfResolver(facts.Resolver, facts.TunnelFirewall, now));
         }
 
         services.AddRange(facts.Certificates.Select(one => OfCertificate(one, now)));
@@ -342,6 +366,7 @@ public static class ServiceChecks
         {
             Endpoint => $"endpoint {service.Name}",
             Certificate => $"certificate {service.Name}",
+            Proxy => $"proxy {service.Name}",
             Subscription => "subscriptions",
             Updates => "client updates",
             _ => service.Kind,
@@ -420,7 +445,7 @@ public static class ServiceChecks
             faults.Add(new ServiceFault(NoHost, string.Empty));
         }
 
-        if (facts.Links is { } links && !links.Contains(config.Name))
+        if (facts.TunnelRunning && facts.Links is { } links && !links.Contains(config.Name))
         {
             faults.Add(new ServiceFault(InterfaceDown, facts.Module ? string.Empty : NoModule));
         }
@@ -435,13 +460,24 @@ public static class ServiceChecks
             faults.Add(front);
         }
 
-        Wall(facts, tunnel, faults);
+        if (facts.TunnelRunning)
+        {
+            Wall(facts, tunnel, faults);
+        }
+
         Wall(facts, services, faults);
 
-        return new ServiceHealth(Endpoint, config.Name, [tunnel, services], services.Port == facts.PanelPort, Parts(facts, config), faults, now);
+        var notes = facts.TunnelRunning
+            ? facts.TunnelFirewall.Where(check => check.Interface == config.Name && check.Kind == "forward"
+                && TunnelFirewall.NeedsAttention(check.State)).Select(TunnelFirewallNote).ToArray()
+            : [];
+
+        return new ServiceHealth(Endpoint, config.Name, facts.TunnelRunning ? [tunnel, services] : [services],
+            services.Port == facts.PanelPort, Parts(facts, config), faults, now) { Notes = notes };
     }
 
-    private static ServiceHealth OfResolver(ResolverFacts resolver, DateTimeOffset now)
+    private static ServiceHealth OfResolver(
+        ResolverFacts resolver, IReadOnlyList<TunnelFirewallCheck> firewall, DateTimeOffset now)
     {
         var faults = new List<ServiceFault>();
         if (!resolver.IsRunning)
@@ -453,8 +489,33 @@ public static class ServiceChecks
             faults.Add(new ServiceFault(ResolverWay, resolver.Way));
         }
 
-        return new ServiceHealth(Resolver, string.Empty, [new ServicePort(FirewallPlan.Udp, resolver.Port)], false, [], faults, now);
+        var notes = firewall.Where(check => check.Kind == "dns" && TunnelFirewall.NeedsAttention(check.State))
+            .Select(TunnelFirewallNote).ToArray();
+        return new ServiceHealth(Resolver, string.Empty, [new ServicePort(FirewallPlan.Udp, resolver.Port)], false, [], faults, now)
+        {
+            Notes = notes,
+        };
     }
+
+    private static ServiceFault TunnelFirewallNote(TunnelFirewallCheck check)
+    {
+        var mode = check.State == PortState.Closed ? "closed" : "missing-allow";
+        var detail = check.Kind == "dns"
+            ? $"{check.Interface}, {check.Source} → {check.Destination}, {check.Protocol}/{check.Port}"
+            : $"{check.Interface} → {check.Destination}, {check.Source}";
+        return new ServiceFault($"ufw-{check.Kind}-{mode}", detail);
+    }
+
+    private static ServiceHealth OfProxy(ProxyFacts proxy, int panelPort, DateTimeOffset now) =>
+        new(Proxy, proxy.Name,
+            proxy.Port is { } port ? [port] : [],
+            proxy.Port is { Protocol: FirewallPlan.Tcp, Port: var number } && number == panelPort,
+            [],
+            proxy.Fault is { } fault ? [fault] : [],
+            now)
+        {
+            ProxyId = proxy.Id,
+        };
 
     private static ServiceHealth OfUpdates(ServiceFacts facts, ClientUpdateFacts updates, DateTimeOffset now)
     {

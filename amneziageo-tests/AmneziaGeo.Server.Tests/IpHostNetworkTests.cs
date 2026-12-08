@@ -393,6 +393,53 @@ public class IpHostNetworkTests
             tools.Calls);
     }
 
+    [Theory]
+    [InlineData(false, 1200, 1420, 1200, true)]
+    [InlineData(false, 0, 1200, 1200, false)]
+    [InlineData(true, 1280, 1200, 1280, true)]
+    [InlineData(true, 1200, 1200, 1280, true)]
+    [InlineData(true, 0, 1200, 1280, true)]
+    [InlineData(true, 0, 1420, 1420, false)]
+    public async Task MtuIsAppliedBeforeAddressesAreAdded(bool ipv6, int mtu, int current, int effective, bool set)
+    {
+        var tools = new Tools();
+        tools.Answers["ip -j link show"] = new CommandResult(0, $"[{{\"mtu\":{current}}}]", string.Empty);
+        tools.Answers["ip -j address show"] = new CommandResult(0, "[]", string.Empty);
+        var network = new IpHostNetwork(tools);
+        var address = ipv6 ? "fd00::2/128" : "10.9.0.2/32";
+        var expected = new List<string>();
+        if (mtu == 0)
+        {
+            expected.Add("ip -j link show dev awgbor");
+        }
+
+        if (set)
+        {
+            expected.Add($"ip link set dev awgbor mtu {effective}");
+        }
+
+        expected.AddRange(["ip -j address show dev awgbor", $"ip address add {address} dev awgbor", "ip link set dev awgbor up"]);
+
+        Assert.Equal(effective, await network.UpAsync("awgbor", [address], mtu, CancellationToken.None).ConfigureAwait(false));
+        Assert.Equal(expected, tools.Calls);
+    }
+
+    [Theory]
+    [InlineData(1200, "ip -6 route add unreachable default table 42601")]
+    [InlineData(1280, "ip -6 route add default dev awgbor table 42601")]
+    public async Task LinkedRouteUsesIpv6OnlyAtSupportedMtu(int mtu, string ipv6Route)
+    {
+        var tools = new Tools();
+        tools.Answers["ip -4 -N -j route show table all"] = new CommandResult(0, "[]", "");
+        tools.Answers["ip -6 -N -j route show table all"] = new CommandResult(0, "[]", "");
+        var network = new IpHostNetwork(tools);
+
+        await network.RouteAsync("awgbor", 42601, mtu, CancellationToken.None).ConfigureAwait(false);
+
+        Assert.Contains("ip route add default dev awgbor table 42601", tools.Calls);
+        Assert.Contains(ipv6Route, tools.Calls);
+    }
+
     [Fact]
     public async Task ATableOfTheFirewallIsReadAsTheHostGivesIt()
     {
@@ -403,6 +450,32 @@ public class IpHostNetworkTests
 
         Assert.Equal("{\"nftables\": []}", await network.ReadFirewallAsync("amneziageo_rt", CancellationToken.None));
         Assert.Empty(await network.ReadFirewallAsync("nope", CancellationToken.None));
+    }
+
+    [Theory]
+    [InlineData("Operation not permitted (you must be root)")]
+    [InlineData("netlink: Error: cache initialization failed: Device or resource busy")]
+    [InlineData("netlink: Error: cache initialization failed: Interrupted system call")]
+    [InlineData("")]
+    public async Task AFailedFirewallReadIsNotReportedAsAnAbsentTable(string complaint)
+    {
+        var tools = new Tools();
+        tools.Answers["nft -j list table inet amneziageo_udp_awg0"] = new CommandResult(1, string.Empty, complaint);
+
+        var refused = await Assert.ThrowsAsync<HostNetworkException>(
+            () => new IpHostNetwork(tools).ReadFirewallAsync("amneziageo_udp_awg0", CancellationToken.None));
+
+        Assert.Contains("firewall table could not be read", refused.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task HostToolsReportErrorsInTheInvariantLocale()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux());
+        var result = await new HostCommands().RunAsync("/usr/bin/printenv", ["LC_ALL"], null, CancellationToken.None).ConfigureAwait(false);
+
+        Assert.True(result.IsOk);
+        Assert.Equal("C", result.Output.Trim());
     }
 
     [Fact]

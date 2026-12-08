@@ -1,4 +1,6 @@
 import { useState } from "react"
+import { EditorClose, useEditorExit } from "@/components/EditorExit"
+import type { EditorNavigation } from "@/components/EditorExit"
 import { complaint } from "@/api/auth"
 import type { GeoKind, GeoSourceDraft } from "@/api/geo"
 import { Line, Part, Switch } from "@/components/fields"
@@ -12,19 +14,22 @@ export function GeoForm({
   pending,
   error,
   onSave,
+  onCancel,
   onClose,
   onRemove,
 }: {
   start: GeoSourceDraft
   pending: boolean
   error: unknown
-  onSave: (draft: GeoSourceDraft) => void
+  onSave: (draft: GeoSourceDraft, leave: EditorNavigation) => void
+  onCancel: () => void
   onClose: () => void
   onRemove?: () => void
 }) {
   const t = useText()
   const [draft, setDraft] = useState(start)
   const edited = !same(draft, start)
+  const { leave, prompt } = useEditorExit(edited, pending)
 
   function put(change: Partial<GeoSourceDraft>) {
     setDraft({ ...draft, ...change })
@@ -32,6 +37,8 @@ export function GeoForm({
 
   return (
     <div className="mt-4 flex flex-col gap-4">
+      <EditorClose onClose={onClose} pending={pending} />
+      {prompt}
       <Part title={t("geo.partMain")}>
         <div className="sm:col-span-2">
           <Switch
@@ -72,12 +79,12 @@ export function GeoForm({
             {t("geo.remove")}
           </button>
         )}
-        <button type="button" onClick={onClose} disabled={!edited || pending} className={secondary}>
+        <button type="button" onClick={onCancel} disabled={!edited || pending} className={secondary}>
           {t("geo.cancel")}
         </button>
         <button
           type="button"
-          onClick={() => onSave(draft)}
+          onClick={() => onSave(draft, leave)}
           disabled={!edited || pending || draft.name.length === 0 || draft.url.length === 0}
           className={primary}
         >

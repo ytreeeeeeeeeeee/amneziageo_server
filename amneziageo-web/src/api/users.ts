@@ -38,7 +38,7 @@ export function useUsers(enabled: boolean) {
 }
 
 export function useAddUser() {
-  return useRefreshing((draft: UserDraft) => client.post("/users", draft))
+  return useRefreshing((draft: UserDraft) => client.post<User>("/users", draft))
 }
 
 export function useChangeUser() {
@@ -65,7 +65,7 @@ export function fresh(length = 20): string {
   return Array.from(numbers, (value) => alphabet[value % alphabet.length]).join("")
 }
 
-function useRefreshing<TArgs>(call: (args: TArgs) => Promise<unknown>) {
+function useRefreshing<TArgs, TResult>(call: (args: TArgs) => Promise<TResult>) {
   const queryClient = useQueryClient()
 
   return useMutation({

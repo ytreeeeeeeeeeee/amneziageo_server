@@ -1,3 +1,4 @@
+using AmneziaGeo.Server.Awg.Config;
 using System.Net;
 using System.Text.RegularExpressions;
 using AmneziaGeo.Server.Routing.Dns;
@@ -13,7 +14,7 @@ public static partial class OutboundRules
     /// <summary>
     /// The longest name an outbound takes.
     /// </summary>
-    public const int MaxNameLength = 15;
+    public const int MaxNameLength = ConfigRules.MaxNameLength;
 
     /// <summary>
     /// The lowest mark an outbound takes.
@@ -71,9 +72,7 @@ public static partial class OutboundRules
     /// Returns why the name of an outbound is unusable, or null when it holds.
     /// </summary>
     public static OutboundFault? CheckName(string? name) =>
-        !string.IsNullOrEmpty(name) && name.Length <= MaxNameLength && NameShape().IsMatch(name)
-            ? null
-            : new("bad-interface-name", "the name must be a lowercase interface name of at most 15 characters");
+        ConfigRules.CheckName(name) is { } fault ? new OutboundFault(fault.Code, fault.Message) : null;
 
     /// <summary>Checks a Linux device name without restricting it to the outbound naming convention.</summary>
     public static OutboundFault? CheckInterfaceName(string? name) =>
@@ -126,18 +125,10 @@ public static partial class OutboundRules
     /// <summary>
     /// Returns why a name server is unusable, or null when every address holds.
     /// </summary>
-    public static OutboundFault? CheckServers(IReadOnlyList<string> servers)
-    {
-        foreach (var server in servers)
-        {
-            if (!IPAddress.TryParse(server, out _))
-            {
-                return new("bad-dns", $"'{server}' is not a name server address");
-            }
-        }
-
-        return null;
-    }
+    public static OutboundFault? CheckServers(IReadOnlyList<string> servers) =>
+        servers.FirstOrDefault(server => !DnsRules.Server(server, out _)) is { } wrong
+            ? new OutboundFault("bad-dns", $"'{wrong}' is not a name server")
+            : null;
 
     [GeneratedRegex("^[a-z][a-z0-9_-]*$")]
     private static partial Regex NameShape();

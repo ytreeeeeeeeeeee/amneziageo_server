@@ -47,7 +47,7 @@ public sealed class MenuUpdatesTests : IDisposable
         Skip.IfNot(OperatingSystem.IsLinux());
 
         var (_, told, _) = await MenuQuestionsTests.RunAsync(
-            $"role() {{ printf {role}; }}; kind() {{ printf package; }}; updates_kind() {{ printf docker; }}; install_host; echo code $?",
+            $"answers_file='{_root.FullName}/answers'; role() {{ printf {role}; }}; kind() {{ printf package; }}; updates_kind() {{ printf docker; }}; install_host; echo code $?",
             string.Empty);
 
         Assert.Contains(line + "\n", told, StringComparison.Ordinal);
@@ -97,6 +97,22 @@ public sealed class MenuUpdatesTests : IDisposable
         Assert.EndsWith("port 9446 name .\n", told, StringComparison.Ordinal);
         Assert.Matches("^[0-9a-f]{48}$", File.ReadAllText(Path.Combine(_root.FullName, "etc", "token")).Trim());
         Assert.Matches("^[a-z0-9]{16}$", File.ReadAllText(Path.Combine(_root.FullName, "etc", "web-path")).Trim());
+    }
+
+    [Fact]
+    public async Task ChangingThePortAndLegacyCertificateKeepsTheCertificateCatalog()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux());
+        var (exit, told, _) = await MenuQuestionsTests.RunAsync(
+            Layout + "settle_updates 8445 updates.example.org; " +
+            "printf 'Updates__CertificateCatalog=/etc/amneziageo-updates/tls.json\\n' >> \"$updates_env\"; " +
+            "settle_updates 9445 new.example.org; cat \"$updates_env\"",
+            string.Empty).ConfigureAwait(true);
+
+        Assert.Equal(0, exit);
+        Assert.Contains("Updates__Listen__0=*:9445", told, StringComparison.Ordinal);
+        Assert.Contains("Updates__Certificate=/etc/letsencrypt/live/new.example.org/fullchain.pem", told, StringComparison.Ordinal);
+        Assert.Contains("Updates__CertificateCatalog=/etc/amneziageo-updates/tls.json", told, StringComparison.Ordinal);
     }
 
     [Fact]

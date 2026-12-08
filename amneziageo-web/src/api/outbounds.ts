@@ -4,12 +4,29 @@ import { client } from "./client"
 
 import type { Outbound, OutboundDraft, OutboundKind } from "./outboundTypes"
 export type { Outbound, OutboundDraft, OutboundKind } from "./outboundTypes"
-export type { OutboundState } from "./outboundContracts"
+export type { DiscoveredProxy, OutboundState } from "./outboundContracts"
 
 export function useOutbounds() {
   return useQuery({
     queryKey: ["outbounds"],
     queryFn: async () => (await client.get<Outbound[]>("/outbounds")).data,
+    refetchInterval: 15000,
+  })
+}
+
+interface OutboundProxyChoice {
+  id: number
+  name: string
+  host: string
+  port: number
+  allowAnonymous: boolean
+}
+
+export function useOutboundProxies(host: string, port: number, enabled: boolean) {
+  return useQuery({
+    queryKey: ["proxies", "outbound", host, port],
+    queryFn: async () => (await client.get<OutboundProxyChoice[]>("/outbounds/proxies", { params: { host, port } })).data,
+    enabled: enabled && host.trim() !== "" && port >= 1 && port <= 65535,
   })
 }
 
@@ -25,11 +42,11 @@ export function useFreshOutbound(enabled: boolean, name: string, kind: OutboundK
 }
 
 export function useAddOutbound() {
-  return useRefreshing((draft: OutboundDraft) => client.post("/outbounds", draft))
+  return useRefreshing((draft: OutboundDraft) => client.post<Outbound>("/outbounds", draft))
 }
 
 export function useChangeOutbound() {
-  return useRefreshing(({ id, draft }: { id: number; draft: OutboundDraft }) => client.put(`/outbounds/${id}`, draft))
+  return useRefreshing(({ id, draft }: { id: number; draft: OutboundDraft }) => client.put<Outbound>(`/outbounds/${id}`, draft))
 }
 
 export function useRemoveOutbound() {
@@ -37,7 +54,7 @@ export function useRemoveOutbound() {
 }
 
 export function useMoveOutbound() {
-  return useRefreshing(({ id, up }: { id: number; up: boolean }) => client.post(`/outbounds/${id}/move`, { up }))
+  return useRefreshing(({ id, up, targetId }: { id: number; up: boolean; targetId?: number }) => client.post(`/outbounds/${id}/move`, { up, targetId }))
 }
 
 export function useSwitchOutbound() {
@@ -63,7 +80,7 @@ export function outboundSaved(error: unknown): boolean {
   return reply?.status === 409 && reply.data?.error === "host-refused" && typeof reply.data.savedId === "number"
 }
 
-function useRefreshing<TArgs>(call: (args: TArgs) => Promise<unknown>) {
+function useRefreshing<TArgs, TResult>(call: (args: TArgs) => Promise<TResult>) {
   const queryClient = useQueryClient()
 
   return useMutation({
@@ -73,7 +90,8 @@ function useRefreshing<TArgs>(call: (args: TArgs) => Promise<unknown>) {
         await Promise.all([
           queryClient.invalidateQueries({ queryKey: ["outbounds"] }),
           queryClient.invalidateQueries({ queryKey: ["balancers"] }),
-          queryClient.invalidateQueries({ queryKey: ["rules"] }),
+          queryClient.invalidateQueries({ queryKey: ["routing-entries"] }),
+          queryClient.invalidateQueries({ queryKey: ["dns-conflicts"] }),
         ])
       }
     },

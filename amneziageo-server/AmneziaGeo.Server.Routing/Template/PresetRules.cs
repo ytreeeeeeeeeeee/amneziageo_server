@@ -57,7 +57,7 @@ public static class PresetRules
 
         return PresetList.Check(preset.Proxy)
             ?? PresetList.Check(preset.Direct)
-            ?? TemplateList.Check(preset.Block);
+            ?? TemplateList.CheckEntries(preset.Block);
     }
 
     /// <summary>

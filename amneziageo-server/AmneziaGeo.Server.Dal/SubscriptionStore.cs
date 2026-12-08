@@ -67,6 +67,7 @@ public sealed class SubscriptionStore
         Certificate = row.Certificate,
         CertificateKey = row.CertificateKey,
         UpdateHours = row.UpdateHours,
+        LinkedRefreshMinutes = row.LinkedRefreshMinutes,
         Title = row.Title,
     };
 
@@ -82,6 +83,7 @@ public sealed class SubscriptionStore
         row.Certificate = settings.Certificate;
         row.CertificateKey = settings.CertificateKey;
         row.UpdateHours = settings.UpdateHours;
+        row.LinkedRefreshMinutes = settings.LinkedRefreshMinutes;
         row.Title = settings.Title;
     }
 }

@@ -10,6 +10,7 @@ using AmneziaGeo.Server.Routing.Route;
 using AmneziaGeo.Server.Routing.Template;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Migrations;
 
 namespace AmneziaGeo.Server.Dal;
 
@@ -18,6 +19,9 @@ namespace AmneziaGeo.Server.Dal;
 /// </summary>
 public sealed class AppDbContext : IdentityDbContext<AppUser, AppRole, long>
 {
+    protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder) =>
+        optionsBuilder.ReplaceService<IMigrationsSqlGenerator, OutboundMigrationsSqlGenerator>();
+
     /// <summary>
     /// ctor
     /// </summary>
@@ -36,17 +40,23 @@ public sealed class AppDbContext : IdentityDbContext<AppUser, AppRole, long>
 
     public DbSet<ConfigEntity> Configs => Set<ConfigEntity>();
 
+    public DbSet<ConfigDraftEntity> ConfigDrafts => Set<ConfigDraftEntity>();
+
     public DbSet<ClientEntity> Clients => Set<ClientEntity>();
 
     public DbSet<TrafficEntity> Traffic => Set<TrafficEntity>();
+
+    public DbSet<TrafficPeriodEntity> TrafficPeriods => Set<TrafficPeriodEntity>();
 
     public DbSet<GeoSourceEntity> GeoSources => Set<GeoSourceEntity>();
 
     public DbSet<OutboundEntity> Outbounds => Set<OutboundEntity>();
 
-    public DbSet<RouteRuleEntity> Rules => Set<RouteRuleEntity>();
+    public DbSet<RoutingEntryEntity> Rules => Set<RoutingEntryEntity>();
 
-    public DbSet<RouteBasicEntity> RouteBasics => Set<RouteBasicEntity>();
+    public DbSet<TrafficRuleEntity> TrafficRules => Set<TrafficRuleEntity>();
+
+    public DbSet<RoutingEntryRuleEntity> RoutingEntryRules => Set<RoutingEntryRuleEntity>();
 
     public DbSet<BalancerEntity> Balancers => Set<BalancerEntity>();
 
@@ -64,6 +74,8 @@ public sealed class AppDbContext : IdentityDbContext<AppUser, AppRole, long>
 
     public DbSet<TemplateEntity> Templates => Set<TemplateEntity>();
 
+    public DbSet<DefaultTemplateEntity> DefaultTemplates => Set<DefaultTemplateEntity>();
+
     public DbSet<RoutingPresetEntity> RoutingPresets => Set<RoutingPresetEntity>();
 
     public DbSet<SubscriptionEntity> Subscription => Set<SubscriptionEntity>();
@@ -71,6 +83,10 @@ public sealed class AppDbContext : IdentityDbContext<AppUser, AppRole, long>
     public DbSet<ClientUpdateEntity> ClientUpdates => Set<ClientUpdateEntity>();
 
     public DbSet<SeedEntity> Seeds => Set<SeedEntity>();
+
+    public DbSet<TransportProxyEntity> TransportProxies => Set<TransportProxyEntity>();
+
+    public DbSet<ProxySourceEntity> ProxySources => Set<ProxySourceEntity>();
 
     /// <summary>
     /// Shapes the tables the server adds to the identity ones.
@@ -130,16 +146,26 @@ public sealed class AppDbContext : IdentityDbContext<AppUser, AppRole, long>
         {
             entity.Property(config => config.Name).HasMaxLength(ConfigRules.MaxNameLength);
             entity.Property(config => config.Host).HasMaxLength(ConfigRules.MaxHostLength);
+            entity.Property(config => config.Ipv6AutoAddress).HasDefaultValue(string.Empty);
             entity.Property(config => config.WebSocketPath).HasMaxLength(ConfigRules.MaxWebSocketPathLength);
             entity.HasIndex(config => config.Name).IsUnique();
         });
 
+        builder.Entity<ConfigDraftEntity>(entity =>
+        {
+            entity.HasKey(one => one.ConfigId);
+            entity.HasOne<ConfigEntity>().WithOne().HasForeignKey<ConfigDraftEntity>(one => one.ConfigId).OnDelete(DeleteBehavior.Cascade);
+        });
+
         builder.Entity<ClientEntity>(entity =>
         {
+            entity.Property(one => one.TrafficResetRx).HasConversion<string>();
+            entity.Property(one => one.TrafficResetTx).HasConversion<string>();
             entity.Property(client => client.Name).HasMaxLength(ClientRules.MaxNameLength);
             entity.Property(client => client.Note).HasMaxLength(ClientRules.MaxNoteLength);
             entity.Property(client => client.SubscriptionId).HasMaxLength(ClientRules.MaxSubscriptionLength);
             entity.Property(client => client.Disconnect).HasDefaultValue(true);
+            entity.Property(client => client.OverrideLimits).HasDefaultValue(false);
             entity.HasIndex(client => new { client.ConfigId, client.Name }).IsUnique();
             entity.HasIndex(client => client.PublicKey).IsUnique();
             entity.HasOne<ConfigEntity>()
@@ -159,6 +185,17 @@ public sealed class AppDbContext : IdentityDbContext<AppUser, AppRole, long>
                 .OnDelete(DeleteBehavior.Cascade);
         });
 
+        builder.Entity<TrafficPeriodEntity>(entity =>
+        {
+            entity.HasKey(row => new { row.ClientId, row.Period });
+            entity.Property(row => row.Period).HasMaxLength(5);
+            entity.Property(row => row.Generation).HasMaxLength(128);
+            entity.HasOne<ClientEntity>()
+                .WithMany()
+                .HasForeignKey(row => row.ClientId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
         builder.Entity<TemplateEntity>(entity =>
         {
             entity.Property(template => template.Name).HasMaxLength(TemplateRules.MaxNameLength);
@@ -167,6 +204,8 @@ public sealed class AppDbContext : IdentityDbContext<AppUser, AppRole, long>
 
         builder.Entity<RoutingPresetEntity>(entity =>
         {
+            entity.Property(record => record.DefaultKey).HasMaxLength(32);
+            entity.HasIndex(record => record.DefaultKey).IsUnique();
             entity.Property(preset => preset.Name).HasMaxLength(PresetRules.MaxNameLength);
             entity.Property(preset => preset.Uid).HasMaxLength(PresetRules.UidLength);
             entity.HasIndex(preset => preset.Name).IsUnique();
@@ -185,6 +224,7 @@ public sealed class AppDbContext : IdentityDbContext<AppUser, AppRole, long>
         builder.Entity<OutboundEntity>(entity =>
         {
             entity.UseTptMappingStrategy();
+            entity.HasIndex(outbound => outbound.ParentId);
             entity.Property(outbound => outbound.Id).UseAutoincrement();
             entity.Property(outbound => outbound.Name).HasMaxLength(OutboundRules.MaxNameLength);
             entity.Property(outbound => outbound.Kind).HasMaxLength(16);
@@ -212,7 +252,6 @@ public sealed class AppDbContext : IdentityDbContext<AppUser, AppRole, long>
 
         builder.Entity<DnsSettingsEntity>(entity =>
         {
-            entity.Property(row => row.Upstreams).HasMaxLength(512);
             entity.Property(row => row.Listen).HasMaxLength(512);
             entity.Property(row => row.FilesDns).HasMaxLength(512);
         });
@@ -228,12 +267,32 @@ public sealed class AppDbContext : IdentityDbContext<AppUser, AppRole, long>
             entity.Property(row => row.Name).HasMaxLength(255);
             entity.Property(row => row.Address).HasMaxLength(64);
             entity.Property(row => row.Real).HasMaxLength(64);
-            entity.HasIndex(row => row.Name).IsUnique();
+            entity.Property(row => row.Scope).HasMaxLength(2048).HasDefaultValue(string.Empty);
+            entity.HasIndex(row => new { row.Name, row.Scope }).IsUnique();
         });
 
         builder.Entity<TermsEntity>(entity =>
         {
             entity.Property(row => row.Login).HasMaxLength(256);
+        });
+
+        builder.Entity<CertificateCatalogEntity>(entity =>
+        {
+            entity.ToTable("CertificateCatalog");
+            entity.Property(row => row.Name).HasMaxLength(CertificateCatalogStore.NameLength);
+            entity.Property(row => row.ChainPath).HasMaxLength(CertificateCatalogStore.PathLength);
+            entity.Property(row => row.KeyPath).HasMaxLength(CertificateCatalogStore.PathLength);
+        });
+
+        builder.Entity<CertificateBindingEntity>(entity =>
+        {
+            entity.ToTable("CertificateBindings");
+            entity.HasKey(row => new { row.Transport, row.Address, row.Port, row.ServerName });
+            entity.Property(row => row.Transport).HasConversion<string>().HasMaxLength(8);
+            entity.Property(row => row.Address).HasMaxLength(64);
+            entity.Property(row => row.ServerName).HasMaxLength(253);
+            entity.HasOne<CertificateCatalogEntity>().WithMany().HasForeignKey(row => row.CertificateId)
+                .OnDelete(DeleteBehavior.Restrict);
         });
 
         builder.Entity<PanelEntity>(entity =>
@@ -245,6 +304,7 @@ public sealed class AppDbContext : IdentityDbContext<AppUser, AppRole, long>
             entity.Property(row => row.CertificateKey).HasMaxLength(PanelRules.MaxFileLength);
             entity.Property(row => row.Language).HasMaxLength(8);
             entity.Property(row => row.NameTemplate).HasMaxLength(ConfigName.MaxLength);
+            entity.Property(row => row.ProxyNameTemplate).HasMaxLength(ProxyName.MaxLength).HasDefaultValue(ProxyName.Default);
         });
 
         builder.Entity<SubscriptionEntity>(entity =>
@@ -270,17 +330,52 @@ public sealed class AppDbContext : IdentityDbContext<AppUser, AppRole, long>
         {
             entity.Property(balancer => balancer.Name).HasMaxLength(BalanceRules.MaxNameLength);
             entity.Property(balancer => balancer.Strategy).HasMaxLength(16);
+            entity.Property(balancer => balancer.Dns).HasDefaultValue(string.Empty);
             entity.HasIndex(balancer => balancer.Name).IsUnique();
             entity.HasIndex(balancer => balancer.Position);
         });
 
-        builder.Entity<RouteRuleEntity>(entity =>
+        builder.Entity<RoutingEntryEntity>(entity =>
+        {
+            entity.ToTable("RoutingEntries");
+            entity.Property(row => row.Name).HasMaxLength(RouteRules.MaxNameLength);
+            entity.Property(row => row.Action).HasMaxLength(16);
+            entity.Property(row => row.Protocol).HasMaxLength(16);
+            entity.Property(row => row.Outbound).HasMaxLength(ConfigRules.MaxNameLength);
+            entity.HasIndex(row => row.Position);
+            entity.HasMany(row => row.Matches).WithOne().HasForeignKey(match => match.EntryId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        builder.Entity<RoutingEntryRuleEntity>(entity =>
+        {
+            entity.HasKey(match => new { match.EntryId, match.RuleId });
+            entity.HasOne(match => match.Rule).WithMany().HasForeignKey(match => match.RuleId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasIndex(match => new { match.EntryId, match.Position }).IsUnique();
+        });
+
+        builder.Entity<TrafficRuleEntity>(entity =>
         {
             entity.Property(rule => rule.Name).HasMaxLength(RouteRules.MaxNameLength);
-            entity.Property(rule => rule.Action).HasMaxLength(16);
-            entity.Property(rule => rule.Protocol).HasMaxLength(16);
-            entity.Property(rule => rule.Outbound).HasMaxLength(ConfigRules.MaxNameLength);
-            entity.HasIndex(rule => rule.Position);
+            entity.Property(rule => rule.DefaultKey).HasMaxLength(32);
+            entity.Property(rule => rule.DnsMode).HasMaxLength(16).HasDefaultValue("custom");
+            entity.HasIndex(rule => rule.Name).IsUnique();
+            entity.HasIndex(rule => rule.DefaultKey).IsUnique();
+        });
+
+        builder.Entity<TransportProxyEntity>(entity =>
+        {
+            entity.Property(proxy => proxy.Name).HasMaxLength(64).UseCollation("NOCASE");
+            entity.Property(proxy => proxy.Transport).HasMaxLength(16);
+            entity.Property(proxy => proxy.Hosted).HasDefaultValue(true);
+            entity.Property(proxy => proxy.HttpMethod).HasMaxLength(4).HasDefaultValue("GET");
+            entity.Property(proxy => proxy.Host).HasMaxLength(253);
+            entity.Property(proxy => proxy.Path).HasMaxLength(64);
+            entity.Property(proxy => proxy.TargetsJson).HasDefaultValue(string.Empty);
+            entity.Property(proxy => proxy.TokensJson).HasDefaultValue(string.Empty);
+            entity.Property(proxy => proxy.AllowAnonymous).HasDefaultValue(false);
+            entity.Property(proxy => proxy.AccessVersion).HasDefaultValue(0L);
+            entity.HasIndex(proxy => new { proxy.Name, proxy.Transport }).IsUnique();
+            entity.HasIndex(proxy => proxy.LegacyConfigId).IsUnique();
         });
 
         builder.Entity<SeedEntity>(entity =>

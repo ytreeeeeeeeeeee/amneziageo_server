@@ -178,8 +178,8 @@ public class OutboundLifecycleTests
         Assert.Equal(409, Assert.IsAssignableFrom<IStatusCodeHttpResult>(refused).StatusCode);
         Assert.Equal(before, (await bench.Outbounds.ListAsync(CancellationToken.None)).Count);
         var local = Assert.Single(await bench.Outbounds.ListAsync(CancellationToken.None), one => one.Kind == "local");
-        refused = await Invoke("ChangeAsync", local.Id, request, bench.Outbounds, bench.Balancers, bench.Rules,
-            host, null, null, answers, NullLogger<OutboundHost>.Instance, CancellationToken.None);
+        refused = await Invoke("ChangeAsync", local.Id, request, bench.Outbounds, bench.Db, bench.Balancers, bench.Rules,
+            host, null, answers, NullLogger<OutboundHost>.Instance, CancellationToken.None);
         Assert.Equal(409, Assert.IsAssignableFrom<IStatusCodeHttpResult>(refused).StatusCode);
         Assert.Equal(local.Name, (await bench.Outbounds.FindAsync(local.Id, CancellationToken.None))!.Name);
 
@@ -193,7 +193,7 @@ public class OutboundLifecycleTests
         await host.WithdrawAsync(bypass.Record!, CancellationToken.None);
         Assert.True(ledger.HasLink(original.Name));
         Assert.DoesNotContain(ledger.Steps, step => step.StartsWith("remove ", StringComparison.Ordinal));
-        await bench.Outbounds.RemoveAsync(bypass.Record!.Id, "", CancellationToken.None);
+        await bench.Outbounds.RemoveAsync(bypass.Record!.Id, CancellationToken.None);
 
         Assert.True(await host.MendAsync(changed.Record!, CancellationToken.None));
         Assert.False(ledger.HasLink(original.Name));
@@ -355,6 +355,12 @@ public class OutboundLifecycleTests
         builder.Services.AddSingleton<TimeProvider>(bench.Clock);
         builder.Services.AddSingleton(bench.Outbounds).AddSingleton(bench.Balancers).AddSingleton(bench.Rules)
             .AddSingleton(bench.Configs).AddSingleton(host).AddSingleton(routes).AddSingleton(dns).AddSingleton(runner);
+        builder.Services.AddSingleton(bench.Db);
+        builder.Services.AddSingleton(plans);
+        builder.Services.AddSingleton<TransportProxyStore>();
+        builder.Services.AddSingleton<AmneziaGeo.Server.Routing.Udp.UdpPorts>();
+        builder.Services.AddSingleton<LinkedHello>();
+        builder.Services.AddScoped<LinkedDiscovery>();
         builder.Services.AddSingleton(new OutboundAnswers([new LocalOutboundResponses()]));
         builder.Services.ConfigureHttpJsonOptions(options => OutboundJson.Configure(options.SerializerOptions));
         await using var app = builder.Build();

@@ -45,6 +45,7 @@ public class OutboundTests
         Assert.Equal(51821, outbound.Port);
         Assert.Equal(["10.8.1.5/32", "fd00::5/128"], outbound.Address);
         Assert.Equal(["1.1.1.1", "8.8.8.8"], outbound.Dns);
+        Assert.Equal(outbound.Dns, read.SuggestedDns);
         Assert.Equal(1380, outbound.Mtu);
         Assert.Equal(25, outbound.Keepalive);
         Assert.Equal(4, outbound.Obfuscation.Jc);
@@ -170,6 +171,22 @@ public class OutboundTests
         var outbound = Break(Tunnel(), setting);
 
         Assert.Equal(code, OutboundRules.Check(outbound)!.Code);
+    }
+
+    [Theory]
+    [InlineData(false, 1200, null)]
+    [InlineData(true, 0, null)]
+    [InlineData(true, 1200, "bad-ipv6-mtu")]
+    [InlineData(true, 1280, null)]
+    public void ALinkedTunnelMtuRespectsItsAddressFamily(bool ipv6, int mtu, string? fault)
+    {
+        var outbound = Tunnel() with
+        {
+            Address = ipv6 ? ["10.8.1.5/32", "fd00:891::5/128"] : ["10.8.1.5/32"],
+            Mtu = mtu,
+        };
+
+        Assert.Equal(fault, OutboundRules.Check(outbound)?.Code);
     }
 
     [Fact]
@@ -334,7 +351,7 @@ public class OutboundTests
             PrivateKey = tunnel.PrivateKey, PeerKey = tunnel.PeerKey,
             PresharedKey = "mDrTJlNmwLJvJHm1TQKHKKFAF0eRDhOOP4nHDXBVOgo=",
             Address = [.. tunnel.Address], Mtu = tunnel.Mtu, Keepalive = tunnel.Keepalive,
-            Obfuscation = AmneziaGeo.Server.Api.Configs.ConfigAnswers.Obfuscation(tunnel.Obfuscation),
+            Obfuscation = AmneziaGeo.Server.Api.Configs.ConfigAnswers.Obfuscation(tunnel.Obfuscation, true),
         };
         var outbound = Assert.IsType<AwgOutboundConfig>(OutboundAnswers.Draft(request));
         var response = Assert.IsType<AwgOutboundResponse>(Answers.Outbound(outbound, null, true));

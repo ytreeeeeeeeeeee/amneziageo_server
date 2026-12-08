@@ -10,7 +10,7 @@ import { useSpot } from "@/store/spots"
 export function BalancerRemove() {
   const t = useText()
   const navigate = useNavigate()
-  const back = useSpot("/routing/channels")
+  const back = useSpot("/routing/balancers")
   const { balancerId } = useParams()
   const balancers = useBalancers()
   const remove = useRemoveBalancer()
@@ -20,7 +20,7 @@ export function BalancerRemove() {
   useTail(
     held === undefined
       ? []
-      : [{ label: held.name, to: `/routing/channels/groups/${held.id}/edit` }, { label: t("balancers.remove") }],
+      : [{ label: held.name, to: `/routing/balancers/${held.id}/edit` }, { label: t("balancers.remove") }],
   )
 
   if (held === undefined) {

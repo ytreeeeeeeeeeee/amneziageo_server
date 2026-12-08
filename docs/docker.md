@@ -1,5 +1,8 @@
 # The panel in a container
 
+For a declarative installation from an image without the host installer, use [Docker Compose installation](compose.md)
+or the [Russian guide](ru/compose.md). The existing source-build workflow below remains supported.
+
 The panel goes on a server in one of two ways: as a package the host keeps under `/opt/amneziageo-server`, see
 [install.md](install.md), or as a container. Both do the same job. The container runs in the network of the
 host, so the interfaces of the endpoints, the rules of the firewall and the ports the panel opens are those of
@@ -40,6 +43,18 @@ container on a bare host as well, see [The menu](#the-menu).
 
 The container names in its log what of this the host lacks, as it starts.
 
+## Reboot during or after installation
+
+If the host installer pauses for a reboot, its one-shot systemd unit continues automatically at boot.
+Reconnect as root to check `systemctl status amneziageo-install.service` and read the private result in
+`/root/.amneziageo-install.log`. The host is ready when `/root/.amneziageo-install.status` says `done`.
+An error retains the saved answers for manual `install --resume`.
+See [the continuation steps](install.md#continuing-after-an-installation-reboot).
+
+After a completed installation, check the Docker daemon and the existing compose project in the directory
+printed by the installer. Generated projects use `restart: unless-stopped`; a container deliberately stopped
+before reboot stays stopped. See [the service checks](install.md#after-rebooting-an-installed-server).
+
 ## Build and start
 
 On the host, in a copy of the repository with its submodules:
@@ -53,6 +68,29 @@ docker compose exec panel amneziageo-server init --user <name>
 `init --user` makes the first administrator, an account of the panel with a password it asks for twice. Without
 `--user` it refuses: host accounts do not sign in from a container. Compose builds the image for the platform of the
 host; the build takes a few minutes, most of them for `wstunnel`.
+
+## Proxy runtimes
+
+The image includes WebSocket, HTTP GET/POST and QUIC runtimes, together with the isolated proxy host.
+QUIC is built from the commit and patches in `deploy/quic.commit` and `deploy/quic-dependencies.json`,
+the same sources used by the standalone package. Proxy executables do not need host bind mounts.
+The host still supplies the AmneziaWG kernel module.
+
+Each image build checks that the proxy executables run. The release workflow also checks QUIC creation,
+two paths on UDP443, UDP traffic, rejected credentials, token revocation and restart, in both ordinary
+and isolated modes. These checks use disposable containers without host networking or published ports:
+
+```
+python3 .github/scripts/check_server_image.py --image amneziageo-server:local
+python3 .github/scripts/check_server_image.py --image amneziageo-server:local --isolated
+```
+
+Add `--previous-image <image>` to check replacement of an existing image with its database, proxy and access token preserved.
+The check creates its own initial state and does not use running installations.
+
+The checks require Docker, Python 3 and OpenSSL on the build machine. The Python fixture container shares
+only the disposable server's network namespace. Its temporary certificate, tokens and state are removed
+with the containers.
 
 ## The menu
 
@@ -153,15 +191,15 @@ docker compose start panel
 
 ### Going back
 
-The images of earlier versions stay on the host:
+Use `amneziageo-server rollback` on the host. It verifies the database snapshot bound to the target
+image ID, saves the current database and restores the matching snapshot before starting the previous image.
+It refuses before stopping if the snapshot binding is missing. If the older image fails to start, it restores
+both the current image and its database.
 
-```
-AMNEZIAGEO_TAG=<earlier version> docker compose up -d
-```
-
-The database stays as the newer panel left it. The copy from before the update goes back into the volume with
-`docker compose cp`, while the container is stopped. `amneziageo-server rollback` starts the container on the
-newest image of the same name the host keeps below the one it runs, and offers to put a copy of the database back.
+For manual Compose recovery, stop the panel, back up the current database, restore the database matching
+the target image, then start Compose with the previous tag. The database volume must be restored before
+the older panel starts.
+See [updates.md](updates.md#rollback).
 
 ## How it differs from the package
 

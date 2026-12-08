@@ -16,7 +16,7 @@ public static class BackupCommands
 
         return args.At(1) switch
         {
-            "check" when args.At(2) is { Length: > 0 } file => Check(file),
+            "check" when args.At(2) is { Length: > 0 } file => Check(file, args.Has("restore")),
             _ => Usage(),
         };
     }
@@ -24,9 +24,10 @@ public static class BackupCommands
     /// <summary>
     /// Prints ok for a sound database of the panel this release takes, or what is wrong with it.
     /// </summary>
-    public static int Check(string file)
+    public static int Check(string file, bool restore = false)
     {
-        var said = DatabaseCheck.Inspect(file, DatabaseCheck.Newest());
+        var newest = DatabaseCheck.Newest();
+        var said = restore ? DatabaseCheck.JudgeRestore(file, newest).Message : DatabaseCheck.Inspect(file, newest);
         Terminal.Say(said);
 
         return said == DatabaseCheck.Sound ? 0 : 1;
@@ -34,7 +35,7 @@ public static class BackupCommands
 
     private static int Usage()
     {
-        Terminal.Fail("usage: amneziageo-server backup check <file>");
+        Terminal.Fail("usage: amneziageo-server backup check <file> [--restore]");
 
         return 2;
     }

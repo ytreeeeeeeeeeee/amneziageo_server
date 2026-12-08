@@ -26,7 +26,7 @@ public sealed record GeoSourceRequest(string? Name, string? Kind, string? Url, b
 /// <summary>
 /// Which way a source moves through the order.
 /// </summary>
-public sealed record GeoMoveRequest(bool Up);
+public sealed record GeoMoveRequest(bool Up, long? TargetId = null);
 
 /// <summary>
 /// The codes the databases carry, as the interface reads them.

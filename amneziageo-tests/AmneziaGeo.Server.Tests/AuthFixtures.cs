@@ -8,6 +8,7 @@ using AmneziaGeo.Server.Routing.Dns;
 using AmneziaGeo.Server.Routing.Traffic;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.EntityFrameworkCore;
 
 namespace AmneziaGeo.Server.Tests;
 
@@ -68,7 +69,7 @@ public sealed class Bench : IDisposable
     /// <summary>
     /// ctor
     /// </summary>
-    public Bench(AuthOptions? options = null, DateTimeOffset? now = null)
+    public Bench(AuthOptions? options = null, DateTimeOffset? now = null, Action<IServiceCollection>? configure = null)
     {
         _path = Path.Combine(Path.GetTempPath(), $"amneziageo-{Guid.NewGuid():N}.db");
         _geo = Path.Combine(Path.GetTempPath(), $"amneziageo-geo-{Guid.NewGuid():N}");
@@ -91,11 +92,14 @@ public sealed class Bench : IDisposable
         services.AddScoped<SubscriptionFeed>();
         services.AddSingleton(new SubscriptionPage(PagePath));
 
+        configure?.Invoke(services);
         _services = services.BuildServiceProvider();
         ServerDatabase.PrepareAsync(_services).GetAwaiter().GetResult();
         _scope = _services.CreateScope();
 
         Db = _scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        Db.Rules.ExecuteDelete();
+        Db.TrafficRules.ExecuteDelete();
         Users = _scope.ServiceProvider.GetRequiredService<UserManager<AppUser>>();
         RoleStore = _scope.ServiceProvider.GetRequiredService<RoleManager<AppRole>>();
         Access = _scope.ServiceProvider.GetRequiredService<AccessResolver>();

@@ -24,7 +24,8 @@ public static class BalanceRules
 
         return CheckName(balancer.Name)
             ?? CheckStrategy(balancer.Strategy)
-            ?? CheckMembers(balancer.Members);
+            ?? CheckMembers(balancer.Members)
+            ?? (Route.RouteRules.CheckDns(balancer.Dns, new Dictionary<string, IReadOnlyList<string>>()) is { } dns ? new BalanceFault(dns.Code, dns.Message) : null);
     }
 
     /// <summary>

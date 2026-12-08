@@ -21,9 +21,8 @@ The head of the page reads `/sys/module/amneziawg`: the version the module repor
 whose `uevent` carries `DEVTYPE=amneziawg`. Beside the version of the panel it shows the release newer than the
 panel, see [updates.md](updates.md).
 
-The card `Services` under the head lists the services the server runs for its clients, see below: a line for
-the subscriptions, for every endpoint, for the resolver and for every certificate, with what keeps it from
-working and since when. While one of them is down, the header of every page says how many are and leads here.
+Overview shows current service failures and links to their settings. The full status and listener list is
+under **Settings → Server and services → Services**. The header indicator links to that list.
 
 The card `Backup` beside the uptime downloads a copy of the database for a role with `backup:read` and restores
 the panel from such a file for a role with `access:write`, after a question; see [install.md](install.md).

@@ -49,7 +49,7 @@ public static class SubscriptionServices
                     ?? SubscriptionAnswer.AskedHold(path, settings)
                     ?? SubscriptionAnswer.AskedConfig(path, settings)?.Subscription) is not null)
             {
-                if (certificates.OnRequest(context.Request.Host.Host).IsGood)
+                if (certificates.OnRequest(context).IsGood)
                 {
                     await SubscriptionAnswer.WriteAsync(context, settings, scopes).ConfigureAwait(false);
                 }

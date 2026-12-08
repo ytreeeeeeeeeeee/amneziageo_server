@@ -3,30 +3,40 @@ import { useNavigate, useParams } from "react-router-dom"
 import { complaint } from "@/api/auth"
 import { fresh, useSetPassword } from "@/api/users"
 import { useTail } from "@/components/crumbs"
+import { EditorClose, useEditorExit } from "@/components/EditorExit"
 import { Flag, Part, Regenerate } from "@/components/fields"
 import { field, footer, label, primary, secondary } from "@/components/styles"
 import { useText } from "@/i18n"
-import { useSpot } from "@/store/spots"
 
 export function UserPassword() {
   const t = useText()
   const navigate = useNavigate()
-  const back = useSpot("/settings/users")
   const { name = "" } = useParams()
   const set = useSetPassword()
   const [password, setPassword] = useState("")
   const [mustChange, setMustChange] = useState(true)
-  const edited = password.length > 0 || !mustChange
+  const [savedMustChange, setSavedMustChange] = useState(true)
+  const edited = password.length > 0 || mustChange !== savedMustChange
+  const { prompt } = useEditorExit(edited, set.isPending)
 
   useTail([{ label: name, to: `/settings/users/${name}/edit` }, { label: t("users.password") }])
 
   async function save() {
     await set.mutateAsync({ name, password, mustChangePassword: mustChange })
-    navigate(back)
+    setPassword("")
+    setSavedMustChange(mustChange)
+  }
+
+  function cancel() {
+    set.reset()
+    setPassword("")
+    setMustChange(savedMustChange)
   }
 
   return (
     <div className="mt-4 flex flex-col gap-4">
+      <EditorClose onClose={() => navigate(`/settings/users/${name}/edit`)} pending={set.isPending} />
+      {prompt}
       <Part title={t("users.passwordTitle", { name })}>
         <div className="sm:col-span-2">
           <label className={label} htmlFor="set-password">
@@ -51,12 +61,12 @@ export function UserPassword() {
       {set.error !== null && <div className="text-sm text-alarm">{t(complaint(set.error))}</div>}
 
       <div className={footer}>
-        <button type="button" onClick={() => navigate(back)} disabled={!edited || set.isPending} className={secondary}>
+        <button type="button" onClick={cancel} disabled={!edited || set.isPending} className={secondary}>
           {t("users.cancel")}
         </button>
         <button
           type="button"
-          onClick={() => void save()}
+          onClick={() => void save().catch(() => undefined)}
           disabled={set.isPending || password.length === 0}
           className={primary}
         >

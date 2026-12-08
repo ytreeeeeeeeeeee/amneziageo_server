@@ -36,6 +36,6 @@ const authSlice = createSlice({
 export const { sessionOpened, sessionRestored, sessionClosed } = authSlice.actions
 export default authSlice.reducer
 
-export function holds(user: Account | null, scope: string): boolean {
-  return user !== null && user.scopes.includes(scope)
+export function holds(user: Account | null, scope: string | readonly string[]): boolean {
+  return user !== null && (typeof scope === "string" ? user.scopes.includes(scope) : scope.every((one) => user.scopes.includes(one)))
 }

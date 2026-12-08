@@ -65,27 +65,31 @@ public sealed class StandInBook
         return Volatile.Read(ref _clients).GetValueOrDefault(key);
     }
 
-    /// <summary>
-    /// Has the clients and the templates taken anew at once.
-    /// </summary>
-    public void Stir()
-    {
-        Interlocked.Exchange(ref _next, 0);
-        Stirred?.Invoke();
-    }
+    internal void NotifyRefreshed() => Stirred?.Invoke();
 
     /// <summary>
     /// Takes the clients and the templates anew.
     /// </summary>
-    public async Task RefreshAsync(IServiceProvider services, CancellationToken ct)
+    public Task RefreshAsync(IServiceProvider services, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(services);
 
+        return RefreshAsync(services.GetRequiredService<TemplateStore>(), services.GetRequiredService<GeoStore>(),
+            services.GetRequiredService<IGeoFileStore>(), services.GetRequiredService<ClientStore>(), ct);
+    }
+
+    internal async Task RefreshAsync(
+        TemplateStore templatesStore,
+        GeoStore geo,
+        IGeoFileStore files,
+        ClientStore clientsStore,
+        CancellationToken ct)
+    {
         await _turn.WaitAsync(ct).ConfigureAwait(false);
         try
         {
             Interlocked.Exchange(ref _next, (_time.GetUtcNow() + Every).UtcTicks);
-            var templates = (await services.GetRequiredService<TemplateStore>().ListAsync(ct).ConfigureAwait(false))
+            var templates = (await templatesStore.EffectiveListAsync(ct).ConfigureAwait(false))
                 .Where(template => template.StandIns)
                 .ToArray();
             if (templates.Length == 0)
@@ -97,16 +101,16 @@ public sealed class StandInBook
                 return;
             }
 
-            var sources = await services.GetRequiredService<GeoStore>().ListAsync(ct).ConfigureAwait(false);
+            var sources = await geo.ListAsync(ct).ConfigureAwait(false);
             var shape = Shape(templates, sources);
             if (!string.Equals(shape, _shape, StringComparison.Ordinal))
             {
-                var index = GeoIndex.Load(sources, services.GetRequiredService<IGeoFileStore>());
+                var index = GeoIndex.Load(sources, files);
                 _matchers = templates.ToDictionary(template => template.Id, template => Matcher(template, index));
                 _shape = shape;
             }
 
-            var clients = await services.GetRequiredService<ClientStore>().ListAsync(ct).ConfigureAwait(false);
+            var clients = await clientsStore.ListAsync(ct).ConfigureAwait(false);
             Volatile.Write(ref _clients, Clients(clients, _matchers));
         }
         finally
@@ -147,7 +151,7 @@ public sealed class StandInBook
         var found = new Dictionary<IPAddress, DomainMatcher>();
         foreach (var client in clients)
         {
-            if (!client.IsEnabled || client.TemplateId is not { } id || !matchers.TryGetValue(id, out var matcher))
+            if (!client.IsEnabled || !matchers.TryGetValue(client.TemplateId ?? 0, out var matcher))
             {
                 continue;
             }

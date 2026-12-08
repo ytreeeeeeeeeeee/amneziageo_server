@@ -13,7 +13,7 @@ public sealed record InterfaceOutboundRequest : OutboundRequest
     public string? Gateway4 { get; init; }
     public string? Gateway6 { get; init; }
 
-    protected override OutboundConfig Settings() => new InterfaceOutboundConfig
+    protected override OutboundConfig Settings(OutboundConfig? held) => new InterfaceOutboundConfig
     {
         Name = (Name ?? "").Trim(), Device = (InterfaceName ?? "").Trim(), Ipv4 = Ipv4, Ipv6 = Ipv6,
         Gateway4 = (Gateway4 ?? "").Trim(), Gateway6 = (Gateway6 ?? "").Trim(),

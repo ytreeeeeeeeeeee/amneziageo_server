@@ -115,6 +115,7 @@ public static class RouteRuleset
         ArgumentNullException.ThrowIfNull(plan);
 
         var live = plan.Legs.Where(leg => leg.IsOnHost).ToArray();
+        var lastTorrent = Array.FindLastIndex(live, leg => leg.Rule.Protocol == RouteProtocol.BitTorrent);
         var text = new StringBuilder();
         text.Append("table inet ").Append(TableName).Append('\n');
         text.Append("delete table inet ").Append(TableName).Append('\n');
@@ -133,6 +134,10 @@ public static class RouteRuleset
             text.Append("\t\tiifname != { ").Append(Quoted(plan.Inbound)).Append(" } accept\n");
             text.Append("\t\tct state invalid drop\n");
             Back(text, plan);
+            if (lastTorrent >= 0)
+            {
+                text.Append("\t\tmeta l4proto { tcp, udp } jump torrent_signatures\n");
+            }
             text.Append("\t\tct mark and ").Append(Hex8(RouteMarks)).Append(" != 0x00000000 meta mark set ct mark and ");
             text.Append(Hex8(RouteMarks)).Append(" accept\n");
             text.Append("\t\tct state != new accept\n");
@@ -158,6 +163,12 @@ public static class RouteRuleset
         }
 
         text.Append("\t}\n");
+        if (lastTorrent >= 0 && plan.Inbound.Count > 0)
+        {
+            Chain(text, "torrent_signatures", TorrentSignatures());
+            Chain(text, "torrent_policy", live.Take(lastTorrent + 1).SelectMany(leg => Lines(leg, plan.Journal, torrent: true)));
+        }
+
         Redirect(text, plan);
         Stood(text, plan);
         Door(text, plan);
@@ -282,13 +293,20 @@ public static class RouteRuleset
     /// <summary>
     /// Returns the lines one rule takes in the decision chain, handing what it decides to a log group.
     /// </summary>
-    public static IReadOnlyList<string> Lines(RouteLeg leg, ushort? journal)
+    public static IReadOnlyList<string> Lines(RouteLeg leg, ushort? journal) => Lines(leg, journal, torrent: false);
+
+    private static IReadOnlyList<string> Lines(RouteLeg leg, ushort? journal, bool torrent)
     {
         ArgumentNullException.ThrowIfNull(leg);
 
-        if (leg.Rule.Targets.Count == 0 && !leg.IsBySource)
+        if (!torrent && leg.Rule.Protocol == RouteProtocol.BitTorrent)
         {
-            return Plain(leg, journal);
+            return [];
+        }
+
+        if (!leg.Rule.HasTargets && !leg.IsBySource)
+        {
+            return Plain(leg, journal, torrent);
         }
 
         var lines = new List<string>();
@@ -301,21 +319,37 @@ public static class RouteRuleset
                 continue;
             }
 
-            var tail = Ports(leg.Rule) + Verdict(leg, six, journal);
-            var head = Inbound(leg.Rule)
+            var tail = Ports(leg.Rule) + Ending(leg, six, journal, torrent);
+            var head = Inbound(leg.Rule.Inbounds)
                 + (sources.Count > 0 ? $"{family} saddr {{ {string.Join(", ", sources)} }} " : string.Empty);
             foreach (var set in Sets(leg, six))
             {
                 lines.Add($"{head}{family} daddr @{set} {tail}");
             }
 
-            if (leg.Rule.Targets.Count == 0)
+            if (!leg.Rule.HasTargets)
             {
                 lines.Add(head + tail);
             }
         }
 
         return lines;
+    }
+
+    private static IEnumerable<string> TorrentSignatures()
+    {
+        for (var words = 5; words <= 15; words++)
+        {
+            var start = (words * 32).ToString(CultureInfo.InvariantCulture);
+            var rest = (words * 32 + 64).ToString(CultureInfo.InvariantCulture);
+            yield return $"meta l4proto tcp tcp doff {words.ToString(CultureInfo.InvariantCulture)} @th,{start},64 0x13426974546f7272 "
+                + $"@th,{rest},96 0x656e742070726f746f636f6c goto torrent_policy";
+        }
+
+        yield return "meta l4proto udp udp length >= 48 @th,64,16 0x0100 @th,224,64 0x13426974546f7272 "
+            + "@th,288,96 0x656e742070726f746f636f6c goto torrent_policy";
+        yield return "meta l4proto udp udp length >= 24 @th,64,96 0x000004172710198000000000 goto torrent_policy";
+        yield return "meta l4proto udp udp length >= 44 @th,64,96 { 0x64313a6164323a696432303a, 0x64313a7264323a696432303a } goto torrent_policy";
     }
 
     /// <summary>
@@ -327,7 +361,7 @@ public static class RouteRuleset
     {
         ArgumentNullException.ThrowIfNull(leg);
 
-        if (reading is null || !leg.IsOnHost || leg.Domains.Count == 0 || leg.Rule.Protocol == RouteProtocol.Udp)
+        if (reading is null || !leg.IsOnHost || leg.Domains.Count == 0 || leg.Rule.Protocol is RouteProtocol.Udp or RouteProtocol.BitTorrent)
         {
             return [];
         }
@@ -368,7 +402,7 @@ public static class RouteRuleset
     {
         ArgumentNullException.ThrowIfNull(leg);
 
-        if (reading?.Queue is not { } queue || !leg.IsOnHost || leg.Domains.Count == 0 || leg.Rule.Protocol == RouteProtocol.Tcp)
+        if (reading?.Queue is not { } queue || !leg.IsOnHost || leg.Domains.Count == 0 || leg.Rule.Protocol is RouteProtocol.Tcp or RouteProtocol.BitTorrent)
         {
             return [];
         }
@@ -392,7 +426,7 @@ public static class RouteRuleset
     }
 
     // Returns what a line of a rule starts with in one family, or null when the rule names clients of the other only.
-    private static string? Head(RouteLeg leg, bool six)
+    private static string? Head(RouteLeg leg, bool six, IReadOnlyList<string>? inbounds = null)
     {
         var sources = six ? leg.Sources6 : leg.Sources4;
         if (leg.IsBySource && sources.Count == 0)
@@ -400,7 +434,7 @@ public static class RouteRuleset
             return null;
         }
 
-        return Inbound(leg.Rule)
+        return Inbound(inbounds ?? leg.Rule.Inbounds)
             + (sources.Count > 0 ? $"{(six ? "ip6" : "ip")} saddr {{ {string.Join(", ", sources)} }} " : string.Empty);
     }
 
@@ -412,6 +446,11 @@ public static class RouteRuleset
         var handed = new HashSet<string>(StringComparer.Ordinal);
         foreach (var leg in live)
         {
+            foreach (var line in ProfileDns(leg, plan))
+            {
+                yield return line;
+            }
+
             foreach (var line in Lines(leg, plan.Journal))
             {
                 yield return line;
@@ -423,6 +462,36 @@ public static class RouteRuleset
                 {
                     yield return line;
                 }
+            }
+        }
+    }
+
+    private static IEnumerable<string> ProfileDns(RouteLeg leg, RoutePlan plan)
+    {
+        if (!plan.Dns.IsEnabled || !leg.IsBlock || leg.Rule.Criteria is not [{ DefaultKey: RouteDefaults.InternetOnly }])
+        {
+            yield break;
+        }
+
+        var answered = leg.Rule.Inbounds.Intersect(plan.Answered, StringComparer.Ordinal).ToArray();
+        if (answered.Length == 0)
+        {
+            yield break;
+        }
+
+        foreach (var six in new[] { false, true })
+        {
+            if (Head(leg, six, answered) is not { } head)
+            {
+                continue;
+            }
+
+            var family = six ? "ip6" : "ip";
+            foreach (var set in Sets(leg, six))
+            {
+                yield return $"{head}{family} daddr @{set} "
+                    + Ports(leg.Rule)
+                    + "meta l4proto { tcp, udp } th dport 53 return";
             }
         }
     }
@@ -484,7 +553,7 @@ public static class RouteRuleset
         $"meta nfproto ipv6 ct state new meta l4proto {{ tcp, udp }} th dport 53 update @{AskedSet(true)} {{ ip6 saddr }}",
     ];
 
-    private static void Chain(StringBuilder text, string name, IReadOnlyList<string> lines)
+    private static void Chain(StringBuilder text, string name, IEnumerable<string> lines)
     {
         text.Append("\tchain ").Append(name).Append(" {\n");
         foreach (var line in lines)
@@ -554,12 +623,12 @@ public static class RouteRuleset
             string.Join(", ", rule.SourcePorts.Select(port => port.Trim())),
             string.Join(", ", rule.Ports.Select(port => port.Trim())));
 
-    private static IReadOnlyList<string> Plain(RouteLeg leg, ushort? journal)
+    private static IReadOnlyList<string> Plain(RouteLeg leg, ushort? journal, bool torrent)
     {
-        var head = Inbound(leg.Rule);
-        if (!Sticky(leg) && !leg.Exit.FamiliesDiffer)
+        var head = Inbound(leg.Rule.Inbounds);
+        if (torrent && leg.Rule.Protocol != RouteProtocol.BitTorrent || !Sticky(leg) && !leg.Exit.FamiliesDiffer)
         {
-            return [head + Ports(leg.Rule) + Verdict(leg, false, journal)];
+            return [head + Ports(leg.Rule) + Ending(leg, false, journal, torrent)];
         }
 
         return
@@ -734,14 +803,14 @@ public static class RouteRuleset
         text.Append("\t}\n\n");
     }
 
-    private static string Inbound(RouteRule rule) =>
-        rule.Inbounds.Count == 0 ? string.Empty : $"iifname {{ {Quoted(rule.Inbounds)} }} ";
+    private static string Inbound(IReadOnlyList<string> inbounds) =>
+        inbounds.Count == 0 ? string.Empty : $"iifname {{ {Quoted(inbounds)} }} ";
 
     private static string Ports(RouteRule rule)
     {
         var from = string.Join(", ", rule.SourcePorts.Select(port => port.Trim()));
         var to = string.Join(", ", rule.Ports.Select(port => port.Trim()));
-        if (rule.Protocol == RouteProtocol.Any)
+        if (rule.Protocol is RouteProtocol.Any or RouteProtocol.BitTorrent)
         {
             return from.Length == 0 && to.Length == 0
                 ? string.Empty
@@ -756,6 +825,9 @@ public static class RouteRuleset
     private static string Pair(string head, string from, string to) =>
         (from.Length > 0 ? $"{head} sport {{ {from} }} " : string.Empty)
         + (to.Length > 0 ? $"{head} dport {{ {to} }} " : string.Empty);
+
+    private static string Ending(RouteLeg leg, bool six, ushort? journal, bool torrent) =>
+        torrent && leg.Rule.Protocol != RouteProtocol.BitTorrent ? "return" : Verdict(leg, six, journal);
 
     private static string Verdict(RouteLeg leg, bool six, ushort? journal)
     {
@@ -788,9 +860,12 @@ public static class RouteRuleset
     {
         var count = exit.Marks.Count.ToString(CultureInfo.InvariantCulture);
 
-        return exit.Strategy == BalanceStrategy.Sticky
-            ? $"jhash {(six ? "ip6" : "ip")} saddr mod {count} seed {Hex(exit.Seed)}"
-            : $"numgen inc mod {count}";
+        return exit.Strategy switch
+        {
+            BalanceStrategy.Sticky => $"jhash {(six ? "ip6" : "ip")} saddr mod {count} seed {Hex(exit.Seed)}",
+            BalanceStrategy.Random => $"numgen random mod {count}",
+            _ => $"numgen inc mod {count}",
+        };
     }
 
     private static string Map(RouteExit exit) =>

@@ -57,6 +57,11 @@ public sealed record SubscriptionSettings
     /// </summary>
     public int UpdateHours { get; init; } = SubscriptionDefaults.UpdateHours;
 
+    public const int DefaultLinkedRefreshMinutes = 15;
+    public const int MaxLinkedRefreshMinutes = 1440;
+
+    public int LinkedRefreshMinutes { get; init; } = DefaultLinkedRefreshMinutes;
+
     /// <summary>
     /// The name a client gives the subscription, empty for the host of its address.
     /// </summary>

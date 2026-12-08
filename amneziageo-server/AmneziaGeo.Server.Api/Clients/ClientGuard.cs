@@ -4,6 +4,7 @@ using AmneziaGeo.Server.Awg.Netlink;
 using AmneziaGeo.Server.Dal;
 using AmneziaGeo.Server.Routing.Guard;
 using AmneziaGeo.Server.Routing.Host;
+using AmneziaGeo.Server.Routing.Traffic;
 
 namespace AmneziaGeo.Server.Api.Clients;
 
@@ -52,8 +53,13 @@ public sealed class ClientGuard : BackgroundService
     private readonly ILogger<ClientGuard> _logger;
 
     private readonly DatabaseVersion? _version;
+    private readonly AmneziaGeo.Server.Api.Proxies.SharedUdpHost? _udp;
 
     private readonly PeerGuard _guard;
+
+    private readonly TrafficLedger? _ledger;
+
+    private readonly Lock _counterSync = new();
 
     private readonly Lock _sync = new();
 
@@ -85,7 +91,7 @@ public sealed class ClientGuard : BackgroundService
         GuardOptions options,
         TimeProvider time,
         ILogger<ClientGuard> logger,
-        DatabaseVersion? version = null)
+        DatabaseVersion? version = null, AmneziaGeo.Server.Api.Proxies.SharedUdpHost? udp = null, TrafficLedger? ledger = null)
     {
         _scopes = scopes;
         _devices = devices;
@@ -94,6 +100,8 @@ public sealed class ClientGuard : BackgroundService
         _time = time;
         _logger = logger;
         _version = version;
+        _udp = udp;
+        _ledger = ledger;
         _guard = new PeerGuard(options.IsEnabled);
     }
 
@@ -214,6 +222,7 @@ public sealed class ClientGuard : BackgroundService
 
     private async Task ClearAsync(CancellationToken ct)
     {
+        _udp?.Block([]);
         if (_cleared)
         {
             return;
@@ -233,6 +242,7 @@ public sealed class ClientGuard : BackgroundService
     private async Task LayAsync(DateTimeOffset now, CancellationToken ct)
     {
         var holds = Holds();
+        _udp?.Block(holds);
         var ruleset = GuardRuleset.Text(holds);
         var same = string.Equals(ruleset, _ruleset, StringComparison.Ordinal);
         if ((same && (holds.Count == 0 || now - _laid < Refresh)) || (_refused && now - _laid < Refresh))
@@ -268,6 +278,11 @@ public sealed class ClientGuard : BackgroundService
 
     private void Relay(GuardCut cut, DateTimeOffset now)
     {
+        if (_ledger?.CanCarry(cut.Peer.PublicKey) == false)
+        {
+            return;
+        }
+
         _logger.LogWarning(
             "the configuration of {Peer} on {Interface} came from a second device: {Cut} is cut off, {First} is kept",
             cut.Peer.PublicKey,
@@ -277,27 +292,37 @@ public sealed class ClientGuard : BackgroundService
 
         try
         {
-            _devices.Apply(new AwgUpdate
+            var counterGate = _ledger?.CounterGate ?? _counterSync;
+            lock (counterGate)
             {
-                Name = cut.Interface,
-                Peers = [new AwgPeerUpdate { PublicKey = cut.Peer.PublicKey, Remove = true }],
-            });
-            _devices.Apply(new AwgUpdate
-            {
-                Name = cut.Interface,
-                Peers =
-                [
-                    new AwgPeerUpdate
-                    {
-                        PublicKey = cut.Peer.PublicKey,
-                        PresharedKey = cut.Peer.PresharedKey,
-                        Endpoint = cut.First,
-                        PersistentKeepalive = new AwgRange(Kick),
-                        ReplaceAllowedIps = true,
-                        AllowedIps = cut.Peer.AllowedIps,
-                    },
-                ],
-            });
+                if (_ledger?.CanCarry(cut.Peer.PublicKey) == false)
+                {
+                    return;
+                }
+
+                _devices.Apply(new AwgUpdate
+                {
+                    Name = cut.Interface,
+                    Peers = [new AwgPeerUpdate { PublicKey = cut.Peer.PublicKey, Remove = true }],
+                });
+                _ledger?.ForgetCounters(cut.Peer.PublicKey);
+                _devices.Apply(new AwgUpdate
+                {
+                    Name = cut.Interface,
+                    Peers =
+                    [
+                        new AwgPeerUpdate
+                        {
+                            PublicKey = cut.Peer.PublicKey,
+                            PresharedKey = cut.Peer.PresharedKey,
+                            Endpoint = cut.First,
+                            PersistentKeepalive = new AwgRange(Kick),
+                            ReplaceAllowedIps = true,
+                            AllowedIps = cut.Peer.AllowedIps,
+                        },
+                    ],
+                });
+            }
             _settles.Add(new Settle(cut.Interface, cut.Peer.PublicKey, cut.Peer.PersistentKeepalive, now + KickFor));
         }
         catch (NetlinkException ex)

@@ -23,6 +23,12 @@ public sealed record AwgOutboundStateBody(
 /// </summary>
 public sealed record AwgOutboundResponse : OutboundResponse
 {
+    public long? ProxyId { get; init; }
+    public bool HasProxyToken { get; init; }
+    public IReadOnlyList<string>? SuggestedDns { get; init; }
+    public OutboundService? Service { get; init; }
+    public OutboundDiscoveryBody? Discovery { get; init; }
+
     public string Host { get; init; } = string.Empty;
 
     public int Port { get; init; }
@@ -43,7 +49,7 @@ public sealed record AwgOutboundResponse : OutboundResponse
 
     public int Keepalive { get; init; }
 
-    public ObfuscationBody Obfuscation { get; init; } = ConfigAnswers.Obfuscation(new());
+    public ObfuscationBody Obfuscation { get; init; } = ConfigAnswers.Obfuscation(new(), false);
 }
 
 /// <summary>
@@ -60,6 +66,10 @@ public record AwgOutboundRequest : OutboundRequest
     public int Port { get; init; }
 
     public string? Proxy { get; init; }
+    public long? ParentId { get; init; }
+    public long? ProxyId { get; init; }
+    public string? ProxyToken { get; init; }
+    public OutboundService? Service { get; init; }
 
     public string? PrivateKey { get; init; }
 
@@ -76,20 +86,36 @@ public record AwgOutboundRequest : OutboundRequest
     public ObfuscationBody? Obfuscation { get; init; }
 
     /// <inheritdoc/>
-    protected override OutboundConfig Settings() => new AwgOutboundConfig
+    protected override OutboundConfig Settings(OutboundConfig? held)
     {
-        Name = (Name ?? string.Empty).Trim(),
-        Host = (Host ?? string.Empty).Trim(),
-        Port = Port,
-        Proxy = (Proxy ?? string.Empty).Trim(),
-        PrivateKey = (PrivateKey ?? string.Empty).Trim(),
-        PeerKey = (PeerKey ?? string.Empty).Trim(),
-        PresharedKey = (PresharedKey ?? string.Empty).Trim(),
-        Address = Address ?? [],
-        Mtu = Mtu,
-        Keepalive = Keepalive,
-        Obfuscation = ConfigAnswers.Settings(Obfuscation),
-    };
+        var previous = held as AwgOutboundConfig;
+        var service = Service is { } wanted
+            ? new OutboundService(wanted.Port, (wanted.ServerName ?? "").Trim(), (wanted.Pin ?? "").Trim())
+            : previous?.Discovery.Service ?? OutboundService.Default;
+        var draft = new AwgOutboundConfig
+        {
+            Name = (Name ?? string.Empty).Trim(),
+            Host = (Host ?? string.Empty).Trim(),
+            Port = Port,
+            ParentId = previous?.ParentId ?? ParentId,
+            ProxyId = ProxyId,
+            ProxyToken = ProxyId is not null
+                ? ProxyToken?.Trim() ?? (ProxyId == previous?.ProxyId ? previous?.ProxyToken : null) ?? string.Empty
+                : string.Empty,
+            Proxy = ProxyId is null ? (Proxy ?? string.Empty).Trim() : string.Empty,
+            PrivateKey = (PrivateKey ?? string.Empty).Trim(),
+            PeerKey = (PeerKey ?? string.Empty).Trim(),
+            PresharedKey = (PresharedKey ?? string.Empty).Trim(),
+            Address = Address ?? [],
+            Mtu = Mtu,
+            Keepalive = Keepalive,
+            Obfuscation = ConfigAnswers.Settings(Obfuscation),
+            CpsProfile = ConfigAnswers.Profile(Obfuscation),
+        };
+        var samePeer = previous is not null && draft.Host == previous.Host && draft.Port == previous.Port
+            && draft.PrivateKey == previous.PrivateKey && draft.PeerKey == previous.PeerKey && service == previous.Discovery.Service;
+        return draft with { Discovery = samePeer ? previous!.Discovery : new OutboundDiscovery { Service = service } };
+    }
 }
 
 /// <summary>
@@ -126,7 +152,11 @@ public sealed class AwgOutboundResponses : IOutboundResponseFactory
             Address = [.. awg.Address],
             Mtu = awg.Mtu,
             Keepalive = awg.Keepalive,
-            Obfuscation = ConfigAnswers.Obfuscation(awg.Obfuscation),
+            Obfuscation = ConfigAnswers.Obfuscation(awg.Obfuscation, secrets, awg.CpsProfile),
+            ProxyId = awg.ProxyId,
+            HasProxyToken = secrets && awg.ProxyToken.Length > 0,
+            Service = secrets ? awg.Discovery.Service : null,
+            Discovery = OutboundAnswers.Discovery(awg),
         }
         : null;
 

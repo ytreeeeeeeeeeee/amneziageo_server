@@ -51,23 +51,6 @@ public static class DnsRules
             return new DnsFault("bad-port", "the port of the resolver is outside 1 to 65535");
         }
 
-        if (settings.Upstreams.Count == 0)
-        {
-            return new DnsFault("no-upstream", "the resolver has no name server to pass the questions to");
-        }
-
-        if (settings.Upstreams.Count > MaxUpstreams)
-        {
-            return new DnsFault("no-upstream", $"the resolver takes at most {MaxUpstreams} name servers");
-        }
-
-        if (settings.Upstreams.FirstOrDefault(one => !Server(one, out _)) is { } wrong)
-        {
-            return new DnsFault(
-                "bad-upstream",
-                $"'{wrong}' is not a name server: an address, tls://address or https://address/path, with a port when it is not the usual one");
-        }
-
         if (settings.Listen.Count > MaxListen)
         {
             return new DnsFault("bad-listen", $"the resolver listens on at most {MaxListen} addresses");
@@ -177,6 +160,18 @@ public static class DnsRules
         point = new IPEndPoint(address, port);
 
         return true;
+    }
+
+    public static DnsFault? Servers(IReadOnlyList<string> servers)
+    {
+        if (servers.Count > MaxUpstreams)
+        {
+            return new DnsFault("bad-dns", $"at most {MaxUpstreams} name servers are accepted");
+        }
+
+        return servers.FirstOrDefault(one => !Server(one, out _)) is { } wrong
+            ? new DnsFault("bad-dns", $"'{wrong}' is not a name server")
+            : null;
     }
 
     private static DnsFault? Files(DnsSettings settings)

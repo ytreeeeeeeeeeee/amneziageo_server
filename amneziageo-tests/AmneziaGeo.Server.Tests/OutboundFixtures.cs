@@ -72,7 +72,13 @@ public sealed class Ledger : IHostNetwork
     /// <summary>
     /// Tells whether the host carries an interface.
     /// </summary>
-    public bool HasLink(string name) => Links.Contains(name);
+    public Action? BeforeLinkCheck { get; set; }
+
+    public bool HasLink(string name)
+    {
+        BeforeLinkCheck?.Invoke();
+        return Links.Contains(name);
+    }
 
     /// <summary>
     /// Tells whether an interface is on the host and up.
@@ -100,19 +106,14 @@ public sealed class Ledger : IHostNetwork
     }
 
     /// <summary>
-    /// Replaces the address ranges of an interface.
+    /// Sets the MTU and addresses and brings the interface up.
     /// </summary>
-    public Task AddressAsync(string name, IReadOnlyList<string> addresses, CancellationToken ct) =>
-        Step($"address {name} {string.Join(" ", addresses)}");
-
-    /// <summary>
-    /// Sets the packet size of an interface and brings it up.
-    /// </summary>
-    public Task UpAsync(string name, int mtu, CancellationToken ct)
+    public async Task<int> UpAsync(string name, IReadOnlyList<string> addresses, int mtu, CancellationToken ct)
     {
+        await Step($"address {name} {string.Join(" ", addresses)}").ConfigureAwait(false);
         Down.Remove(name);
-
-        return Step($"up {name} {mtu}");
+        await Step($"up {name} {mtu}").ConfigureAwait(false);
+        return mtu;
     }
 
     /// <summary>
@@ -137,6 +138,7 @@ public sealed class Ledger : IHostNetwork
         await Step($"unreachable-route {table} {family}");
         return false;
     }
+    public Task<bool> RouteAsync(string name, int table, int mtu, CancellationToken ct) => RouteAsync(name, table, ct);
 
     /// <summary>
     /// Lets the host pass packets between interfaces, in both families.
@@ -207,11 +209,11 @@ public sealed class Ledger : IHostNetwork
     /// <summary>
     /// Returns an inet table of the firewall in the JSON of nft, empty when the host holds no such table.
     /// </summary>
-    public Task<string> ReadFirewallAsync(string table, CancellationToken ct)
+    public async Task<string> ReadFirewallAsync(string table, CancellationToken ct)
     {
-        Steps.Add($"read {table}");
+        await Step($"read {table}").ConfigureAwait(false);
 
-        return Task.FromResult(Tables.GetValueOrDefault(table, string.Empty));
+        return Tables.GetValueOrDefault(table, string.Empty);
     }
 
     /// <summary>

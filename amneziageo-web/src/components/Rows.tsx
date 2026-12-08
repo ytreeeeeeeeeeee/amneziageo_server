@@ -1,5 +1,5 @@
 import { Fragment, useState } from "react"
-import type { MouseEvent, PointerEvent, ReactNode } from "react"
+import type { DragEvent, MouseEvent, PointerEvent, ReactNode } from "react"
 import { SortControl } from "@/components/SortControl"
 import { ariaSort, useOrder, useSorted } from "@/components/sort"
 import type { Order, SortValue } from "@/components/sort"
@@ -22,7 +22,9 @@ export interface Column<T> {
 
 export interface Drag<T> {
   title: string
-  onMove: (item: T, to: T) => void
+  onMove: (item: T, to: T, up: boolean) => void
+  canMove?: (item: T) => boolean
+  disabled?: boolean
 }
 
 export interface Choice {
@@ -57,6 +59,9 @@ export function Rows<T>({
   choice,
   empty,
   pinned = [],
+  expanded,
+  creating,
+  sortDefault,
 }: {
   items: T[]
   columns: Column<T>[]
@@ -67,20 +72,25 @@ export function Rows<T>({
   choice?: Choice
   empty?: string
   pinned?: T[]
+  expanded?: { key: string | number; body: ReactNode }
+  creating?: ReactNode
+  sortDefault?: boolean
 }) {
   const t = useText()
   const wide = useAbove(wideQuery)
-  const [held, setHeld] = useState<T | null>(null)
+  const [held, setHeld] = useState<string | number | null>(null)
   const [over, setOver] = useState<T | null>(null)
   const table = name.length > 0 ? name : columns.map((column) => column.key).join(",")
   const [widths, setWidths] = useState<Record<string, number>>(() => storedWidths(table))
   const [pulled, setPulled] = useState<string | null>(null)
-  const { order, toggle, choose, direct } = useOrder(name)
-  const chosen = columns.find((column) => column.key === order?.key)
+  const { order: requestedOrder, clear: clearOrder, toggle, choose, direct } = useOrder(name)
+  const chosen = columns.find((column) => column.sort && column.key === requestedOrder?.key)
+  const order = chosen === undefined ? null : requestedOrder
   const sorted = [...pinned.map((item, at) => ({ item, at })), ...useSorted(items, chosen?.sort, order)]
   const sortable = columns.filter((column) => column.sort && !column.tail)
   const picking = !wide && sortable.length > 0
   const moving = drag !== undefined && order === null
+  const canDrag = moving && !drag.disabled && items.filter((item) => drag.canMove?.(item) !== false).length > 1
   const able = choice === undefined ? [] : sorted.map((place) => keyOf(place.item))
   const marked = choice === undefined ? 0 : able.filter((key) => choice.chosen.has(key)).length
 
@@ -96,7 +106,11 @@ export function Rows<T>({
     columns.reduce((sum, column) => sum + (widthOf(column) ?? least), 0) + (moving ? grip : 0) + (choice ? box : 0)
 
   function lit(item: T): string {
-    if (held === item) {
+    if (expanded?.key === keyOf(item)) {
+      return "bg-active"
+    }
+
+    if (held === keyOf(item)) {
       return "opacity-60"
     }
 
@@ -107,9 +121,21 @@ export function Rows<T>({
     return choice !== undefined && choice.chosen.has(keyOf(item)) ? "bg-active/60" : ""
   }
 
+  function aim(event: DragEvent<HTMLTableRowElement>, item: T) {
+    if (canDrag && held !== null && drag.canMove?.(item) !== false) {
+      event.preventDefault()
+      event.dataTransfer.dropEffect = "move"
+      setOver(item)
+    }
+  }
+
   function drop(to: T) {
-    if (drag !== undefined && held !== null && held !== to) {
-      drag.onMove(held, to)
+    if (canDrag && held !== null && drag.canMove?.(to) !== false) {
+      const from = items.findIndex((item) => keyOf(item) === held)
+      const target = items.findIndex((item) => keyOf(item) === keyOf(to))
+      if (from >= 0 && target >= 0 && from !== target) {
+        drag.onMove(items[from], to, from > target)
+      }
     }
 
     setHeld(null)
@@ -225,7 +251,7 @@ export function Rows<T>({
   const bar = (picking || tools !== undefined) && (
     <div className={`flex gap-3 border-b border-line px-4 py-3 ${wide ? "flex-wrap items-center" : "flex-col"}`}>
       <div className={wide ? "max-w-full min-w-0 flex-1" : ""}>{tools}</div>
-      {picking && <SortControl options={sortable} order={order} choose={choose} direct={direct} fill />}
+      {picking && <SortControl options={sortable} order={order} choose={choose} direct={direct} clear={sortDefault ? clearOrder : undefined} fill />}
     </div>
   )
 
@@ -242,7 +268,7 @@ export function Rows<T>({
     </div>
   )
 
-  const nothing = items.length === 0 && (
+  const nothing = sorted.length === 0 && (
     <div className="border-t border-line-soft px-4 py-6 text-center text-sm text-muted">
       {empty ?? t("table.nothing")}
     </div>
@@ -253,7 +279,7 @@ export function Rows<T>({
       <div>
         {bar}
         {batch}
-        <div className="overflow-x-auto">
+        <div className="overflow-x-auto [container-type:inline-size]" data-routing-scroll>
           <table
             className={`w-full table-fixed text-left text-sm tabular-nums ${pulled === null ? "" : "cursor-col-resize select-none"}`}
             style={{ minWidth: span }}
@@ -303,23 +329,25 @@ export function Rows<T>({
               </tr>
             </thead>
             <tbody>
+              {creating !== undefined && (
+                <tr><td colSpan={columns.length + (choice ? 1 : 0) + (moving ? 1 : 0)}>{creating}</td></tr>
+              )}
               {sorted.map((place) => (
+                <Fragment key={keyOf(place.item)}>
                 <tr
                   key={keyOf(place.item)}
-                  draggable={moving && held === place.item}
+                  draggable={canDrag && held === keyOf(place.item)}
                   onDragStart={(e) => {
                     e.dataTransfer.effectAllowed = "move"
                     e.dataTransfer.setData("text/plain", String(keyOf(place.item)))
                   }}
-                  onDragOver={(e) => {
-                    if (moving && held !== null) {
-                      e.preventDefault()
-                      setOver(place.item)
-                    }
-                  }}
+                  onDragEnter={(e) => aim(e, place.item)}
+                  onDragOver={(e) => aim(e, place.item)}
                   onDrop={(e) => {
-                    e.preventDefault()
-                    drop(place.item)
+                    if (canDrag && held !== null) {
+                      e.preventDefault()
+                      drop(place.item)
+                    }
                   }}
                   onDragEnd={() => {
                     setHeld(null)
@@ -330,16 +358,17 @@ export function Rows<T>({
                   {choice && <td className="py-3.25 pr-0 pl-4">{tick(place.item)}</td>}
                   {moving && (
                     <td className="py-3.25 pr-0 pl-3">
-                      <button
+                      {drag.canMove?.(place.item) !== false && <button
                         type="button"
                         title={drag.title}
                         aria-label={drag.title}
-                        onPointerDown={() => setHeld(place.item)}
+                        disabled={!canDrag}
+                        onPointerDown={canDrag ? () => setHeld(keyOf(place.item)) : undefined}
                         onPointerUp={() => setHeld(null)}
-                        className="cursor-grab text-faint hover:text-ink active:cursor-grabbing"
+                        className="cursor-grab text-faint enabled:hover:text-ink enabled:active:cursor-grabbing disabled:cursor-default disabled:opacity-50"
                       >
                         <Grip />
-                      </button>
+                      </button>}
                     </td>
                   )}
                   {columns.map((column) => (
@@ -352,6 +381,12 @@ export function Rows<T>({
                     </td>
                   ))}
                 </tr>
+                {expanded?.key === keyOf(place.item) && (
+                  <tr data-expanded-row={keyOf(place.item)}>
+                    <td colSpan={columns.length + (choice ? 1 : 0) + (moving ? 1 : 0)}>{expanded.body}</td>
+                  </tr>
+                )}
+                </Fragment>
               ))}
             </tbody>
           </table>
@@ -377,7 +412,9 @@ export function Rows<T>({
         </label>
       )}
 
+      {creating}
       {sorted.map((place) => (
+        <Fragment key={keyOf(place.item)}>
         <div key={keyOf(place.item)} className={`border-t border-line-soft px-4 py-3.5 hover:bg-hover ${lit(place.item)}`}>
           <div className="flex items-start justify-between gap-3">
             <div className="flex min-w-0 items-start gap-3">
@@ -391,6 +428,8 @@ export function Rows<T>({
             {rest.map((column) => told(column.cell(place.item, place.at), column))}
           </dl>
         </div>
+        {expanded?.key === keyOf(place.item) && <div data-expanded-row={keyOf(place.item)}>{expanded.body}</div>}
+        </Fragment>
       ))}
 
       {nothing}
@@ -475,7 +514,9 @@ function Grip() {
 // Names the whole text of a cell that is cut short.
 function hint(event: MouseEvent<HTMLTableCellElement>) {
   const cell = event.currentTarget
-  if (cell.scrollWidth > cell.clientWidth) {
+  const clipped = cell.scrollWidth > cell.clientWidth
+    || [...cell.querySelectorAll<HTMLElement>("*")].some((one) => one.scrollWidth > one.clientWidth)
+  if (clipped) {
     cell.title = cell.innerText
   } else {
     cell.removeAttribute("title")

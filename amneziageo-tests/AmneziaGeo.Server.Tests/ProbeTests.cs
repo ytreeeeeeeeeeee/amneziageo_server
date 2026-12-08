@@ -96,10 +96,10 @@ public class ProbeTests
         live.Keep(Tunnel(), ProbeOutcome.Reached, Noon);
         live.Keep(Tunnel() with { Id = 2, Name = "awgoff" }, ProbeOutcome.Reached, Noon);
 
-        live.Hold([1]);
+        live.Hold([Tunnel().Name]);
 
-        Assert.NotNull(live.Find(1));
-        Assert.Null(live.Find(2));
+        Assert.NotNull(live.Find(Tunnel().Name));
+        Assert.Null(live.Find("awgoff"));
     }
 
     [Fact]
@@ -169,6 +169,7 @@ public class ProbeTests
         live.Keep(outbound, ProbeOutcome.Missed, Noon);
         live.Keep(outbound, ProbeOutcome.Missed, Noon);
         var changed = outbound with { Probe = "9.9.9.9" };
+        live.Sync([changed]);
         var runner = Runner(new Link(ProbeOutcome.Missed), live, new Clock(Noon));
 
         Assert.True(runner.IsDue(changed));
@@ -185,11 +186,12 @@ public class ProbeTests
         var live = new ProbeLive();
         var old = Tunnel() with { Id = 2, UpdatedUtc = Noon };
         var changed = old with { Name = "renamed", UpdatedUtc = Noon.AddSeconds(1) };
+        var attempt = live.Begin(old)!.Value;
+        live.Sync([changed]);
         live.Keep(changed, ProbeOutcome.Missed, Noon);
         live.Keep(changed, ProbeOutcome.Missed, Noon);
 
-        live.Keep(old, ProbeOutcome.Missed, Noon.AddSeconds(2));
-        live.Keep(old, ProbeOutcome.Missed, Noon.AddSeconds(2));
+        Assert.False(live.Complete(attempt, ProbeOutcome.Missed, Noon.AddSeconds(2)).Accepted);
 
         Assert.False(live.Find(changed)!.IsReached);
         Assert.Equal(2, live.Find(changed)!.Falls);
@@ -215,6 +217,7 @@ public class ProbeTests
         var removed = Tunnel() with { Id = 2, UpdatedUtc = Noon.AddHours(1) };
         var replacement = removed with { Id = 3, UpdatedUtc = Noon };
         live.Keep(removed, ProbeOutcome.Missed, Noon);
+        live.Sync([replacement]);
         live.Keep(replacement, ProbeOutcome.Missed, Noon);
         live.Keep(replacement, ProbeOutcome.Missed, Noon);
 
@@ -246,7 +249,7 @@ public class ProbeTests
         Assert.True(renamed.IsOk);
         Assert.True(reassigned.IsOk);
         var current = reassigned.Record!;
-        live.Hold((await bench.Outbounds.ListAsync(ct)).Select(one => one.Id));
+        live.Sync(await bench.Outbounds.ListAsync(ct));
         var runner = Runner(new Link(ProbeOutcome.Missed), live, new Clock(Noon));
 
         Assert.True(runner.IsDue(current));

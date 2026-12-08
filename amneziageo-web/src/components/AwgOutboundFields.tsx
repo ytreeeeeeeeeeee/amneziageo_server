@@ -1,57 +1,47 @@
 import { useState } from "react"
 import { complaint } from "@/api/auth"
 import type { Obfuscation } from "@/api/configs"
-import { useImportOutbound, useOutboundKeys } from "@/api/awgOutbounds"
+import { useOutboundKeys } from "@/api/awgOutbounds"
+import { useQuicProfile } from "@/api/configs"
+import { useOutboundProxies } from "@/api/outbounds"
+import { headerProtectionMtu } from "@/components/headerProtection"
 import type { AwgOutboundDraft } from "@/api/awgOutbounds"
 import { ObfuscationFields } from "@/components/Obfuscation"
-import { Count, Flag, Line, ListLine, Part } from "@/components/fields"
+import { Count, Flag, Line, ListLine, Part, Pick } from "@/components/fields"
 import { field, label, secondary } from "@/components/styles"
 import { useText } from "@/i18n"
 import type { TextKey } from "@/i18n"
 
-export function AwgOutboundFields({ draft, setDraft, publicKey, setPublicKey }: {
+export function AwgOutboundFields({ draft, setDraft, publicKey, setPublicKey, keptProxyId, revision }: {
   draft: AwgOutboundDraft
   setDraft: (draft: AwgOutboundDraft) => void
   publicKey: string
+  keptProxyId?: number | null
+  revision: number
   setPublicKey: (publicKey: string) => void
 }) {
   const t = useText()
   const keys = useOutboundKeys()
-  const read = useImportOutbound()
-  const [text, setText] = useState("")
+  const profile = useQuicProfile("outbounds")
+  const [catalog, setCatalog] = useState(draft.proxyId != null)
+  const proxies = useOutboundProxies(draft.host, draft.port, catalog && draft.kind === "ws")
+  const proxy = proxies.data?.find((one) => one.id === draft.proxyId)
+  const tokenKept = keptProxyId != null && keptProxyId === draft.proxyId && draft.proxyToken === undefined
 
   function put(change: Partial<AwgOutboundDraft>) {
     setDraft({ ...draft, ...change })
   }
-  function twist(change: Partial<Obfuscation>) {
-    setDraft({ ...draft, obfuscation: { ...draft.obfuscation, ...change } })
+  function twist(change: Partial<Obfuscation>, generated = false) {
+    put({
+      mtu: generated ? headerProtectionMtu(draft.mtu, draft.obfuscation.headerProtectionKey) : draft.mtu,
+      obfuscation: { ...draft.obfuscation, ...change },
+    })
   }
 
   async function pair() {
     const made = await keys.mutateAsync()
     setDraft({ ...draft, privateKey: made.privateKey })
     setPublicKey(made.publicKey)
-  }
-
-  async function take() {
-    const found = await read.mutateAsync({ name: draft.name, config: text })
-    setDraft({
-      ...draft,
-      kind: found.kind,
-      host: found.host,
-      proxy: found.proxy,
-      port: found.port,
-      privateKey: found.privateKey ?? "",
-      peerKey: found.peerKey,
-      presharedKey: found.presharedKey ?? "",
-      address: found.address,
-      dns: found.dns,
-      mtu: found.mtu,
-      keepalive: found.keepalive,
-      obfuscation: found.obfuscation,
-    })
-    setPublicKey(found.publicKey)
-    setText("")
   }
 
   return <>
@@ -68,15 +58,31 @@ export function AwgOutboundFields({ draft, setDraft, publicKey, setPublicKey }: 
         value={draft.port}
         onChange={(value) => put({ port: value })}
       />
-      {draft.kind === "ws" && (
-        <Line
-          id="outbound-proxy"
-          caption={t("outbounds.proxy")}
-          value={draft.proxy}
-          onChange={(value) => put({ proxy: value })}
-          wide
-        />
-      )}
+      {draft.kind === "ws" && <>
+        <Pick id="outbound-proxy-source" caption={t("outbounds.proxySource")} value={catalog ? "catalog" : "url"}
+          onChange={(value) => {
+            setCatalog(value === "catalog")
+            put({ proxyId: null, proxy: "", proxyToken: undefined })
+          }}>
+          <option value="url">{t("outbounds.proxyUrl")}</option>
+          <option value="catalog">{t("outbounds.proxyCatalog")}</option>
+        </Pick>
+        {catalog ? <>
+          <Pick id="outbound-proxy-id" caption={t("outbounds.proxyCatalog")} value={String(draft.proxyId ?? "")}
+            onChange={(value) => put({ proxyId: value === "" ? null : Number(value), proxyToken: undefined })}>
+            <option value="">{t("rules.pick")}</option>
+            {draft.proxyId != null && proxy === undefined && <option value={draft.proxyId} disabled>#{draft.proxyId}</option>}
+            {(proxies.data ?? []).map((one) => <option key={one.id} value={one.id}>{one.name} · {one.host}:{one.port}</option>)}
+          </Pick>
+          {draft.proxyId != null && <div className="sm:col-span-2">
+            <label className={label} htmlFor="outbound-proxy-token">{t("outbounds.proxyToken")}</label>
+            <input id="outbound-proxy-token" type="password" autoComplete="new-password"
+              value={draft.proxyToken ?? ""} placeholder={tokenKept ? t("outbounds.proxyTokenKept") : undefined}
+              onChange={(event) => put({ proxyToken: event.target.value })} className={field} />
+          </div>}
+        </> : <Line id="outbound-proxy" caption={t("outbounds.proxyUrl")} value={draft.proxy}
+          onChange={(value) => put({ proxy: value })} />}
+      </>}
       <ListLine
         id="outbound-address"
         caption={t("outbounds.address")}
@@ -123,10 +129,11 @@ export function AwgOutboundFields({ draft, setDraft, publicKey, setPublicKey }: 
           <span className={label}>{t("outbounds.public")}</span>
           <div className={`mt-1 truncate ${field}`}>{publicKey}</div>
         </div>
-        <button type="button" onClick={() => void pair()} disabled={keys.isPending} className={secondary}>
+        <button type="button" onClick={() => void pair().catch(() => undefined)} disabled={keys.isPending} className={secondary}>
           {t("outbounds.newKeys")}
         </button>
       </div>
+      {keys.error && <div role="alert" className="text-sm text-alarm">{t(complaint(keys.error) as TextKey)}</div>}
       <Line
         id="outbound-peer"
         caption={t("outbounds.peerKey")}
@@ -144,35 +151,7 @@ export function AwgOutboundFields({ draft, setDraft, publicKey, setPublicKey }: 
     </Part>
 
     <Part title={t("outbounds.obfuscation")}>
-      <ObfuscationFields id="outbound" cover={draft.obfuscation} onChange={twist} />
-    </Part>
-
-    <Part title={t("outbounds.import")}>
-      <div className="sm:col-span-2">
-        <label className={label} htmlFor="outbound-config">
-          {t("outbounds.paste")}
-        </label>
-        <textarea
-          id="outbound-config"
-          value={text}
-          rows={5}
-          onChange={(e) => setText(e.target.value)}
-          className={`mt-1 font-mono text-xs ${field}`}
-        />
-      </div>
-      <div className="sm:col-span-2 flex justify-end">
-        <button
-          type="button"
-          onClick={() => void take()}
-          disabled={read.isPending || text.trim().length === 0}
-          className={secondary}
-        >
-          {t("outbounds.read")}
-        </button>
-      </div>
-      {read.error !== null && read.error !== undefined && (
-        <div className="text-sm text-alarm sm:col-span-2">{t(complaint(read.error) as TextKey)}</div>
-      )}
+      <ObfuscationFields key={revision} id="outbound" cover={draft.obfuscation} onChange={twist} profile={profile} />
     </Part>
 
   </>

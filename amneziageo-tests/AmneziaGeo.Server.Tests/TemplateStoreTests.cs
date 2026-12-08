@@ -1,6 +1,7 @@
 using AmneziaGeo.Server.Awg.Client;
 using AmneziaGeo.Server.Awg.Config;
 using AmneziaGeo.Server.Dal;
+using AmneziaGeo.Server.Api.Clients;
 
 namespace AmneziaGeo.Server.Tests;
 
@@ -49,6 +50,41 @@ public class TemplateStoreTests
         Assert.Null(added.Record.Mtu);
         Assert.Null(added.Record.Keepalive);
         Assert.Null(added.Record.RefreshedUtc);
+    }
+
+    [Fact]
+    public async Task TheDnsMigrationPreservesTemplatesAndOlderRequestsKeepDnsChoices()
+    {
+        using var bench = new Bench();
+        var before = (await bench.Templates.AddAsync(Fresh("office") with
+        {
+            Entries = ["domain:example.test"],
+            AllowedIps = ["203.0.113.1/32"],
+        }, default).ConfigureAwait(false)).Record!;
+
+        await using var legacy = await LegacyDatabase.FromAsync(bench.Db, "20261129203000_RoutingProxyChoices")
+            .ConfigureAwait(false);
+        await legacy.MigrateAsync().ConfigureAwait(false);
+        var templates = new TemplateStore(legacy.Db);
+        var held = (await templates.FindAsync(before.Id, default).ConfigureAwait(false))!;
+        Assert.Equivalent(before, held);
+        Assert.Null(held.RoutingDns);
+
+        var dns = new TemplateRoutingDns(new TemplateDnsChoice("system"), new Dictionary<string, TemplateDnsChoice>
+        {
+            ["example.test"] = new("custom", Servers: ["https://1.1.1.1/dns-query"]),
+        });
+        var saved = await templates.ChangeAsync(held.Id, held with { RoutingDns = dns }, null, default).ConfigureAwait(false);
+        Assert.True(saved.IsOk, saved.Message);
+        var read = (await templates.FindAsync(held.Id, default).ConfigureAwait(false))!;
+        Assert.Equal("system", read.RoutingDns?.Default?.Mode);
+        Assert.Equal(["https://1.1.1.1/dns-query"], read.RoutingDns?.Overrides?["domain:example.test"].Servers);
+        var old = new TemplateRequest("renamed", read.Entries, [], null, null);
+        Assert.Same(read.RoutingDns, TemplateAnswers.Change(old, read).RoutingDns);
+        var invalid = await templates.ChangeAsync(held.Id,
+            held with { RoutingDns = dns with { Default = new("custom", Servers: ["invalid"]) } }, null, default)
+            .ConfigureAwait(false);
+        Assert.Equal("bad-dns", invalid.Code);
     }
 
     [Fact]
@@ -145,7 +181,7 @@ public class TemplateStoreTests
 
         Assert.True(removed.IsOk, removed.Message);
         var held = await bench.Templates.ListAsync(CancellationToken.None);
-        Assert.Equal(TemplateDefaults.Name, Assert.Single(held).Name);
+        Assert.Empty(held);
     }
 
     [Fact]

@@ -5,6 +5,7 @@ using AmneziaGeo.Server.Routing.Balance;
 using AmneziaGeo.Server.Routing.Dns;
 using AmneziaGeo.Server.Geo;
 using AmneziaGeo.Server.Routing.Outbound;
+using AmneziaGeo.Server.Routing.Probe;
 
 namespace AmneziaGeo.Server.Routing.Route;
 
@@ -33,6 +34,10 @@ public sealed record RouteLeg(
     /// The mark the traffic of the rule carries.
     /// </summary>
     public uint Mark => Exit.Mark;
+
+    public DomainMatcher? DnsMatcher { get; init; }
+
+    public IReadOnlyDictionary<long, DomainMatcher> DnsCriteria { get; init; } = new Dictionary<long, DomainMatcher>();
 
     /// <summary>
     /// Tells whether the rule goes on the host.
@@ -76,10 +81,77 @@ public sealed record RouteWays(
     IReadOnlyList<Balancer> Balancers,
     IReadOnlySet<string>? Alive)
 {
+    private const int MinimumLossDifferencePercent = 10;
+
     /// <summary>
     /// The ways out of a panel that holds no outbound.
     /// </summary>
     public static readonly RouteWays None = new([], [], null);
+
+    public IReadOnlyDictionary<string, double> Latencies { get; init; } = new Dictionary<string, double>(StringComparer.Ordinal);
+
+    public IReadOnlyDictionary<string, OutboundState> Paths { get; init; } = new Dictionary<string, OutboundState>(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Selects the enabled paths a balancer can use.
+    /// </summary>
+    public (OutboundConfig[] Enabled, OutboundConfig[] Available) Members(Balancer balancer, AddressFamily? family = null)
+    {
+        var enabled = balancer.Members.Select(Outbound).OfType<OutboundConfig>()
+            .Where(member => member.IsEnabled && family switch
+            {
+                AddressFamily.InterNetwork => member.SupportsIpv4,
+                AddressFamily.InterNetworkV6 => member.SupportsIpv6,
+                _ => true,
+            }).ToArray();
+        var live = enabled.Where(member => IsAlive(member.Name)).ToArray();
+        if (live.Length > 0)
+        {
+            return (enabled, live);
+        }
+
+        var ready = enabled.Where(HasInstalledTunnel).ToArray();
+        return (enabled, ready.Length < 2 ? ready : [LeastLoss(ready)]);
+    }
+
+    private OutboundConfig LeastLoss(OutboundConfig[] ready)
+    {
+        var answering = ready.Where(member => Paths[member.Name].IsAlive).ToArray();
+        var choices = answering.Length > 0 ? answering : ready;
+        var first = choices[0];
+        if (choices.Any(member => !string.Equals(member.Probe, first.Probe, StringComparison.OrdinalIgnoreCase)
+            || Paths[member.Name].Probe is not { Attempts: >= ProbeDefaults.MinAttempts }))
+        {
+            return first;
+        }
+
+        var best = choices.MinBy(Loss)!;
+        var usual = Paths[first.Name].Probe!;
+        var lower = Paths[best.Name].Probe!;
+        var difference = usual.Missed * lower.Attempts - lower.Missed * usual.Attempts;
+        return difference * 100 >= MinimumLossDifferencePercent * usual.Attempts * lower.Attempts ? best : first;
+    }
+
+    private double Loss(OutboundConfig member)
+    {
+        var reading = Paths[member.Name].Probe!;
+        return (double)reading.Missed / reading.Attempts;
+    }
+
+    /// <summary>
+    /// Picks a live member by latency or priority.
+    /// </summary>
+    public OutboundConfig Preferred(Balancer balancer, IReadOnlyList<OutboundConfig> live)
+    {
+        if (balancer.Strategy != BalanceStrategy.Best || live.Count < 2 || live[0].Probe.Length == 0
+            || live.Any(one => !string.Equals(one.Probe, live[0].Probe, StringComparison.OrdinalIgnoreCase)
+                || !Latencies.ContainsKey(one.Name)))
+        {
+            return live[0];
+        }
+
+        return live.MinBy(one => Latencies[one.Name])!;
+    }
 
     /// <summary>
     /// Returns the outbound under a name, or null when the panel holds none.
@@ -97,6 +169,12 @@ public sealed record RouteWays(
     /// Tells whether an outbound carries traffic.
     /// </summary>
     public bool IsAlive(string name) => Alive is null || Alive.Contains(name);
+
+    public bool CanUse(OutboundConfig outbound) =>
+        outbound.IsEnabled && (IsAlive(outbound.Name) || HasInstalledTunnel(outbound));
+
+    private bool HasInstalledTunnel(OutboundConfig outbound) =>
+        OutboundKind.IsAwg(outbound.Kind) && Paths.ContainsKey(outbound.Name);
 }
 
 /// <summary>
@@ -106,6 +184,10 @@ public sealed record RouteWays(
 /// <param name="Inbound">The interfaces the clients arrive on.</param>
 public sealed record RoutePlan(IReadOnlyList<RouteLeg> Legs, IReadOnlyList<string> Inbound)
 {
+    public IReadOnlyList<DnsOrigin> DnsOrigins { get; init; } = [];
+
+    public IReadOnlyList<string> HostDns { get; init; } = [];
+
     /// <summary>
     /// The resolver the clients of the tunnels are given.
     /// </summary>
@@ -158,26 +240,46 @@ public sealed record RoutePlan(IReadOnlyList<RouteLeg> Legs, IReadOnlyList<strin
         IReadOnlyList<Balancer>? balancers = null,
         IReadOnlySet<string>? alive = null,
         IReadOnlyList<TunnelClient>? clients = null,
-        RouteBasic? basic = null)
+        RouteBasic? basic = null,
+        IReadOnlyDictionary<string, double>? latencies = null,
+        IReadOnlyDictionary<string, OutboundState>? paths = null)
     {
         ArgumentNullException.ThrowIfNull(rules);
         ArgumentNullException.ThrowIfNull(outbounds);
         ArgumentNullException.ThrowIfNull(inbound);
 
         var ways = new RouteWays(outbounds, balancers ?? [], alive);
+        if (latencies is not null)
+        {
+            ways = ways with { Latencies = latencies };
+        }
+        if (paths is not null)
+        {
+            ways = ways with { Paths = paths };
+        }
         var interfaces = inbound.Where(name => name.Length > 0).Distinct(StringComparer.Ordinal).ToArray();
         var known = new RouteKnown(clients ?? [], interfaces);
+        var identities = rules.Select(rule => rule.Id).ToHashSet();
         var legs = (basic ?? RouteBasic.Empty).Rules()
-            .Concat(rules.OrderBy(rule => rule.Position))
+            .Where(rule => !identities.Contains(rule.Id))
+            .Concat(rules)
+            .OrderBy(rule => rule.Position)
             .Select(rule => Leg(rule, ways, index, known))
+            .Select(leg => leg with { DnsMatcher = new DomainMatcher(leg.Domains) })
             .ToArray();
 
-        return new RoutePlan(legs, interfaces) { Dns = dns ?? DnsDefaults.Settings, Ways = ways };
+        return new RoutePlan(legs, interfaces)
+        {
+            Dns = dns ?? DnsDefaults.Settings,
+            Ways = ways,
+        };
     }
 
     private static RouteLeg Leg(RouteRule rule, RouteWays ways, GeoIndex index, RouteKnown known)
     {
-        var targets = rule.Targets.Select(RouteRules.Target).OfType<GeoRule>().ToArray();
+        var selected = rule.Criteria.Count == 0 ? rule.Targets
+            : rule.Criteria.SelectMany(one => one.Targets).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var targets = selected.Select(RouteRules.Target).OfType<GeoRule>().ToArray();
         var found = GeoMaterializer.Materialize(targets, index);
         var cidrs4 = found.Cidrs.Where(cidr => !cidr.Contains(':', StringComparison.Ordinal)).Distinct().ToArray();
         var cidrs6 = found.Cidrs.Where(cidr => cidr.Contains(':', StringComparison.Ordinal)).Distinct().ToArray();
@@ -193,7 +295,12 @@ public sealed record RoutePlan(IReadOnlyList<RouteLeg> Legs, IReadOnlyList<strin
             found.Domains,
             [.. Family(sources, AddressFamily.InterNetwork)],
             [.. Family(sources, AddressFamily.InterNetworkV6)],
-            Fault(rule, way.Fault, cidrs4.Length + cidrs6.Length + found.Domains.Count, known.Missing(rule)));
+            Fault(rule, way.Fault, cidrs4.Length + cidrs6.Length + found.Domains.Count,
+                known.Missing(rule)))
+        {
+            DnsCriteria = rule.Criteria.ToDictionary(one => one.Id, one => new DomainMatcher(
+                GeoMaterializer.Materialize(one.Targets.Select(RouteRules.Target).OfType<GeoRule>().ToArray(), index).Domains)),
+        };
     }
 
     private static (RouteExit Exit, RouteFault? Fault) Way(RouteRule rule, RouteWays ways)
@@ -211,8 +318,9 @@ public sealed record RoutePlan(IReadOnlyList<RouteLeg> Legs, IReadOnlyList<strin
                 return (RouteExit.None, new RouteFault("outbound-off", $"the outbound '{name}' is turned off"));
             }
 
-            return ways.IsAlive(name)
-                ? (FamilyExit([outbound], BalanceStrategy.Priority, 0), null)
+            return ways.CanUse(outbound)
+                ? (FamilyExit(outbound.SupportsIpv4 ? [outbound.Mark] : [],
+                    outbound.SupportsIpv6 ? [outbound.Mark] : [], BalanceStrategy.Priority, 0), null)
                 : (RouteExit.None, new RouteFault("outbound-down", $"the outbound '{name}' carries nothing"));
         }
 
@@ -228,11 +336,7 @@ public sealed record RoutePlan(IReadOnlyList<RouteLeg> Legs, IReadOnlyList<strin
             return (RouteExit.None, new RouteFault("balancer-off", $"the balancer '{balancer.Name}' is turned off"));
         }
 
-        var members = balancer.Members
-            .Select(ways.Outbound)
-            .OfType<OutboundConfig>()
-            .Where(member => member.IsEnabled && ways.IsAlive(member.Name))
-            .ToArray();
+        var (_, members) = ways.Members(balancer);
 
         if (members.Length == 0)
         {
@@ -241,19 +345,19 @@ public sealed record RoutePlan(IReadOnlyList<RouteLeg> Legs, IReadOnlyList<strin
             return (RouteExit.None, new RouteFault("no-live-member", message));
         }
 
-        return (FamilyExit(members, balancer.Strategy, balancer.Seed), null);
+        return (FamilyExit(Marks(AddressFamily.InterNetwork), Marks(AddressFamily.InterNetworkV6), balancer.Strategy, balancer.Seed), null);
+
+        uint[] Marks(AddressFamily family)
+        {
+            var (_, available) = ways.Members(balancer, family);
+            return available.Length == 0 ? []
+                : BalanceStrategy.Spreads(balancer.Strategy) ? [.. available.Select(one => one.Mark)]
+                : [ways.Preferred(balancer, available).Mark];
+        }
     }
 
-    private static RouteExit FamilyExit(OutboundConfig[] members, string strategy, uint seed)
+    private static RouteExit FamilyExit(uint[] four, uint[] six, string strategy, uint seed)
     {
-        uint[] Marks(bool six)
-        {
-            var supported = members.Where(one => six ? one.SupportsIpv6 : one.SupportsIpv4);
-            return [.. (BalanceStrategy.Spreads(strategy) ? supported : supported.Take(1)).Select(one => one.Mark)];
-        }
-
-        var four = Marks(false);
-        var six = Marks(true);
         var union = four.Concat(six).Distinct().ToArray();
         return new(strategy, union)
         {
@@ -273,7 +377,7 @@ public sealed record RoutePlan(IReadOnlyList<RouteLeg> Legs, IReadOnlyList<strin
             return broken;
         }
 
-        return rule.Targets.Count > 0 && matches == 0
+        return rule.HasTargets && matches == 0
             ? new RouteFault("empty-target", "the geo databases carry nothing for what the rule matches by")
             : way;
     }

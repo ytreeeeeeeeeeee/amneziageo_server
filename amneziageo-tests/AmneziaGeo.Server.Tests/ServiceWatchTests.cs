@@ -42,6 +42,28 @@ public class ServiceWatchTests
     }
 
     [Fact]
+    public void ProxiesKeepTheirListenersAndCatalogIds()
+    {
+        var tcp = new ServicePort("tcp", PanelDefaults.Port);
+        var udp = new ServicePort("udp", PanelDefaults.Port);
+        var fault = new ServiceFault(ServiceChecks.ProxyFault, "proxy-certificate-expired");
+        var facts = Fine() with
+        {
+            Proxies = [new ProxyFacts(7, "relay", tcp, null), new ProxyFacts(8, "relay", udp, fault)],
+        };
+
+        var proxies = ServiceChecks.Of(facts, Now).Where(one => one.Kind == ServiceChecks.Proxy).ToArray();
+        Assert.Equal([7L, 8L], proxies.Select(one => one.ProxyId!.Value));
+        Assert.True(proxies[0].Works);
+        Assert.True(proxies[0].Shared);
+        Assert.Equal([tcp], proxies[0].Ports);
+        Assert.False(proxies[1].Works);
+        Assert.False(proxies[1].Shared);
+        Assert.Equal([udp], proxies[1].Ports);
+        Assert.Equal([fault], proxies[1].Faults);
+    }
+
+    [Fact]
     public void AFrontThatFellSinceTheCheckBeforeIsDownWithWhy()
     {
         var facts = Fine(Awg1) with { Fronts = Front(new FrontFacts(true, "wstunnel ended with code 1", 2, true)) };

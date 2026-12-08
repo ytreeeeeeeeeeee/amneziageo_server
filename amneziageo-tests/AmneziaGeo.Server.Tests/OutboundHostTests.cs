@@ -1,3 +1,4 @@
+using System.Net;
 using AmneziaGeo.Server.Awg.Config;
 using AmneziaGeo.Server.Awg.Device;
 using AmneziaGeo.Server.Routing.Host;
@@ -25,6 +26,114 @@ public class OutboundHostTests
             ],
             ledger.Steps);
         Assert.Equal("awgbor", Assert.Single(kernel.Updates).Name);
+    }
+
+    [Fact]
+    public async Task ASecondServerAddressReplacesOnlyTheEndpointAndStaysWhileItAnswers()
+    {
+        var ipv4 = IPAddress.Parse("192.0.2.1");
+        var ipv6 = IPAddress.Parse("2001:db8::1");
+        var ledger = new Ledger();
+        var kernel = new Kernel();
+        var clock = new Clock(Now);
+        var host = new OutboundHost(ledger, [new AwgOutboundDriver(ledger, kernel, clock, resolve: (_, _) => Task.FromResult<IPAddress[]>([ipv4, ipv6]), hasRoute: _ => true)]);
+        var outbound = Tunnel() with { Host = "vpn.example.net" };
+        await host.ApplyAsync(outbound, CancellationToken.None);
+        var first = Assert.Single(Assert.Single(kernel.Updates).Peers).Endpoint;
+        Assert.Equal(new IPEndPoint(ipv4, outbound.Port), first);
+        Put(first, null);
+        var steps = ledger.Steps.ToArray();
+
+        Assert.False(await host.TryAlternateAddressAsync(outbound, CancellationToken.None));
+        clock.Now += TimeSpan.FromSeconds(10);
+        Assert.False(await host.TryAlternateAddressAsync(outbound, CancellationToken.None));
+        clock.Now += TimeSpan.FromSeconds(10);
+        Assert.True(await host.TryAlternateAddressAsync(outbound, CancellationToken.None));
+
+        var update = kernel.Updates[1];
+        var peer = Assert.Single(update.Peers);
+        var second = new IPEndPoint(ipv6, outbound.Port);
+        Assert.Equal(second, peer.Endpoint);
+        Assert.Equal(outbound.PeerKey, peer.PublicKey);
+        Assert.True(peer.UpdateOnly);
+        Assert.False(update.ReplacePeers);
+        Assert.False(peer.ReplaceAllowedIps);
+        Assert.Null(update.PrivateKey);
+        Assert.Equal(steps, ledger.Steps);
+        Assert.Equal("vpn.example.net", outbound.Host);
+
+        Put(second, clock.Now);
+        clock.Now += TimeSpan.FromSeconds(45);
+        Assert.False(await host.TryAlternateAddressAsync(outbound, CancellationToken.None));
+        await host.ApplyAsync(outbound, CancellationToken.None);
+        Assert.Equal(second, Assert.Single(kernel.Updates[2].Peers).Endpoint);
+
+        var roaming = new IPEndPoint(IPAddress.Parse("2001:db8::2"), outbound.Port + 1);
+        Put(roaming, clock.Now);
+        await host.ApplyAsync(outbound, CancellationToken.None);
+        Assert.Equal(roaming, Assert.Single(kernel.Updates[3].Peers).Endpoint);
+
+        void Put(IPEndPoint? point, DateTimeOffset? handshake)
+        {
+            kernel.Hold(new AwgDevice
+            {
+                Name = outbound.Name,
+                Peers = [new AwgPeer { PublicKey = outbound.PeerKey, Endpoint = point, LastHandshake = handshake }],
+            });
+        }
+    }
+
+    [Fact]
+    public async Task ASingleAddressCanLearnAReachableIPv6AddressOnFailure()
+    {
+        var ipv4 = IPAddress.Parse("192.0.2.1");
+        var ipv6 = IPAddress.Parse("2001:db8::1");
+        var answers = new[] { ipv4 };
+        var routeToIpv6 = false;
+        var kernel = new Kernel();
+        var clock = new Clock(Now);
+        var host = MakeHost(kernel, clock,
+            resolve: (_, _) => Task.FromResult(answers), hasRoute: point => point.Address.Equals(ipv4) || routeToIpv6);
+        var outbound = Tunnel() with { Host = "vpn.example.net" };
+        await host.ApplyAsync(outbound, CancellationToken.None);
+        kernel.Hold(new AwgDevice
+        {
+            Name = outbound.Name,
+            Peers = [new AwgPeer { PublicKey = outbound.PeerKey, Endpoint = new IPEndPoint(ipv4, outbound.Port) }],
+        });
+
+        Assert.False(await host.TryAlternateAddressAsync(outbound, CancellationToken.None));
+        clock.Pass(TimeSpan.FromSeconds(16));
+        answers = [ipv4, ipv6];
+        Assert.False(await host.TryAlternateAddressAsync(outbound, CancellationToken.None));
+        Assert.Single(kernel.Updates);
+
+        routeToIpv6 = true;
+        clock.Pass(TimeSpan.FromSeconds(16));
+        Assert.True(await host.TryAlternateAddressAsync(outbound, CancellationToken.None));
+        Assert.Equal(new IPEndPoint(ipv6, outbound.Port), Assert.Single(kernel.Updates[1].Peers).Endpoint);
+    }
+
+    [Fact]
+    public async Task ARecentHandshakeKeepsThePrimaryAddress()
+    {
+        var ipv4 = IPAddress.Parse("192.0.2.1");
+        var ipv6 = IPAddress.Parse("2001:db8::1");
+        var kernel = new Kernel();
+        var clock = new Clock(Now);
+        var host = MakeHost(kernel, clock, resolve: (_, _) => Task.FromResult<IPAddress[]>([ipv4, ipv6]), hasRoute: _ => true);
+        var outbound = Tunnel() with { Host = "vpn.example.net" };
+        await host.ApplyAsync(outbound, CancellationToken.None);
+        kernel.Hold(new AwgDevice
+        {
+            Name = outbound.Name,
+            Peers = [new AwgPeer { PublicKey = outbound.PeerKey, Endpoint = new IPEndPoint(ipv4, outbound.Port), LastHandshake = Now }],
+        });
+
+        Assert.False(await host.TryAlternateAddressAsync(outbound, CancellationToken.None));
+        clock.Now += TimeSpan.FromMinutes(1);
+        Assert.False(await host.TryAlternateAddressAsync(outbound, CancellationToken.None));
+        Assert.Single(kernel.Updates);
     }
 
     [Fact]
@@ -515,4 +624,10 @@ public class OutboundHostTests
         Mark = OutboundRules.FirstMark,
         Table = OutboundRules.FirstTable,
     };
+    private static OutboundHost MakeHost(Kernel kernel, TimeProvider clock,
+        Func<string, CancellationToken, Task<IPAddress[]>> resolve, Func<IPEndPoint, bool> hasRoute)
+    {
+        var ledger = new Ledger();
+        return new OutboundHost(ledger, [new AwgOutboundDriver(ledger, kernel, clock, resolve: resolve, hasRoute: hasRoute)]);
+    }
 }

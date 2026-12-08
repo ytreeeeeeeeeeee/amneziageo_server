@@ -31,14 +31,19 @@ prints what it carries: the system and the kernel, the upgrades waiting,
 the module of AmneziaWG, memory and disk, Docker and its containers, forwarding and BBR, ufw, the ports taken and the
 services behind them, the interfaces of AmneziaWG and WireGuard, the certificates of Let's Encrypt. It stops on what
 the panel cannot live with: a release missing for the architecture, a container host without the module. The first
-question is a package or a container. A container takes Docker with its compose plugin and a running daemon: where
+question is a package or a container. The native package requires glibc 2.34 or newer and nftables that can validate
+the panel's routing rules. Debian 12 and Ubuntu 22.04 meet these requirements with their standard packages. Ubuntu
+20.04 must be upgraded to install the native package. The installer checks glibc and any installed `nft` before
+applying the plan. It also checks `nft` after installing the dependencies, before changing forwarding or installing
+the panel. Docker uses the libraries and firewall tools in its image.
+
+A container takes Docker with its compose plugin and a running daemon: where
 the host lacks one of them, the script prints the commands that put it on from the repository of Docker and stops
 before it changes anything, and the same command goes on once it is on. Then it asks everything at once: first the consent to the terms of use ([terms.md](terms.md)), then for a
 container the directory of `compose.yaml` and whether the command goes on the host among it, then on a terminal
 whether a short command of the menu goes on the host and its name, `ag-s` by default, the answers of the
 look as defaults, prints the plan and, once
-told to go on, upgrades the system, rebooting when a new kernel comes and going on with the same answers when run
-again, puts on the module from the PPA of Amnezia when the kernel lacks it, turns forwarding on now and at boot,
+told to go on, upgrades the system, rebooting when a new kernel comes and continuing automatically at boot with the same answers, puts on the module from the PPA of Amnezia when the kernel lacks it, turns forwarding on now and at boot,
 with `accept_ra = 2` for the interface the router advertises the IPv6 route on, turns BBR on, lets the packets of
 the clients past the drop Docker puts on forwarding, checks the release against the key the releases are signed
 with and puts it on as a package or a container, makes the first administrator with a temporary
@@ -69,6 +74,7 @@ every key the installation runs without a question:
 | `kind` | `package` or `docker` |
 | `channel` | `stable` or `test` |
 | `restore` | a backup to put the panel on, empty for a fresh panel |
+| `routing_defaults` | `yes` adds the bundled address groups and client routing presets when installing the proxy component; `no` leaves both collections empty |
 | `bbr` | `yes` turns BBR on |
 | `docker_dir` | the directory of `compose.yaml` of a container, new or empty, `/opt/amneziageo-docker` by default |
 | `host_menu` | `yes` puts the menu on the host of a container as `/usr/local/bin/amneziageo-server`, `no` leaves it in the container alone |
@@ -91,6 +97,103 @@ every key the installation runs without a question:
 | `reboot` | `yes` reboots after an upgrade that brings a kernel |
 | `go` | `yes` goes on past the plan |
 
+### Continuing after an installation reboot
+
+A reboot during installation does not mean that the server is ready. Before rebooting, the installer
+saves its answers in `/root/.amneziageo-install` (mode 600), its executable copy in
+`/root/.amneziageo-install.sh` (mode 700), and enables the one-shot systemd unit
+`amneziageo-install.service`. If you chose your own administrator password, enter and confirm it before
+reboot; it is kept only in the private checkpoint until the administrator is created.
+
+1. Answer the reboot question. SSH disconnects when the server reboots. If you answer no, run `reboot`
+   when ready; continuation does not bypass a required reboot.
+2. At boot, systemd continues the installation after `network-online.target`, with the saved answers.
+   You do not need to start the installer over SSH.
+3. Reconnect as root (`sudo -i`) and check progress:
+
+   ```sh
+   systemctl status amneziageo-install.service --no-pager
+   tail -f /root/.amneziageo-install.log
+   ```
+
+4. When `/root/.amneziageo-install.status` says `done`, read the final address and login details:
+
+   ```sh
+   cat /root/.amneziageo-install.log
+   ```
+
+The log may contain the temporary administrator password, update token and first client details. It and
+the status file have mode 600 and remain available to root. The system journal does not receive the
+installer's output. A root login prints the result location; the completion reminder is removed after
+that first login. Do not publish the log or checkpoint.
+
+On success, the installer disables and removes its temporary unit, saved executable and answers.
+The installation is not repeated on later boots. On failure, the checkpoint is retained and the status
+is `failed:<code>`. There is no rapid restart loop. Read the private log, fix the error, and retry as root:
+
+```sh
+/root/.amneziageo-install.sh install --resume
+```
+
+`amneziageo-server install --resume` also works when that command is available. A concurrent manual or
+boot attempt is refused by the installation lock. Once a resumed run has created its administrator,
+the checkpoint preserves that fact and its generated temporary password for later continuation.
+Supported `AMNEZIAGEO_*` layout overrides are retained in the private checkpoint as well. A successful
+manual retry updates the status to `done` and records its generated login details in the private log.
+Older checkpoints still support manual `--resume` and `--answers`; if another reboot is required,
+the current installer arms the automatic boot continuation. Automatic continuation requires working
+systemd: failure to enable the unit stops the installer before reboot.
+
+### After rebooting an installed server
+
+There is no need to run `install` again after a normal reboot of an already completed installation.
+Package services enabled during installation start through systemd. Check only the components installed:
+
+| Component | Package service | Check |
+|---|---|---|
+| VPN server and its panel | `amneziageo-server` | `systemctl is-active amneziageo-server` |
+| Independent proxy service | `amneziageo-proxy` | `systemctl is-active amneziageo-proxy` |
+| Independent client updates server | `amneziageo-updates` | `systemctl is-active amneziageo-updates` |
+
+The VPN service raises its configured enabled interfaces and routing itself; do not also start `awg-quick`
+for those same interfaces. A proxy hosted inside the panel follows the panel service. The independent proxy
+service applies to a standalone installation.
+
+For a package, check `systemctl is-enabled <service>`, then `systemctl status <service> --no-pager` and
+`journalctl -u <service> -b --no-pager -n 100`. Start a stopped service with `systemctl start <service>` after
+reading the failure. If autostart was deliberately disabled, it remains disabled; re-enable it only when wanted.
+
+For Docker, the generated compose file uses `restart: unless-stopped`. Check the Docker daemon first with
+`systemctl is-active docker`, then `docker compose -f <saved-directory>/compose.yaml ps` and
+`docker compose -f <saved-directory>/compose.yaml logs --tail 100`. A container explicitly stopped before
+reboot remains stopped; `docker compose -f <saved-directory>/compose.yaml up -d` starts the existing project.
+Use the directory printed at installation, rather than creating a second compose project.
+
+Finally, run `amneziageo-server status` and `amneziageo-server settings` where the host menu is installed,
+open the existing panel URL and check the enabled interfaces/proxies. For a kernel upgrade, also check
+`uname -r` and `lsmod | grep amneziawg` on a VPN host. Read the service log if a module or interface did
+not return; repeating installation or creating duplicate interfaces is not the recovery step.
+
+### Bundled routing lists
+
+A fresh proxy installation asks whether to add routing lists and presets for YouTube, Discord, Instagram,
+Facebook, WhatsApp, Telegram and X (Twitter). The domain lists and client application entries ship with the
+server. Installation and restoration do not download external routing lists or geo databases.
+
+The menu beside **Add** in **Routing → Address groups** restores missing server groups. The menu in
+**Clients → Presets** restores missing client presets. The utility restores both collections:
+
+```sh
+AmneziaGeo.Server.Cli routing defaults
+```
+
+Restoration keeps existing records, including renamed defaults, their contents, DNS settings and template
+assignments. A user list with the same name remains intact; the bundled list receives a separate name.
+Client presets send their entries through the VPN tunnel. Select them in the desired client templates to
+distribute them. Server groups can be selected in routing rules. Restoration does not create or enable rules,
+change template selections, or configure a remote outbound. Updating the server does not restore deleted
+defaults automatically; restoring a backup keeps the backed-up routing state.
+
 Without arguments the script opens a menu, over ssh as well: updates and the way back, copies of the database,
 the address, the port and the path of the panel, users and tokens, the service and its log, certificates, the
 firewall, endpoints, websocket fronts, BBR and the resolver of the clients. Its items go as commands too:
@@ -100,6 +203,7 @@ firewall, endpoints, websocket fronts, BBR and the resolver of the clients. Its 
 | `install` | asks what goes on the host, looks it over, asks what the panel or the client updates server needs and puts it on |
 | `install --restore <file>` | puts the panel on the host on a backup a panel downloaded |
 | `install --answers <file>` | puts the panel on the host with the answers of a file |
+| `install --resume` | continues the unfinished installation with its saved answers |
 | `restore <file>` | puts a backup a panel downloaded in place of the database |
 | `update`, `update beta` | moves the panel to the newest release of its channel, of the test channel for `beta` |
 | `rollback` | goes back to the release before |
@@ -144,6 +248,32 @@ Encrypt and the firewall. Its items go as commands too: `update`, `update beta`,
 `./deploy/publish.sh --updates` builds its package, `out/amneziageo-updates.tar.gz`, with the runtime inside it; the
 `install.sh` in it puts the package on as above, `--rollback` goes back a release. The guide of the site is at
 <https://bor-project.github.io/amneziageo_server/service/recipes/updates-service.html>.
+
+### Certificates for the standalone updates server
+
+Set `Updates__CertificateCatalog` in `updates.env` to the path of a TLS manifest. Restart the package service or
+recreate its container to read the setting. For a container, keep the manifest and any local PEM files under the
+mounted `/etc/amneziageo-updates` directory.
+Paths in the manifest can be absolute or relative to the manifest. The service reloads the manifest and the files
+it names every five seconds. Replace the manifest atomically when editing it.
+
+```json
+{
+  "version": 1,
+  "certificates": {
+    "1": { "chainPath": "tls/fullchain.pem", "keyPath": "tls/privkey.pem" }
+  },
+  "bindings": [
+    { "certificateId": 1, "transport": "tcp", "address": "*", "port": 8445, "serverName": "updates.example.org" }
+  ]
+}
+```
+
+A binding selects the certificate for its local IP address, port and SNI. Use `*` for any local IP address and an
+empty `serverName` for the default on that listener. A named binding takes precedence over a default. For the same
+name, an exact local IP takes precedence over `*`. When no catalog binding applies, the service uses its existing
+`Updates__Certificate` and `Updates__CertificateKey` settings or its existing self-signed certificate. With a combined
+PEM, omit `keyPath`. Keep private keys readable by the service and restricted to its administrator.
 
 The rest of this page puts the panel on by hand.
 
@@ -209,6 +339,47 @@ renewed on disk. The panel names the same certificate by a pair of paths, on the
 
 The certificate needs an RSA key, so that its chain reaches ISRG Root X1, the root every Android since 7.1 holds:
 see [A certificate older Android trusts](https://bor-project.github.io/amneziageo_server/service/recipes/android-certificate.html).
+
+### Listener certificates
+
+Open **Settings → Certificates** to add the paths of an existing PEM chain and key or issue a self-signed
+certificate. Issuance accepts DNS names and IPv4 or IPv6 addresses. The DNS names and IP addresses become
+subject alternative names. Clients that use a self-signed certificate need to trust it explicitly.
+
+Assign the certificate to the service's local address, port and TLS transport. Use `*` for any local address,
+`TCP` for HTTPS and WebSocket, and `QUIC` for the WebTransport proxy. Enter the TLS name for a named
+assignment or leave it empty for the listener's default. All services on that address and port use one
+certificate for the same TLS name. HTTP paths continue to identify services after the TLS handshake.
+
+A named assignment takes precedence over the old certificate for that name. Other existing certificates
+are still available as before. Connections with unknown or absent SNI use the listener default when set.
+The upgrade adds saved certificate paths to the catalog and keeps existing listener settings in effect.
+
+On a package installation the same catalog can be managed with the server utility:
+
+```bash
+AmneziaGeo.Server.Cli certificate list
+AmneziaGeo.Server.Cli certificate issue --name "Test panel" --names "panel.example.org,192.0.2.10" --days 90
+AmneziaGeo.Server.Cli certificate bind 1 --transport tcp --address '*' --port 8443 --sni panel.example.org
+AmneziaGeo.Server.Cli certificate bindings
+```
+
+Substitute the certificate ID shown after issuing it. Use `certificate add --name <name> --certificate <chain>
+--key <key>` for an existing pair, `certificate replace <id>` with the same options to change its material, and
+`certificate unbind <id>` with the original binding options to remove its assignment. The CLI and panel both
+protect certificates that are still assigned. Renewal can replace the PEM files at the configured paths.
+
+A database backup contains the catalog and paths. Keep the referenced files, including the `tls-certificates`
+directory next to the database for generated keys, when transferring to another host. Keep their permissions
+and restore them at the recorded paths before applying the database.
+
+A standalone proxy can read the same JSON manifest type as the standalone updates server using
+`--certificate-catalog <file>` or the `PROXY_CERTIFICATE_CATALOG` environment variable. Use `tcp` for
+WebSocket and HTTP and `udp` for QUIC in the manifest. Set permissions so the proxy can read the specified
+files. Existing proxy catalog certificate paths remain supported. To export the assignments for a particular
+listener from the panel database, use `AmneziaGeo.Server.Cli certificate manifest <file> --transport <tcp|quic>
+--port <port>`. Repeat the export after editing the assignments. When the standalone service uses another
+host or container, place the files at the paths the manifest names inside that host or container.
 
 ## Take the clients the host carries
 
@@ -330,10 +501,11 @@ alone, the same way.
 ```
 
 points `current` back at the release before and starts the server over on it, with the web interface that came
-with that release; the same command again returns to the newer one. The database stays as it is: every update copies it aside first, into
-`/var/lib/amneziageo-server/backup`, which keeps the last five copies. `install.sh --list` shows the releases
-the host keeps. `amneziageo-server rollback` goes back the same way and offers to put a copy of the database back
-as well.
+with that release; the same command again returns to the newer one. Each switch restores the database snapshot
+bound to that exact release/build and saves the current database first. If a matching snapshot is unavailable,
+the command refuses before stopping the running server. If the target fails to start, the current database and
+release are restored. `install.sh --list` shows the retained releases. `amneziageo-server rollback` uses the same
+procedure; see [updates.md](updates.md#rollback).
 
 ### What the host keeps
 
@@ -344,7 +516,8 @@ as well.
 | `/opt/amneziageo-server/current` | the release that runs |
 | `/opt/amneziageo-server/previous` | the release before it, where `--rollback` goes |
 | `/opt/amneziageo-server/wwwroot` | the web interface the server serves |
-| `/var/lib/amneziageo-server/backup` | the last five copies of the database, each taken before an update or a restore |
+| `/var/lib/amneziageo-server/backup` | database snapshots bound to retained builds and the five newest unbound copies |
+| `/var/lib/amneziageo-server/rollback` | bindings from exact release/build identities to database snapshots |
 | `/usr/local/bin/amneziageo-server` | the menu of the release that runs |
 
 The host keeps the current release and the one before it, each with its web interface, and the web interface

@@ -10,12 +10,14 @@ import { useSpot } from "@/store/spots"
 export function OutboundRemove() {
   const t = useText()
   const navigate = useNavigate()
-  const back = useSpot("/routing/channels")
+  const list = useSpot("/routing/channels")
   const { outboundId } = useParams()
   const outbounds = useOutbounds()
   const remove = useRemoveOutbound()
   const all = outbounds.data ?? []
   const held = all.find((one) => one.id === Number(outboundId))
+  const parent = all.find((one) => one.id === held?.parentId)
+  const back = parent === undefined ? list : "/routing/channels/" + parent.id + "/edit"
 
   useTail(
     held === undefined

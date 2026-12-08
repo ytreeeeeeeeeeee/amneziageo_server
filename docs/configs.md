@@ -20,6 +20,35 @@ none; a rule is added and taken off there the way the settings of a client do it
 `POST /api/configs` and `PUT /api/configs/{id}` take the rules in `rules` the same way. Removing an interface takes
 its name and the names of its clients off the rules, see [rules.md](rules.md).
 
+## Plain WireGuard
+
+Create a separate endpoint with its own UDP port for clients that do not support AmneziaWG. In
+`Obfuscation`, turn off `AmneziaWG`. Its settings are hidden and the saved configuration has no
+obfuscation parameters, including packet types, special packets, padding and timing overrides.
+Turning it back on before saving restores the draft settings. Enabling AmneziaWG on an existing
+plain endpoint loads fresh AmneziaWG defaults. Enabling it fills empty timing overrides and generates
+a missing header protection key. A key already in the draft is preserved. The endpoint port, addresses
+and WireGuard keys are preserved. Adding header protection changes the standard MTU from 1420 to 1400;
+custom MTU values remain unchanged.
+Save the endpoint and enable it as usual.
+
+New endpoints have AmneziaWG enabled. Existing endpoints and imported files retain their protocol:
+fully plain configurations open with the switch off, while configurations with AmneziaWG parameters
+open with it on. Both protocols encrypt VPN traffic; this switch controls AmneziaWG obfuscation.
+
+An endpoint with all obfuscation settings empty or zero uses the standard WireGuard packet types
+1–4. Partly cleared packet types are rejected. Existing AmneziaWG endpoints retain their settings;
+changing an endpoint to plain WireGuard also requires updating its clients.
+
+Plain WireGuard has no AmneziaWG traffic obfuscation and can be recognized or blocked by DPI. The
+usual routing, NAT and firewall settings apply to this endpoint as well.
+
+The client export includes a `wireguard://` link and QR code for Happ when the endpoint is plain
+and the client has no effective preshared key. Create a separate client and clear its `Preshared
+key` field for this format; the endpoint preshared key must also be empty. This does not change
+the keys of existing clients. A client that needs a preshared key can still use the standard `.conf`
+export or its AmneziaGeo `vpn://` link. See [clients.md](clients.md).
+
 ## Rights
 
 | Route | Right |
@@ -28,6 +57,7 @@ its name and the names of its clients off the rules, see [rules.md](rules.md).
 | `GET /api/configs/{id}` | `state:read` |
 | `GET /api/configs/draft?name=` | `interfaces:write` |
 | `POST /api/configs/keys` | `interfaces:write` |
+| `POST /api/configs/cps/quic` | `interfaces:write` |
 | `POST /api/configs/preshared` | `interfaces:write` |
 | `POST /api/configs/import` | `interfaces:write` |
 | `POST /api/configs` | `interfaces:write` |
@@ -38,8 +68,9 @@ its name and the names of its clients off the rules, see [rules.md](rules.md).
 | `POST /api/configs/{id}/apply` | `interfaces:write` |
 | `DELETE /api/configs/{id}` | `interfaces:write` |
 
-Reading gives the public key to everyone who may read the state. The private key and the preshared key
-go only to a caller that holds `interfaces:write`; to anyone else they come back as null.
+Reading gives the public key to everyone who may read the state. The private key, the preshared key and
+the header protection key go only to a caller that holds `interfaces:write`; to anyone else they come
+back as null or empty.
 
 ## The settings
 
@@ -68,8 +99,8 @@ go only to a caller that holds `interfaces:write`; to anyone else they come back
 | Jc, Jmin, Jmax | the junk packets before a handshake and their sizes |
 | S1 to S4 | the junk prepended to the four packet kinds |
 | H1 to H4 | the type of the four packet kinds, one number or a span like `194488238-194553774` |
-| I1 to I5 | the special packets the interface sends |
-| Header protection key | the key the packet header is hidden with, 32 bytes in base64 |
+| Signature packet profile | selects the packets sent before an AmneziaWG handshake |
+| Header protection key | the key the packet header is hidden with, 32 bytes in base64; a fresh AWG endpoint draws its own, clients need AmneziaWG 3.1 |
 | Content padding | the padding added to the content of a transport packet, in bytes |
 | Rekey after, Rekey timeout, Reject after, Keepalive timeout, Handshake attempts | the timings of the session, each one number or a span |
 | Random trailers, Disable cookies | the two switches of the 3.1 profile |
@@ -77,14 +108,63 @@ go only to a caller that holds `interfaces:write`; to anyone else they come back
 Every span takes one number or two separated by a dash; the kernel picks a value out of it. An empty
 setting leaves the kernel its own default, and the client takes the same lines the interface carries.
 
+## Signature packet profiles
+
+In **Obfuscation**, choose **Do not use** to clear the signature packets, **QUIC** to
+generate a QUIC Initial signature, or **Custom** to edit `I1` through `I5`.
+QUIC is selected by default for a fresh AmneziaWG interface. Existing and imported
+configurations with packets and no saved profile open as **Custom** with their
+values. Choosing another profile does not change the remaining obfuscation
+settings, keys, or the tunnel MTU.
+
+The QUIC profile emits a 1200-byte UDP datagram before the AmneziaWG handshake.
+It does not establish a QUIC session. Its size is separate from the MTU inside
+the tunnel. A path that cannot carry the datagram without fragmentation may
+require a site-specific custom profile.
+
+After saving changes to an interface, update the client profile from its
+subscription or import a new export. The client file and the application link
+carry the original `I1`–`I5` parameters.
+
 ## A fresh configuration
 
 `GET /api/configs/draft` answers with settings that already hold together: port 51820 or the first one
-above it that nothing listens on, `10.8.0.1/24`, MTU 1420, keepalive 25, DNS `1.1.1.1` and `1.0.0.1`,
-AllowedIPs `0.0.0.0/0` and `::/0`, a fresh pair of keys and an obfuscation drawn at random: Jc 3 to 10,
-Jmin 50, Jmax 1000, S1 and S2 from 15 to 149, H1 to H4 from 5 up, all four different. The panel offers
+above it that nothing listens on, `10.8.0.1/24`, MTU 1400, keepalive 25, DNS `1.1.1.1` and `1.0.0.1`,
+AllowedIPs `0.0.0.0/0` and `::/0`, a fresh pair of keys and an obfuscation with Jc 1,
+Jmin 50, Jmax 1000, S1 to S3 from 15 to 149, S4 from 12 to 20, H1 to H4 from 5 up, all four different,
+and a header protection key of 32 bytes in base64. The smaller MTU leaves room for the hidden header and
+the transport junk in one datagram over IPv6; an obfuscation without the key keeps MTU 1420. The panel offers
 the first free name of the `awgN` shape and the TCP port the endpoints already serve on, 0 when there are
 none, see [services.md](services.md).
+
+New AWG endpoints show the engine's baseline settings explicitly: content padding `0`, rekey after
+`120` seconds, rekey timeout `5` seconds, reject after `180` seconds, keepalive timeout `10` seconds,
+and `18` handshake attempts. These timings match the
+[pinned kernel defaults](https://github.com/bor-project/amneziawg-linux-kernel-module/blob/4569c4c67f3a57414969260cafbbd04694fbaae0/src/messages.h).
+New AWG endpoints also generate a QUIC Initial CPS signature in `I1`, with fresh connection identifiers,
+ClientHello values and a `ya.ru` server name. Its static prefix carries the ClientHello; a random-byte
+tag fills the remainder of the 1200-byte signature packet. `I2`–`I5` stay empty. The name belongs to the
+signature and does not cause a request to that site. Signature packets imitate a protocol prefix;
+they do not establish a QUIC session.
+New profiles send one junk packet before each handshake initiation. Existing and imported junk
+counts and signature packets are preserved, including an absent `I1`; generating a header protection
+key does not replace them. Enabling AWG on a plain draft uses the fresh signature. No migration rewrites
+the saved profiles.
+
+CPS descriptions in `I1`–`I5` accept up to 8192 characters and 512 tags each. The decoded packet is limited
+to the IPv4 UDP payload maximum of 65507 bytes; this is not the path MTU, which a custom signature must
+also fit. Static `<b 0xHEX>`, random `<r N>`, `<rc N>`, `<rd N>`, timestamp `<t>` and the kernel's counter
+`<c>` tags are checked before saving. Odd or invalid hex, unknown tags, negative sizes and oversized sums
+are refused. A static 1200-byte packet takes 2406 CPS characters and is accepted without truncation.
+
+Generating a header protection key in an interface or outbound draft also repairs `S1`–`S4` to the
+allowed `12`–`1280` byte range and keeps initiation and response packet lengths different. It fills
+empty padding and timing overrides with the baseline values above, preserving explicit values and
+ranges. Compatible sizes, packet types, signature packets and flags are preserved. Manual key entry
+and clearing remain available and the server still validates the submitted settings. Opening a saved
+configuration does not change it; generated values reach storage only on Save, and Cancel discards them.
+The standard MTU also changes from 1420 to 1400 when the first header protection key is generated;
+an existing key and custom MTU values preserve the current MTU.
 
 The host of the draft is the one another endpoint names, else the domain of the certificate of the panel or the
 first of its names, else the host the request came to when clients from outside reach it by that name or address,
@@ -108,7 +188,7 @@ the code into a phrase of its own language.
 
 | Code | Behind it |
 |---|---|
-| `bad-interface-name` | the name is empty, longer than 15 characters or outside `^[a-z][a-z0-9_-]*$` |
+| `bad-interface-name` | the name is empty, exceeds 15 UTF-8 bytes, is `.`/`..`, or contains whitespace, control characters, `/`, `:`, `,`, `"`, `\`, `*` or `%` |
 | `bad-host` | the host is neither an address nor a host name, or longer than 255 characters |
 | `host-needed` | an endpoint that is turned on names no host, when it is added, changed or turned on |
 | `bad-port` | the port is outside 1 to 65535 |
@@ -122,7 +202,7 @@ the code into a phrase of its own language.
 | `bad-preshared` | the preshared key is not 32 bytes in base64 |
 | `bad-junk` | a junk size is outside 0 to 1280, the shortest is above the longest, or S1 plus 56 equals S2 |
 | `bad-type` | a packet type is below 5, is neither a number nor a span, or two of the four overlap |
-| `bad-special` | a special packet is longer than 1024 characters |
+| `bad-special` | a CPS description exceeds 8192 characters or 512 tags, has invalid tags, or describes more than 65507 bytes |
 | `bad-span` | a timing is neither a number nor a span of two |
 | `bad-blocked` | a range closed to clients is not an address range |
 | `bad-header-key` | the header protection key is not 32 bytes in base64 |
@@ -139,6 +219,27 @@ the code into a phrase of its own language.
 `S1 + 56 == S2` is refused because it makes an initiation and a response the same size. Nothing keeps
 two endpoints from carrying the same address range: they meet only on the host, and the ranges of one
 are its own business.
+
+## Adding IPv6 to existing clients
+
+Saving an interface with an IPv6 range assigns a missing individual IPv6 address to each existing client.
+IPv4 addresses, existing individual IPv6 addresses, keys, client identifiers and subscription URLs are retained.
+Allocation reserves the interface address and every client's address, including disabled clients. Repeating
+an unchanged allocation preserves the addresses and their update timestamps.
+
+The change preview includes the projected client addresses. Choosing `Later` keeps the active interface and
+client addresses unchanged until the pending change is applied. Applying the change saves the interface and
+its clients in one transaction; the next export, subscription and hello use the updated configurations and
+revisions. Existing custom `AllowedIPs` remain unchanged.
+
+If the range cannot accommodate all clients, the whole change is refused with `client-ipv6-unavailable`.
+Exceeding the four-address client limit is refused with `client-ipv6-address-limit`; existing duplicate or
+reserved addresses must be corrected before applying the change. No subset of clients is saved on failure.
+
+`POST /api/configs/{id}/apply` also fills missing client IPv6 addresses on an interface that already has IPv6.
+`POST /api/configs/apply` does this for every interface, checking every allocation before saving any of them.
+These actions update the stored client configurations before applying their peers to the host. New clients
+and edits of old client drafts also receive missing IPv6 addresses from the current interface ranges.
 
 ## What the host takes
 
@@ -202,3 +303,19 @@ private one on every write, so the pair in the database always belongs together.
 | `AmneziaGeo.Server.Api/Configs/ConfigEndpoints.cs` | the routes |
 | `amneziageo-web/src/pages/Configs.tsx` | the page |
 | `amneziageo-web/src/components/ConfigForm.tsx` | the form |
+
+## Names after import
+
+A new interface uses the first imported address as its suggested name. A linked server uses its imported endpoint host. IPv6 separators become hyphens; long names are shortened within 15 UTF-8 bytes with a deterministic suffix. Existing interface, linked-server and balancer names are excluded from automatic suggestions. A manually edited name, including an existing record's name, is preserved across import.
+
+Names remain Linux interface names. Uppercase, leading digits, dots and Unicode are accepted within the byte limit. Whitespace and `/`/`:` are incompatible with interface names; commas delimit stored name lists; quotes/backslashes are incompatible with existing text consumers; `*` affects nft interface matching and `%` requests kernel name allocation. Legacy proxy unit/file names and UDP firewall table names use an ASCII identity for extended names. Existing names and legacy identities remain unchanged.
+
+## Automatic IPv6
+
+The new-interface draft checks the host IPv6 path and adds a private `fd...::1/64` tunnel subnet when it is available. The subnet is selected outside other interface and host-route subnets. The automatic marker `ipv6AutoAddress` is stored with the interface. Existing installations receive an empty marker: their addresses are treated as manual and remain unchanged.
+
+`POST /api/configs/ipv6` checks the current path and returns updated draft addresses. It does not save settings, change routes, enable forwarding or restart a tunnel. The form's **Refresh IPv6** button applies this result only when the user has not edited or imported addresses during the request. Opening an existing interface does not rewrite addresses. A successful check retains an existing automatic subnet; loss of connectivity removes only the marked address. Manual IPv6 addresses, IPv4, keys and custom AllowedIPs are preserved. A failure of the check itself returns an error and retains the draft.
+
+The probe uses a global IPv6 source, an IPv6 route through the uplink used by the current NAT rules, and a TCP connection to either of two fixed IPv6 DNS-provider addresses on port 443. The overall limit is three seconds. An IPv6 uplink different from the IPv4 uplink is reported separately: the current NAT implementation uses one uplink for both families. The check does not establish availability through every configured routing outbound or guarantee reachability of every internet destination.
+
+Saving uses the normal client-change preview and **Apply now / Later** flow. Clients receive addresses in a newly added subnet. If the former automatic subnet is removed or replaced, client addresses within that old subnet are retired; manual addresses outside it and all credentials remain. Deferred changes keep the active interface and clients unchanged until application. Existing full-tunnel `::/0` routes are retained to preserve the previous IPv6 leak-prevention behavior.

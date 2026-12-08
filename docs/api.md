@@ -55,9 +55,9 @@ apply response uses the same error code without a saved ID. See [outbound applic
 | one configuration, one device | [devices.md](devices.md) |
 | templates | [templates.md](templates.md) |
 | subscriptions | [subscriptions.md](subscriptions.md) |
-| channels | [outbounds.md](outbounds.md) |
+| linked servers | [outbounds.md](outbounds.md) |
 | balancers | [balancers.md](balancers.md) |
-| rules | [rules.md](rules.md) |
+| ordered rules and reusable address sets | [rules.md](rules.md) |
 | DNS | [dns.md](dns.md) |
 | geo sources | [geo.md](geo.md) |
 | services of an endpoint | [services.md](services.md) |

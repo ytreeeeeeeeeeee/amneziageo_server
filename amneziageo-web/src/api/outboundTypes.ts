@@ -10,6 +10,10 @@ export type Outbound = LocalOutbound | AwgOutbound | InterfaceOutbound
 export type OutboundDraft = LocalOutboundDraft | AwgOutboundDraft | InterfaceOutboundDraft
 export type OutboundKind = Outbound["kind"]
 
+export function isAwgOutbound(outbound: Outbound): outbound is AwgOutbound {
+  return outbound.kind === "wg" || outbound.kind === "ws"
+}
+
 export function draftOf(outbound: Outbound): OutboundDraft {
   if (outbound.kind === "interface") {
     return interfaceDraftOf(outbound)

@@ -1,8 +1,10 @@
 import { useState } from "react"
+import { EditorClose, useEditorExit } from "@/components/EditorExit"
+import type { EditorNavigation } from "@/components/EditorExit"
 import { complaint } from "@/api/auth"
 import { usePresets } from "@/api/presets"
 import type { PresetDraft } from "@/api/presets"
-import { useTemplates } from "@/api/templates"
+import { useDefaultTemplate, useTemplates } from "@/api/templates"
 import { usePanelDocs } from "@/components/docs"
 import { EntryList } from "@/components/EntryList"
 import { Flag, Hinted, Line, Links, Part } from "@/components/fields"
@@ -29,6 +31,7 @@ export function PresetForm({
   pending,
   error,
   onSave,
+  onCancel,
   onClose,
   onRemove,
 }: {
@@ -36,7 +39,8 @@ export function PresetForm({
   held?: { uid: string; updatedUtc: string }
   pending: boolean
   error: unknown
-  onSave: (draft: PresetDraft) => void
+  onSave: (draft: PresetDraft, leave: EditorNavigation) => void
+  onCancel: () => void
   onClose: () => void
   onRemove?: () => void
 }) {
@@ -44,11 +48,14 @@ export function PresetForm({
   const language = useLanguage()
   const presets = usePresets().data ?? []
   const titles = new Map(presets.map((one): [number, string] => [one.id, one.name]))
-  const holders = templateItems(useTemplates().data ?? [], (one) =>
+  const defaults = useDefaultTemplate().data
+  const templates = useTemplates().data ?? []
+  const holders = templateItems(defaults === undefined ? templates : [{ ...defaults, name: t("clients.noTemplate") }, ...templates], (one) =>
     one.presets.length === 0 ? t("presets.noPresets") : one.presets.map((id) => titles.get(id) ?? "").join(", "),
   )
   const [draft, setDraft] = useState(start)
   const edited = !same(draft, start)
+  const { leave, prompt } = useEditorExit(edited, pending)
   const reach = reachOf(draft)
   const docs = usePanelDocs("presets", "full-mode", "full-mode")
 
@@ -58,6 +65,8 @@ export function PresetForm({
 
   return (
     <div className="mt-4 flex flex-col gap-4">
+      <EditorClose onClose={onClose} pending={pending} />
+      {prompt}
       <Part
         title={
           <span className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
@@ -172,12 +181,12 @@ export function PresetForm({
             {t("presets.remove")}
           </button>
         )}
-        <button type="button" onClick={onClose} disabled={!edited || pending} className={secondary}>
+        <button type="button" onClick={onCancel} disabled={!edited || pending} className={secondary}>
           {t("presets.cancel")}
         </button>
         <button
           type="button"
-          onClick={() => onSave(draft)}
+          onClick={() => onSave(draft, leave)}
           disabled={!edited || pending || draft.name.trim().length === 0}
           className={primary}
         >

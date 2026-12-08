@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
 
   <ItemGroup>
+    <ProjectReference Include="..\AmneziaGeo.Server.Core\AmneziaGeo.Server.Core.csproj" />
     <ProjectReference Include="..\AmneziaGeo.Server.Updates\AmneziaGeo.Server.Updates.csproj" />
   </ItemGroup>
 

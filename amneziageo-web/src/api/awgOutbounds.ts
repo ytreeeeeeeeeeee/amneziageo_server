@@ -2,7 +2,7 @@ import { useMutation } from "@tanstack/react-query"
 import { commonDraftOf } from "./outboundContracts"
 import { client } from "./client"
 import type { KeyPair, Obfuscation } from "./configs"
-import type { OutboundBase, OutboundDraftBase, OutboundState } from "./outboundContracts"
+import type { OutboundBase, OutboundDraftBase, OutboundService, OutboundState } from "./outboundContracts"
 
 export interface AwgOutboundState extends OutboundState {
   endpoint?: string
@@ -14,6 +14,7 @@ export interface AwgOutbound extends OutboundBase {
   host: string
   port: number
   proxy: string
+  proxyId?: number | null
   publicKey: string
   peerKey: string
   privateKey: string | null
@@ -26,6 +27,10 @@ export interface AwgOutbound extends OutboundBase {
 }
 
 export interface AwgOutboundDraft extends OutboundDraftBase {
+  parentId?: number | null
+  proxyId?: number | null
+  proxyToken?: string
+  service?: OutboundService
   kind: "wg" | "ws"
   host: string
   port: number
@@ -56,6 +61,9 @@ export function awgDraftOf(outbound: AwgOutbound): AwgOutboundDraft {
   return {
     ...commonDraftOf(outbound),
     kind: outbound.kind,
+    parentId: outbound.parentId,
+    proxyId: outbound.proxyId,
+    service: outbound.service,
     host: outbound.host,
     port: outbound.port,
     proxy: outbound.proxy,
@@ -74,5 +82,7 @@ export function changeAwgKind(draft: AwgOutboundDraft, kind: "wg" | "ws"): AwgOu
     ...draft,
     kind,
     proxy: kind === "ws" ? draft.proxy : "",
+    proxyId: kind === "ws" ? draft.proxyId : null,
+    proxyToken: kind === "ws" ? draft.proxyToken : undefined,
   }
 }

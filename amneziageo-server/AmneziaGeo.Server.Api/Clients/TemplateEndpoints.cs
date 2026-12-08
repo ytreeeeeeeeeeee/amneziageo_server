@@ -1,5 +1,9 @@
+using AmneziaGeo.Server.Core.Tls;
 using AmneziaGeo.Server.Api.Auth;
 using AmneziaGeo.Server.Api.Rules;
+using AmneziaGeo.Server.Api.Proxies;
+using AmneziaGeo.Server.Api.Web;
+using AmneziaGeo.Server.Core.Panel;
 using AmneziaGeo.Server.Auth;
 using AmneziaGeo.Server.Awg.Client;
 using AmneziaGeo.Server.Dal;
@@ -31,6 +35,7 @@ public static class TemplateEndpoints
         var reading = routes.MapGroup(prefix).RequireScope(Scopes.ReadState);
         reading.MapGet("/", ListAsync);
         reading.MapGet("/defaults", DefaultsAsync);
+        reading.MapGet("/default", DefaultAsync);
         reading.MapGet("/{id:long}", FindAsync);
 
         var writing = routes.MapGroup(prefix).RequireScope(Scopes.ManageClients);
@@ -38,6 +43,9 @@ public static class TemplateEndpoints
         writing.MapPost("/preview", PreviewAsync);
         writing.MapPut("/{id:long}", ChangeAsync);
         writing.MapPut("/default/clients", FreeAsync);
+        writing.MapPut("/default", ChangeDefaultAsync);
+        writing.MapPost("/default/reset", ResetDefaultAsync);
+        writing.MapPost("/default/refresh", RefreshDefaultAsync);
         writing.MapPost("/{id:long}/refresh", RefreshAsync);
         writing.MapDelete("/{id:long}", RemoveAsync);
     }
@@ -71,14 +79,75 @@ public static class TemplateEndpoints
         return Results.Ok(TemplateAnswers.Defaults(found.SelectMany(config => config.Address), plain));
     }
 
+    private static async Task<IResult> DefaultAsync(TemplateStore store, CancellationToken ct) =>
+        Results.Ok(TemplateAnswers.Template(await store.DefaultAsync(ct).ConfigureAwait(false),
+            await store.PlainAsync(ct).ConfigureAwait(false)));
+
+    private static async Task<IResult> ChangeDefaultAsync(
+        TemplateRequest request, HttpContext context, TemplateStore store,
+        TemplateRefresher refresher, RouteApplier routes, CancellationToken ct)
+    {
+        if (request.Name is not null && request.Name != TemplateDefaults.Name)
+        {
+            return Refuse(StatusCodes.Status400BadRequest, "default-name-fixed", "the default template name is fixed");
+        }
+
+        var held = await store.DefaultAsync(ct).ConfigureAwait(false);
+        var draft = TemplateAnswers.Change(request with { Name = TemplateDefaults.Name }, held);
+        if (await ProxyRefusalAsync(draft.ProxyIds, held.ProxyIds, context.RequestServices, ct).ConfigureAwait(false) is { } security)
+        {
+            return security;
+        }
+
+        if (await store.RefuseDefaultAsync(draft, ct).ConfigureAwait(false) is { } refusal)
+        {
+            return Explain(refusal);
+        }
+
+        var full = await refresher.ResolveAsync(draft, ct).ConfigureAwait(false);
+        var result = await store.ChangeDefaultAsync(full, TemplateAnswers.Members(request), ct).ConfigureAwait(false);
+        if (!result.IsOk)
+        {
+            return Explain(result);
+        }
+
+        await routes.FollowStandInsAsync(ct).ConfigureAwait(false);
+        return await DefaultAsync(store, ct).ConfigureAwait(false);
+    }
+
+    private static async Task<IResult> ResetDefaultAsync(TemplateStore store, RouteApplier routes, CancellationToken ct)
+    {
+        await store.ResetDefaultAsync(ct).ConfigureAwait(false);
+        await routes.FollowStandInsAsync(ct).ConfigureAwait(false);
+        return await DefaultAsync(store, ct).ConfigureAwait(false);
+    }
+
+    private static async Task<IResult> RefreshDefaultAsync(
+        TemplateStore store, TemplateRefresher refresher, RouteApplier routes, CancellationToken ct)
+    {
+        var held = await store.DefaultAsync(ct).ConfigureAwait(false);
+        if (held.Entries.Count > 0
+            && await RefreshRangesAsync(held, store, refresher, routes, ct).ConfigureAwait(false) is { } refusal)
+        {
+            return refusal;
+        }
+
+        return await DefaultAsync(store, ct).ConfigureAwait(false);
+    }
+
     private static async Task<IResult> AddAsync(
         TemplateRequest request,
+        HttpContext context,
         TemplateStore store,
         TemplateRefresher refresher,
         RouteApplier routes,
         CancellationToken ct)
     {
         var draft = TemplateAnswers.Draft(request);
+        if (await ProxyRefusalAsync(draft.ProxyIds, [], context.RequestServices, ct).ConfigureAwait(false) is { } security)
+        {
+            return security;
+        }
         if (await store.RefuseAsync(draft, 0, ct).ConfigureAwait(false) is { } refusal)
         {
             return Explain(refusal);
@@ -102,6 +171,7 @@ public static class TemplateEndpoints
     private static async Task<IResult> ChangeAsync(
         long id,
         TemplateRequest request,
+        HttpContext context,
         TemplateStore store,
         TemplateRefresher refresher,
         RouteApplier routes,
@@ -114,6 +184,10 @@ public static class TemplateEndpoints
         }
 
         var draft = TemplateAnswers.Change(request, held);
+        if (await ProxyRefusalAsync(draft.ProxyIds, held.ProxyIds, context.RequestServices, ct).ConfigureAwait(false) is { } security)
+        {
+            return security;
+        }
         if (await store.RefuseAsync(draft, id, ct).ConfigureAwait(false) is { } refusal)
         {
             return Explain(refusal);
@@ -122,6 +196,30 @@ public static class TemplateEndpoints
         var full = await refresher.ResolveAsync(draft, ct).ConfigureAwait(false);
 
         return await KeepAsync(id, full, TemplateAnswers.Members(request), store, routes, ct).ConfigureAwait(false);
+    }
+
+    internal static async Task<IResult?> ProxyRefusalAsync(IReadOnlyList<long>? selected, IReadOnlyList<long>? previous,
+        IServiceProvider services, CancellationToken ct)
+    {
+        if (selected is not { Count: > 0 })
+        {
+            return null;
+        }
+
+        var store = services.GetRequiredService<TransportProxyStore>();
+        var panel = services.GetRequiredService<PanelSettings>();
+        var options = services.GetRequiredService<WebOptions>();
+        foreach (var id in selected.Except(previous ?? []))
+        {
+            if (await store.FindAsync(id, ct).ConfigureAwait(false) is { } proxy
+                && ProxySecurity.Check(proxy, Listening.Chain(options, panel), Listening.Key(options, panel),
+                    selection: services.GetService<CertificateSelection>()) is { } fault)
+            {
+                return Refuse(StatusCodes.Status400BadRequest, fault.Code, fault.Message);
+            }
+        }
+
+        return null;
     }
 
     private static async Task<IResult> FreeAsync(
@@ -161,9 +259,30 @@ public static class TemplateEndpoints
             return Missing(id);
         }
 
-        var full = await refresher.ResolveAsync(held, ct).ConfigureAwait(false);
+        if (await RefreshRangesAsync(held, store, refresher, routes, ct).ConfigureAwait(false) is { } refusal)
+        {
+            return refusal;
+        }
 
-        return await KeepAsync(id, full, null, store, routes, ct).ConfigureAwait(false);
+        return await FindAsync(id, store, ct).ConfigureAwait(false);
+    }
+
+    private static async Task<IResult?> RefreshRangesAsync(
+        ClientTemplate held, TemplateStore store, TemplateRefresher refresher, RouteApplier routes, CancellationToken ct)
+    {
+        var pass = await refresher.RenewAsync(held, ct).ConfigureAwait(false);
+        if (pass.Silence is { } silence)
+        {
+            return Refuse(StatusCodes.Status503ServiceUnavailable, "template-dns-unavailable", silence);
+        }
+
+        if (!await store.RenewAsync(pass.Template, ct).ConfigureAwait(false))
+        {
+            return Refuse(StatusCodes.Status409Conflict, "template-refresh-conflict", "the template changed during refresh");
+        }
+
+        await routes.FollowStandInsAsync(ct).ConfigureAwait(false);
+        return null;
     }
 
     private static async Task<IResult> PreviewAsync(
@@ -172,14 +291,15 @@ public static class TemplateEndpoints
         CancellationToken ct)
     {
         var entries = TemplateAnswers.Entries(request.Entries);
-        if (TemplateList.Check(entries) is { } fault)
+        var dns = TemplateDnsRules.Keep(request.RoutingDns, entries);
+        if ((TemplateList.Check(entries) ?? TemplateDnsRules.Check(dns)) is { } fault)
         {
             return Refuse(StatusCodes.Status400BadRequest, fault.Code, fault.Message);
         }
 
-        var found = await refresher.FindAsync(entries, request.StandIns ?? false, ct).ConfigureAwait(false);
+        var found = await refresher.FindAsync(entries, request.StandIns ?? false, ct, dns).ConfigureAwait(false);
 
-        return Results.Ok(TemplateAnswers.Preview(found));
+        return Results.Ok(TemplateAnswers.Preview(found, request.Entries));
     }
 
     private static async Task<IResult> RemoveAsync(long id, TemplateStore store, RouteApplier routes, CancellationToken ct)

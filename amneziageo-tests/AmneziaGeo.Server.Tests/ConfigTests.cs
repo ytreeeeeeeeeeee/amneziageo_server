@@ -18,6 +18,7 @@ public class ConfigTests
         Assert.Equal(config.PublicKey, Curve25519.PublicOf(config.PrivateKey));
         Assert.Equal(ConfigDefaults.ListenPort, config.ListenPort);
         Assert.Equal([ConfigDefaults.Subnet], config.Address);
+        Assert.Equal(1, config.Obfuscation.Jc);
     }
 
     [Fact]
@@ -34,10 +35,72 @@ public class ConfigTests
         Assert.NotEqual(one.S1 + ConfigRules.HandshakeGap, one.S2);
     }
 
+    [Fact]
+    public void AFreshEndpointHidesItsHeaders()
+    {
+        var one = ConfigDefaults.Fresh("awg1");
+        var other = ConfigDefaults.Fresh("awg2");
+
+        Assert.True(Curve25519.IsKey(one.Obfuscation.HeaderProtectionKey));
+        Assert.NotEqual(one.Obfuscation.HeaderProtectionKey, other.Obfuscation.HeaderProtectionKey);
+        Assert.All(new[] { one, other }, config =>
+        {
+            Assert.Null(ConfigRules.Check(config));
+            Assert.Equal(ConfigDefaults.ProtectedMtu, config.Mtu);
+            Assert.InRange(config.Obfuscation.S4, ConfigRules.HeaderNonce, ConfigDefaults.MaxTransportJunk);
+            Assert.All(new[] { config.Obfuscation.S1, config.Obfuscation.S2, config.Obfuscation.S3 },
+                size => Assert.True(size >= ConfigRules.HeaderNonce));
+        });
+    }
+
+    [Fact]
+    public void AFreshEndpointIncludesTheEngineTimings()
+    {
+        var config = ConfigDefaults.Fresh("awg1");
+        var shape = config.Obfuscation;
+
+        Assert.Null(ConfigRules.Check(config));
+        Assert.Equal("0", shape.ContentPaddingAddition);
+        Assert.Equal("120", shape.RekeyAfterTime);
+        Assert.Equal("5", shape.RekeyTimeout);
+        Assert.Equal("180", shape.RejectAfterTime);
+        Assert.Equal("10", shape.KeepaliveTimeout);
+        Assert.Equal("18", shape.MaxHandshakeAttempts);
+        Assert.NotNull(shape.I1);
+        Assert.All(new[] { shape.I2, shape.I3, shape.I4, shape.I5 }, value => Assert.True(string.IsNullOrEmpty(value)));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(10)]
+    public async Task AnExistingEndpointKeepsItsObfuscationOverrides(int junkCount)
+    {
+        using var bench = new Bench();
+        var fresh = ConfigDefaults.Fresh("awg1");
+        var original = fresh.Obfuscation with
+        {
+            Jc = junkCount,
+            I1 = null,
+            HeaderProtectionKey = string.Empty,
+            S3 = 0,
+            S4 = 0,
+            ContentPaddingAddition = string.Empty,
+            RekeyAfterTime = string.Empty,
+            RekeyTimeout = string.Empty,
+            RejectAfterTime = string.Empty,
+            KeepaliveTimeout = string.Empty,
+            MaxHandshakeAttempts = string.Empty,
+        };
+
+        var added = await bench.Configs.AddAsync(fresh with { Obfuscation = original }, default).ConfigureAwait(false);
+        Assert.True(added.IsOk);
+        var found = await bench.Configs.FindAsync(added.Record!.Id, default).ConfigureAwait(false);
+
+        Assert.Equal(original, found!.Obfuscation);
+    }
+
     [Theory]
     [InlineData("", "the name is empty")]
-    [InlineData("Awg1", "lower case")]
-    [InlineData("1awg", "lower case")]
     [InlineData("awg1234567890123", "longer than")]
     public void ANameOutsideTheShapeIsRefused(string name, string part)
     {
@@ -67,6 +130,23 @@ public class ConfigTests
         Assert.Contains("packet size", Check(config => config with { Mtu = 100 }));
         Assert.Contains("packet size", Check(config => config with { Mtu = 20000 }));
         Assert.Null(Check(config => config with { Mtu = 0 }));
+    }
+
+    [Theory]
+    [InlineData(false, 576, null)]
+    [InlineData(false, 1200, null)]
+    [InlineData(true, 0, null)]
+    [InlineData(true, 1279, "bad-ipv6-mtu")]
+    [InlineData(true, 1280, null)]
+    public void AnInterfaceMtuRespectsItsAddressFamily(bool ipv6, int mtu, string? fault)
+    {
+        var config = ConfigDefaults.Fresh("awg891") with
+        {
+            Address = ipv6 ? ["10.89.1.1/24", "fd00:891::1/64"] : ["10.89.1.1/24"],
+            Mtu = mtu,
+        };
+
+        Assert.Equal(fault, ConfigRules.Check(config)?.Code);
     }
 
     [Fact]
@@ -115,7 +195,7 @@ public class ConfigTests
         var fresh = ConfigDefaults.Fresh("awg1");
 
         var refused = await bench.Configs.AddAsync(
-            fresh with { Obfuscation = fresh.Obfuscation with { HeaderProtectionKey = Curve25519.Create().PrivateKey } },
+            fresh with { Obfuscation = fresh.Obfuscation with { HeaderProtectionKey = Curve25519.Create().PrivateKey, S3 = 0, S4 = 0 } },
             default);
 
         Assert.Equal("bad-header-junk", refused.Code);
@@ -317,15 +397,17 @@ public class ConfigTests
 
 
     [Fact]
-    public async Task TwoEndpointsDoNotListenOnOnePort()
+    public async Task DistinctKeysShareOnePublicUdpPort()
     {
         using var bench = new Bench();
-        await bench.Configs.AddAsync(ConfigDefaults.Fresh("awg1"), default);
-
-        var again = await bench.Configs.AddAsync(ConfigDefaults.Fresh("awg2"), default);
-
-        Assert.Equal(ConfigOutcome.PortTaken, again.Outcome);
-        Assert.Equal("port-taken", again.Code);
+        var first = (await bench.Configs.AddAsync(ConfigDefaults.Fresh("awg1"), default)).Record!;
+        var again = await bench.Configs.AddAsync(ConfigDefaults.Fresh("awg2") with { ListenPort = first.ListenPort, Address = ["10.8.1.1/24"] }, default);
+        Assert.True(again.IsOk, again.Message);
+        Assert.Equal(first.ListenPort, again.Record!.ListenPort);
+        Assert.NotEqual(first.PublicKey, again.Record.PublicKey);
+        var duplicate = await bench.Configs.AddAsync(first with { Name = "awg3" }, default);
+        Assert.Equal("udp-identity-taken", duplicate.Code);
+        Assert.Equal(2, (await bench.Configs.ListAsync(default)).Count);
     }
 
     [Fact]
@@ -335,7 +417,7 @@ public class ConfigTests
         var first = await bench.Configs.AddAsync(ConfigDefaults.Fresh("awg1"), default);
 
         var second = await bench.Configs.AddAsync(
-            ConfigDefaults.Fresh("awg2") with { ListenPort = 51821, ServicesPort = first.Record!.ListenPort },
+            ConfigDefaults.Fresh("awg2") with { ListenPort = 51821, ServicesPort = first.Record!.ListenPort, Address = ["10.8.1.1/24"] },
             default);
 
         Assert.True(second.IsOk);
@@ -364,7 +446,7 @@ public class ConfigTests
 
         var taken = await bench.Configs.AddAsync(draft, default);
         var elsewhere = await bench.Configs.AddAsync(draft with { ServicesPort = 9443 }, default);
-        var off = await bench.Configs.AddAsync(draft with { Name = "awg2", ListenPort = 51821, WebSocket = false }, default);
+        var off = await bench.Configs.AddAsync(draft with { Name = "awg2", ListenPort = 51821, WebSocket = false, Address = ["10.8.1.1/24"] }, default);
         await bench.Panel.SaveAsync(PanelDefaults.Settings with { Port = 8443, Path = "q1w2e3r4t5y6u7i8/panel" }, default);
         var deeper = await bench.Configs.ChangeAsync(off.Record!.Id, off.Record with { WebSocket = true }, default);
 
@@ -400,13 +482,13 @@ public class ConfigTests
         var first = (await bench.Configs.AddAsync(
             ConfigDefaults.Fresh("awg1") with { ServicesPort = 8443, WebSocket = true, WebSocketPath = "front1" },
             default)).Record!;
-        var draft = ConfigDefaults.Fresh("awg2") with { ListenPort = 51821, ServicesPort = 8443, WebSocket = true, WebSocketPath = "FRONT1" };
+        var draft = ConfigDefaults.Fresh("awg2") with { ListenPort = 51821, ServicesPort = 8443, WebSocket = true, WebSocketPath = "FRONT1", Address = ["10.8.1.1/24"] };
 
         var taken = await bench.Configs.AddAsync(draft, default);
         var elsewhere = await bench.Configs.AddAsync(draft with { ServicesPort = 9443 }, default);
         var moved = await bench.Configs.ChangeAsync(elsewhere.Record!.Id, elsewhere.Record with { ServicesPort = 8443 }, default);
         var apart = await bench.Configs.ChangeAsync(elsewhere.Record.Id, elsewhere.Record with { ServicesPort = 8443, WebSocketPath = "front2" }, default);
-        var off = await bench.Configs.AddAsync(draft with { Name = "awg3", ListenPort = 51822, WebSocket = false }, default);
+        var off = await bench.Configs.AddAsync(draft with { Name = "awg3", ListenPort = 51822, WebSocket = false, Address = ["10.8.2.1/24"] }, default);
         var kept = await bench.Configs.ChangeAsync(first.Id, first, default);
 
         Assert.Equal(ConfigOutcome.PortTaken, taken.Outcome);

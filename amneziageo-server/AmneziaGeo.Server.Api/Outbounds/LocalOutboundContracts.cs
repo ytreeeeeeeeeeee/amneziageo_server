@@ -31,7 +31,7 @@ public sealed record LocalOutboundRequest : OutboundRequest
     public override string Kind => OutboundKind.Local;
 
     /// <inheritdoc/>
-    protected override OutboundConfig Settings() => new LocalOutboundConfig
+    protected override OutboundConfig Settings(OutboundConfig? held) => new LocalOutboundConfig
     {
         Name = (Name ?? string.Empty).Trim(),
     };

@@ -1,4 +1,6 @@
+using System.Data;
 using System.Net;
+using System.Runtime.CompilerServices;
 using AmneziaGeo.Server.Awg.Client;
 using AmneziaGeo.Server.Awg.Config;
 using AmneziaGeo.Server.Awg.Device;
@@ -20,6 +22,7 @@ public enum ClientOutcome
     AddressTaken = 5,
     UnknownConfig = 6,
     UnknownTemplate = 7,
+    Changed = 8,
 }
 
 /// <summary>
@@ -61,7 +64,7 @@ public sealed class ClientStore
 {
     private static readonly char[] Breaks = [',', ' ', '\t', '\n', '\r'];
 
-    private static readonly SemaphoreSlim Writes = new(1, 1);
+    private static readonly ConditionalWeakTable<AppDbContext, SemaphoreSlim> Writes = new();
 
     private readonly AppDbContext _db;
 
@@ -251,11 +254,12 @@ public sealed class ClientStore
     /// <summary>
     /// Replaces the settings of a client, carrying its new name into the rules.
     /// </summary>
-    public async Task<ClientResult> ChangeAsync(long id, TunnelClient draft, CancellationToken ct)
+    public async Task<ClientResult> ChangeAsync(long id, TunnelClient draft, CancellationToken ct, long? expectedConfigId = null,
+        bool replaceProxyIds = true)
     {
         ArgumentNullException.ThrowIfNull(draft);
 
-        return await InTurnAsync(() => ChangeInTurnAsync(id, draft, ct), ct).ConfigureAwait(false);
+        return await InTurnAsync(() => ChangeInTurnAsync(id, draft, expectedConfigId, replaceProxyIds, ct), ct).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -400,21 +404,37 @@ public sealed class ClientStore
     }
 
     // Lets one write of the clients through at a time.
-    private static async Task<ClientResult> InTurnAsync(Func<Task<ClientResult>> write, CancellationToken ct)
+    private async Task<ClientResult> InTurnAsync(Func<Task<ClientResult>> write, CancellationToken ct)
     {
-        await Writes.WaitAsync(ct).ConfigureAwait(false);
+        var gate = Writes.GetValue(_db, static _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            return await write().ConfigureAwait(false);
+            if (_db.Database.CurrentTransaction is not null)
+            {
+                return await write().ConfigureAwait(false);
+            }
+            await using var transaction = await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct).ConfigureAwait(false);
+            var result = await write().ConfigureAwait(false);
+            if (result.IsOk)
+            {
+                await transaction.CommitAsync(ct).ConfigureAwait(false);
+            }
+            return result;
         }
         finally
         {
-            Writes.Release();
+            gate.Release();
         }
     }
 
-    private async Task<ClientResult> AddInTurnAsync(TunnelClient draft, CancellationToken ct) =>
-        await InsertAsync(await PlacedAsync(draft, ct).ConfigureAwait(false), fit: true, ct).ConfigureAwait(false);
+    private async Task<ClientResult> AddInTurnAsync(TunnelClient draft, CancellationToken ct)
+    {
+        var placed = await PlacedAsync(draft, ct).ConfigureAwait(false);
+        var (wanted, fault) = await CompletedAsync(placed, 0, ct).ConfigureAwait(false);
+        return fault is not null ? ClientResult.No(ClientOutcome.Invalid, fault.Code, fault.Message)
+            : await InsertAsync(wanted, fit: true, ct).ConfigureAwait(false);
+    }
 
     private async Task<ClientResult> ImportInTurnAsync(TunnelClient wanted, CancellationToken ct)
     {
@@ -428,7 +448,31 @@ public sealed class ClientStore
         return await InsertAsync(wanted with { Name = free }, fit: false, ct).ConfigureAwait(false);
     }
 
-    private async Task<ClientResult> ChangeInTurnAsync(long id, TunnelClient draft, CancellationToken ct)
+    public Task<ClientResult> RestoreMoveAsync(TunnelClient before, TunnelClient moved, CancellationToken ct) =>
+        InTurnAsync(async () =>
+        {
+            var entity = await _db.Clients.FirstOrDefaultAsync(client => client.Id == before.Id
+                && client.ConfigId == moved.ConfigId && client.UpdatedUtc == moved.UpdatedUtc, ct).ConfigureAwait(false);
+            if (entity is null)
+            {
+                return Changed();
+            }
+
+            if (await Refusal(before, before.Id, fit: false, ct).ConfigureAwait(false) is { } refusal)
+            {
+                return refusal;
+            }
+
+            var name = entity.Name;
+            Write(entity, before);
+            entity.ConfigId = before.ConfigId;
+            entity.UpdatedUtc = _time.GetUtcNow();
+            await NameFollow.ClientAsync(_db, name, before.Name, entity.UpdatedUtc, ct).ConfigureAwait(false);
+            await _db.SaveChangesAsync(ct).ConfigureAwait(false);
+            return ClientResult.Done(Read(entity));
+        }, ct);
+
+    private async Task<ClientResult> ChangeInTurnAsync(long id, TunnelClient draft, long? expectedConfigId, bool replaceProxyIds, CancellationToken ct)
     {
         var entity = await _db.Clients.FirstOrDefaultAsync(client => client.Id == id, ct).ConfigureAwait(false);
         if (entity is null)
@@ -436,7 +480,37 @@ public sealed class ClientStore
             return Missing(id);
         }
 
-        var wanted = Whole(draft) with { ConfigId = entity.ConfigId };
+        if (expectedConfigId is { } expected && expected != entity.ConfigId)
+        {
+            return Changed();
+        }
+
+        var previousProxies = TransportProxyStore.ReadIds(entity.ProxyIds);
+        var selected = Whole(draft) with
+        {
+            ConfigId = draft.ConfigId > 0 ? draft.ConfigId : entity.ConfigId,
+            ProxyIds = replaceProxyIds ? draft.ProxyIds : previousProxies,
+        };
+        if (replaceProxyIds && await TransportProxyStore.CheckIdsAsync(_db, selected.ProxyIds, previousProxies, ct).ConfigureAwait(false) is { } proxyFault)
+        {
+            return ClientResult.No(ClientOutcome.Invalid, proxyFault.Code, proxyFault.Message);
+        }
+        var moving = selected.ConfigId != entity.ConfigId;
+        if (moving && selected.IsEnabled && await _db.Configs.AnyAsync(
+                config => config.Id == selected.ConfigId && !config.IsEnabled, ct).ConfigureAwait(false))
+        {
+            return ClientResult.No(ClientOutcome.Invalid, "client-target-disabled", "the target interface is disabled");
+        }
+
+        var previous = Parts(entity.Address);
+        var automatic = moving && (selected.Address.Count == 0 || selected.Address.SequenceEqual(previous));
+        var (wanted, fault) = automatic
+            ? await RelocatedAsync(selected, previous, ct).ConfigureAwait(false)
+            : await CompletedAsync(selected, id, ct).ConfigureAwait(false);
+        if (fault is not null)
+        {
+            return ClientResult.No(ClientOutcome.Invalid, fault.Code, fault.Message);
+        }
         if (await Refusal(wanted, id, fit: true, ct).ConfigureAwait(false) is { } refusal)
         {
             return refusal;
@@ -445,6 +519,7 @@ public sealed class ClientStore
         var old = entity.Name;
         var now = _time.GetUtcNow();
         Write(entity, wanted);
+        entity.ConfigId = wanted.ConfigId;
         entity.UpdatedUtc = now;
         await NameFollow.ClientAsync(_db, old, entity.Name, now, ct).ConfigureAwait(false);
         await _db.SaveChangesAsync(ct).ConfigureAwait(false);
@@ -476,8 +551,43 @@ public sealed class ClientStore
         return draft with { Address = ClientPool.Free(own, [.. taken, .. own]) };
     }
 
+    private async Task<(TunnelClient Client, ClientFault? Fault)> RelocatedAsync(TunnelClient draft, IReadOnlyList<string> previous, CancellationToken ct)
+    {
+        var ranges = await _db.Configs.AsNoTracking().Where(one => one.Id == draft.ConfigId)
+            .Select(one => one.Address).FirstOrDefaultAsync(ct).ConfigureAwait(false);
+        if (ranges is null)
+        {
+            return (draft, null);
+        }
+
+        var taken = await AddressesAsync(draft.ConfigId, ct).ConfigureAwait(false);
+        var pick = ClientPool.Relocate(Parts(ranges), previous, taken);
+        return (draft with { Address = pick.Addresses }, pick.Fault);
+    }
+
+    private async Task<(TunnelClient Client, ClientFault? Fault)> CompletedAsync(TunnelClient draft, long id, CancellationToken ct)
+    {
+        if (draft.Address.Count == 0)
+        {
+            return (draft, null);
+        }
+        var ranges = await _db.Configs.AsNoTracking().Where(one => one.Id == draft.ConfigId).Select(one => one.Address).FirstOrDefaultAsync(ct).ConfigureAwait(false);
+        if (ranges is null)
+        {
+            return (draft, null);
+        }
+        var held = await _db.Clients.AsNoTracking().Where(one => one.ConfigId == draft.ConfigId && one.Id != id).Select(one => one.Address).ToArrayAsync(ct).ConfigureAwait(false);
+        var pick = ClientIpv6.Complete(Parts(ranges), draft.Address, held.SelectMany(Parts));
+        return (draft with { Address = pick.Addresses }, pick.Fault);
+    }
+
     private async Task<ClientResult> InsertAsync(TunnelClient wanted, bool fit, CancellationToken ct)
     {
+        if (await TransportProxyStore.CheckIdsAsync(_db, wanted.ProxyIds, null, ct).ConfigureAwait(false) is { } proxyFault)
+        {
+            return ClientResult.No(ClientOutcome.Invalid, proxyFault.Code, proxyFault.Message);
+        }
+
         if (await Refusal(wanted, 0, fit, ct).ConfigureAwait(false) is { } refusal)
         {
             return refusal;
@@ -569,10 +679,13 @@ public sealed class ClientStore
     private static ClientResult KeyTaken() =>
         ClientResult.No(ClientOutcome.KeyTaken, "client-key-taken", "another client already carries this public key");
 
+    private static ClientResult Changed() =>
+        ClientResult.No(ClientOutcome.Changed, "client-changed", "the client changed while the request was in progress");
+
     private static ClientResult Missing(long id) =>
         ClientResult.No(ClientOutcome.Unknown, "unknown-client", $"there is no client under the number {id}");
 
-    private static TunnelClient Read(ClientEntity entity) => new()
+    internal static TunnelClient Read(ClientEntity entity) => new()
     {
         Id = entity.Id,
         ConfigId = entity.ConfigId,
@@ -584,10 +697,13 @@ public sealed class ClientStore
         IsEnabled = entity.IsEnabled,
         Note = entity.Note,
         TemplateId = entity.TemplateId,
+        ProxyIds = TransportProxyStore.ReadIds(entity.ProxyIds),
         DnsMode = (DnsChoice)entity.DnsMode,
         Dns = Parts(entity.Dns),
         SubscriptionId = entity.SubscriptionId,
         DailyLimit = entity.DailyLimit,
+        Limits = TrafficLimitsData.Read(entity.LimitsJson),
+        OverrideLimits = entity.OverrideLimits,
         Inbound = (ClientInbound)entity.Inbound,
         Disconnect = entity.Disconnect,
         DisconnectRefused = entity.DisconnectRefused,
@@ -605,10 +721,13 @@ public sealed class ClientStore
         entity.IsEnabled = client.IsEnabled;
         entity.Note = client.Note.Trim();
         entity.TemplateId = client.TemplateId;
+        entity.ProxyIds = client.ProxyIds is { } proxies ? string.Join(", ", proxies.Distinct()) : null;
         entity.DnsMode = (int)client.DnsMode;
         entity.Dns = string.Join(", ", client.Dns);
         entity.SubscriptionId = client.SubscriptionId.Trim();
         entity.DailyLimit = client.DailyLimit;
+        entity.LimitsJson = TrafficLimitsData.Write(client.Limits);
+        entity.OverrideLimits = client.OverrideLimits;
         entity.Inbound = (int)client.Inbound;
         entity.Disconnect = client.Disconnect;
     }

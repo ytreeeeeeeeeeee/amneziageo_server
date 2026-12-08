@@ -23,6 +23,7 @@ export interface Obfuscation {
   i3: string | null
   i4: string | null
   i5: string | null
+  cpsProfile?: "quic" | "custom" | null
   headerProtectionKey: string
   contentPaddingAddition: string
   rekeyAfterTime: string
@@ -34,12 +35,21 @@ export interface Obfuscation {
   disableCookies: boolean
 }
 
+export interface ConfigSubnetOverlap {
+  name: string
+  range: string
+  otherName: string
+  otherRange: string
+}
+
 export interface Config {
   id: number
   name: string
   host: string
   listenPort: number
+  udpPrivate: boolean
   address: string[]
+  ipv6AutoAddress?: string
   dns: string[]
   allowedIps: string[]
   mtu: number
@@ -47,6 +57,7 @@ export interface Config {
   offlineAfter: number
   isEnabled: boolean
   isDefault: boolean
+  subnetOverlap?: ConfigSubnetOverlap | null
   nat: boolean
   opened: boolean
   inbound: Inbound
@@ -57,6 +68,7 @@ export interface Config {
   publicKey: string
   privateKey: string | null
   presharedKey: string | null
+  hasPresharedKey?: boolean
   obfuscation: Obfuscation
   createdUtc: string
   updatedUtc: string
@@ -66,7 +78,9 @@ export interface ConfigDraft {
   name: string
   host: string
   listenPort: number
+  udpPrivate: boolean
   address: string[]
+  ipv6AutoAddress?: string
   dns: string[]
   allowedIps: string[]
   mtu: number
@@ -83,6 +97,10 @@ export interface ConfigDraft {
   privateKey: string
   presharedKey: string
   obfuscation: Obfuscation
+  defer?: boolean
+  expectedRevision?: string
+  expectedDraftRevision?: string
+  expectedClientsRevision?: string
   rules?: number[]
 }
 
@@ -118,6 +136,25 @@ export function useFreshConfig(enabled: boolean, name: string) {
   })
 }
 
+export interface ConfigIpv6Request {
+  id?: number
+  address: string[]
+  ipv6AutoAddress: string
+}
+
+export interface ConfigIpv6 {
+  available: boolean
+  reason: string
+  address: string[]
+  ipv6AutoAddress: string
+}
+
+export function useConfigIpv6() {
+  return useMutation({
+    mutationFn: async (draft: ConfigIpv6Request) => (await client.post<ConfigIpv6>("/configs/ipv6", draft)).data,
+  })
+}
+
 export function useAddConfig() {
   return useRefreshing(async (draft: ConfigDraft & Holding) => (await client.post<Config>("/configs", draft)).data)
 }
@@ -148,6 +185,12 @@ export function useKeyPair() {
   })
 }
 
+export function useQuicProfile(group: "configs" | "outbounds") {
+  return useMutation({
+    mutationFn: async () => (await client.post<{ i1: string }>(`/${group}/cps/quic`)).data,
+  })
+}
+
 export function useImportConfig() {
   return useMutation({
     mutationFn: async ({ name, text }: { name: string; text: string }) =>
@@ -175,7 +218,22 @@ export function downedOf(error: unknown): Downed | null {
     : null
 }
 
+export function subnetOverlapText(t: Text, overlap: ConfigSubnetOverlap): string {
+  return t("configs.subnetOverlap", {
+    name: overlap.name, range: overlap.range, other: overlap.otherName, otherRange: overlap.otherRange,
+  })
+}
+
 export function failure(t: Text, error: unknown): string {
+  if (axios.isAxiosError(error) && error.response?.data?.error === "ipv6-check-failed") return t("error.ipv6CheckFailed")
+  if (axios.isAxiosError(error) && error.response?.data?.error === "ipv6-address-unavailable") return t("error.ipv6AddressUnavailable")
+  if (axios.isAxiosError(error) && error.response?.data?.error === "ipv6-auto-address-taken") return t("error.ipv6AutoAddressTaken")
+  if (axios.isAxiosError(error) && error.response?.data?.error === "config-subnet-overlap") {
+    const overlap = error.response.data.conflict as ConfigSubnetOverlap | undefined
+    if (overlap) return subnetOverlapText(t, overlap)
+  }
+  if (axios.isAxiosError(error) && error.response?.data?.error === "config-change-pending") return t("error.configChangePending")
+  if (axios.isAxiosError(error) && error.response?.data?.error === "config-change-stale") return t("error.configChangeStale")
   const downed = downedOf(error)
   if (downed?.error === "raise-failed") {
     return t("error.raiseFailed", { reason: downed.message })
@@ -193,7 +251,9 @@ export function draftOf(config: Config): ConfigDraft {
     name: config.name,
     host: config.host,
     listenPort: config.listenPort,
+    udpPrivate: config.udpPrivate ?? false,
     address: config.address,
+    ipv6AutoAddress: config.ipv6AutoAddress ?? "",
     dns: config.dns,
     allowedIps: config.allowedIps,
     mtu: config.mtu,
@@ -220,9 +280,43 @@ function useRefreshing<TArgs, TResult>(call: (args: TArgs) => Promise<TResult>) 
     mutationFn: call,
     onSettled: async () => {
       await queryClient.invalidateQueries({ queryKey: ["configs"] })
+      await queryClient.invalidateQueries({ queryKey: ["clients"] })
+      await queryClient.invalidateQueries({ queryKey: ["client-config"] })
+      await queryClient.invalidateQueries({ queryKey: ["client-info"] })
       await queryClient.invalidateQueries({ queryKey: ["firewall", "port"] })
       await queryClient.invalidateQueries({ queryKey: ["dns-conflicts"] })
-      await queryClient.invalidateQueries({ queryKey: ["rules"] })
+      await queryClient.invalidateQueries({ queryKey: ["routing-entries"] })
     },
   })
+}
+
+export interface ConfigChangePreview {
+  baseRevision: string
+  clientsRevision: string
+  addressFault?: { code: string; message: string } | null
+  clients: { id: number; name: string; revision: string; fields: string[]; requiresCoordination: boolean }[]
+}
+export interface PendingConfigChange {
+  configId: number
+  name: string
+  createdUtc: string
+  stale: boolean
+  draftRevision: string
+  preview: ConfigChangePreview
+}
+export function useConfigPreview() {
+  return useMutation({ mutationFn: async ({ id, draft }: { id: number; draft: ConfigDraft & Holding }) =>
+    (await client.post<ConfigChangePreview>(`/configs/${id}/preview`, draft)).data })
+}
+export function usePendingConfig(id: number, enabled = true) {
+  return useQuery({ queryKey: ["configs", id, "pending"], enabled, queryFn: async () => {
+    const reply = await client.get<PendingConfigChange>(`/configs/${id}/pending`)
+    return reply.status === 204 ? null : reply.data
+  } })
+}
+export function useApplyPendingConfig() {
+  return useRefreshing((id: number) => client.post(`/configs/${id}/pending/apply`))
+}
+export function useCancelPendingConfig() {
+  return useRefreshing((id: number) => client.delete(`/configs/${id}/pending`))
 }

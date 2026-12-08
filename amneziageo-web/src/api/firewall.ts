@@ -27,6 +27,25 @@ export interface Holding {
 // What holds a port open: an endpoint, the panel or the subscriptions.
 export type PortOwner = { kind: "endpoint"; id: number } | { kind: "panel" } | { kind: "subscriptions" }
 
+export interface TunnelFirewallCheck {
+  kind: "dns" | "forward"
+  interface: string
+  source: string
+  destination: string
+  port: number
+  protocol: string
+  state: PortState | "no-user-allow"
+}
+
+export function useTunnelFirewall(id?: number) {
+  return useQuery({
+    queryKey: ["firewall", "tunnel", id],
+    queryFn: async () => (await client.get<{ resolverRunning: boolean; checks: TunnelFirewallCheck[] }>("/firewall/tunnel/" + id)).data,
+    enabled: id !== undefined,
+    staleTime: 10000,
+  })
+}
+
 export function usePortState(port: number, enabled: boolean, protocol: "tcp" | "udp" = "tcp") {
   return useQuery({
     queryKey: ["firewall", "port", protocol, port],
@@ -56,7 +75,7 @@ export function useOpenPort() {
       await client.post(pathOf(owner))
     },
     onSettled: async (_answer, _error, owner) => {
-      await queryClient.invalidateQueries({ queryKey: ["firewall", "port"] })
+      await queryClient.invalidateQueries({ queryKey: ["firewall"] })
       await queryClient.invalidateQueries({ queryKey: [keyOf(owner)] })
     },
   })

@@ -1,6 +1,9 @@
 using System.ComponentModel;
 using AmneziaGeo.Server.Api.Auth;
+using AmneziaGeo.Server.Api.Rules;
 using AmneziaGeo.Server.Auth;
+using AmneziaGeo.Server.Dal;
+using AmneziaGeo.Server.Routing.Dns;
 using AmneziaGeo.Server.Routing.Firewall;
 using AmneziaGeo.Server.Routing.Host;
 
@@ -40,6 +43,7 @@ public static class FirewallServices
             provider.GetRequiredService<IHostCommands>(),
             provider.GetRequiredService<IHostNetwork>()));
         services.AddScoped<FirewallApplier>();
+        services.AddSingleton<TunnelFirewall>();
 
         return services;
     }
@@ -54,6 +58,7 @@ public static class FirewallServices
         var reading = routes.MapGroup("/api/firewall").RequireScope(Scopes.ReadState);
         reading.MapGet("/", ReachAsync);
         reading.MapGet("/port", PortAsync);
+        reading.MapGet("/tunnel/{id:long}", TunnelAsync);
 
         return routes;
     }
@@ -80,6 +85,15 @@ public static class FirewallServices
         var reach = await host.ReachAsync(ct).ConfigureAwait(false);
 
         return Results.Ok(new FirewallAnswer(reach.Engine, reach.IsAble, reach.Reason, reach.Message));
+    }
+
+    private static async Task<IResult> TunnelAsync(
+        long id, ConfigStore configs, DnsState resolver, TunnelFirewall diagnostics, RoutePlans plans, CancellationToken ct)
+    {
+        var config = await configs.FindAsync(id, ct).ConfigureAwait(false);
+        return config is null
+            ? Results.NotFound()
+            : Results.Ok(await diagnostics.ReadAsync([config], resolver, ct, plans.Held).ConfigureAwait(false));
     }
 
     private static async Task<IResult> PortAsync(

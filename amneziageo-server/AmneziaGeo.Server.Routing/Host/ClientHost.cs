@@ -1,4 +1,5 @@
 using System.Net.Sockets;
+using AmneziaGeo.Server.Routing.Udp;
 using AmneziaGeo.Server.Awg.Client;
 using AmneziaGeo.Server.Awg.Config;
 using AmneziaGeo.Server.Awg.Device;
@@ -34,6 +35,13 @@ public sealed class ClientHost
     private readonly TimeProvider _time;
 
     private readonly TrafficLedger? _ledger;
+    private readonly UdpPorts? _udp;
+
+    private readonly EndpointRuntime? _runtime;
+
+    private readonly Lock _counterSync = new();
+
+    private readonly SemaphoreSlim _operations = new(1, 1);
 
     /// <summary>
     /// ctor
@@ -43,14 +51,18 @@ public sealed class ClientHost
         IAwgDevices devices,
         InterfaceFile file,
         TimeProvider? time = null,
-        TrafficLedger? ledger = null)
+        TrafficLedger? ledger = null, UdpPorts? udp = null, EndpointRuntime? runtime = null)
     {
         _network = network;
         _devices = devices;
         _file = file;
         _time = time ?? TimeProvider.System;
         _ledger = ledger;
+        _udp = udp;
+        _runtime = runtime;
     }
+
+    public Func<ServerConfig, IReadOnlyList<TunnelClient>, CancellationToken, Task<BandwidthSync>>? PrepareLimits { get; set; }
 
     /// <summary>
     /// Puts the clients of an endpoint that are on and within their daily limit on its interface and into the file the
@@ -60,26 +72,65 @@ public sealed class ClientHost
         ServerConfig config,
         IReadOnlyList<TunnelClient> clients,
         IReadOnlyList<string> gone,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool allowDisabled = false)
+    {
+        await _operations.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            return await SyncCoreAsync(config, clients, gone, ct, allowDisabled).ConfigureAwait(false);
+        }
+        finally
+        {
+            _operations.Release();
+        }
+    }
+
+    private async Task<ClientSync> SyncCoreAsync(
+        ServerConfig config,
+        IReadOnlyList<TunnelClient> clients,
+        IReadOnlyList<string> gone,
+        CancellationToken ct,
+        bool allowDisabled)
     {
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(clients);
         ArgumentNullException.ThrowIfNull(gone);
 
-        var laid = Laid(clients);
         try
         {
-            await _file.WriteAsync(config, laid, ct).ConfigureAwait(false);
-            if (!_network.HasLink(config.Name))
+            if (_runtime?.Running == false)
             {
-                return new ClientSync(false, $"the host carries no interface called '{config.Name}'");
+                await _file.WriteAsync(config, Laid(clients), ct).ConfigureAwait(false);
+
+                return ClientSync.Done;
             }
 
-            var away = laid.Where(client => !client.IsEnabled).Select(client => client.PublicKey).Concat(gone);
-            _devices.Apply(ClientDevice.Away(config, away));
-            _devices.Apply(ClientDevice.Update(config, laid));
+            var shaping = PrepareLimits is null ? new BandwidthSync(true, string.Empty)
+                : await PrepareLimits(config, clients, ct).ConfigureAwait(false);
+            var laid = Laid(clients);
+            if (!_network.HasLink(config.Name))
+            {
+                await _file.WriteAsync(config, laid, ct).ConfigureAwait(false);
+                return allowDisabled && !config.IsEnabled
+                    ? ClientSync.Done : new ClientSync(false, $"the host carries no interface called '{config.Name}'");
+            }
 
-            return ClientSync.Done;
+            var counterGate = _ledger?.CounterGate ?? _counterSync;
+            lock (counterGate)
+            {
+                laid = Laid(clients);
+                var away = laid.Where(client => !client.IsEnabled).Select(client => client.PublicKey).Concat(gone);
+                _devices.Apply(ClientDevice.Away(config, away));
+                foreach (var client in laid.Where(client => !client.IsEnabled))
+                {
+                    _ledger?.ForgetCounters(client.Id);
+                }
+                _devices.Apply(ClientDevice.Update(config, laid));
+            }
+
+            await _file.WriteAsync(config, Laid(clients), ct).ConfigureAwait(false);
+            return shaping.IsDone ? ClientSync.Done : new ClientSync(false, shaping.Message);
         }
         catch (Exception ex)
             when (ex is NetlinkException or SocketException or IOException or UnauthorizedAccessException
@@ -132,7 +183,8 @@ public sealed class ClientHost
         {
             var device = _devices.Find(config.Name);
 
-            return device?.Peers.ToDictionary(peer => peer.PublicKey, StringComparer.Ordinal);
+            return device?.Peers.Select(peer => peer.Endpoint is { } endpoint && _udp is not null
+                ? peer with { Endpoint = _udp.Public(endpoint) } : peer).ToDictionary(peer => peer.PublicKey, StringComparer.Ordinal);
         }
         catch (Exception ex) when (ex is NetlinkException or IOException or InvalidOperationException)
         {

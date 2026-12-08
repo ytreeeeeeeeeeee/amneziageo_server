@@ -1,4 +1,6 @@
 import { useState } from "react"
+import { useNavigate } from "react-router-dom"
+import { EditorClose, useEditorExit } from "@/components/EditorExit"
 import { complaint, reason } from "@/api/auth"
 import { useConfigs } from "@/api/configs"
 import { useFailure } from "@/api/failure"
@@ -42,6 +44,7 @@ export function Subscriptions() {
 function Editor({ settings, may }: { settings: Subscription; may: boolean }) {
   const t = useText()
   const dispatch = useAppDispatch()
+  const navigate = useNavigate()
   const kept = useAppSelector((s) => s.drafts.subscription)
   const [fault, setFault] = useState<TextKey | null>(null)
   const save = useSaveSubscription()
@@ -115,6 +118,8 @@ function Editor({ settings, may }: { settings: Subscription; may: boolean }) {
     void keep(opening ? { opened: true } : {})
   }
 
+  const { prompt } = useEditorExit(may && (kept !== null || opening), save.isPending, drop)
+
   function drop() {
     setFault(null)
     setOpening(false)
@@ -123,6 +128,8 @@ function Editor({ settings, may }: { settings: Subscription; may: boolean }) {
 
   return (
     <div className="mt-4 flex flex-col gap-4">
+      <EditorClose onClose={() => navigate("/settings")} pending={save.isPending} />
+      {prompt}
       <Part title={t("subscription.partServing")}>
         <div className="sm:col-span-2">
           <Switch
@@ -211,6 +218,12 @@ function Editor({ settings, may }: { settings: Subscription; may: boolean }) {
           caption={t("subscription.updateHours")}
           value={draft.updateHours}
           onChange={(updateHours) => set({ updateHours })}
+        />
+        <Count
+          id="subscription-linked-refresh"
+          caption={t("subscription.linkedRefresh")}
+          value={draft.linkedRefreshMinutes}
+          onChange={(linkedRefreshMinutes) => set({ linkedRefreshMinutes })}
         />
 
         <Line

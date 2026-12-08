@@ -19,7 +19,7 @@ export function ServicesAlert() {
 
   return (
     <Link
-      to="/"
+      to="/#service-issues"
       title={told}
       aria-label={told}
       className="flex items-center gap-1.5 rounded-full border border-alarm-line bg-alarm-soft px-2.5 py-1 text-xs font-medium text-alarm"

@@ -99,9 +99,9 @@ public class InterfaceOutboundTests
         var four = Settings();
         var six = four with { Name = "six", Ipv4 = false, Ipv6 = true, Mark = four.Mark + 1 };
         var ways = new RouteWays([four, six], [new Balancer { Name = "both", Members = [four.Name, six.Name] }], null);
-        Assert.Null(DnsExit.Way(DnsDefaults.Settings with { Outbound = four.Name }, ways,
+        Assert.Null(DnsExit.Way(four.Name, ways,
             family: AddressFamily.InterNetworkV6).Mark);
-        Assert.Equal(six.Mark, DnsExit.Way(DnsDefaults.Settings with { Outbound = "both" }, ways,
+        Assert.Equal(six.Mark, DnsExit.Way("both", ways,
             family: AddressFamily.InterNetworkV6).Mark);
         var asked = new List<AddressFamily>();
         using var upstream = new DnsUpstream(["192.0.2.53", "2001:db8::53"], TimeSpan.FromSeconds(1),
@@ -360,7 +360,7 @@ public class InterfaceOutboundTests
         try
         {
             await using var db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>()
-                .UseSqlite($"Data Source={copy}").Options);
+                .UseSqlite($"Data Source={copy};Pooling=False").Options);
             var row = Assert.IsType<InterfaceOutboundEntity>(await db.Outbounds.AsNoTracking().SingleAsync());
             var restored = Assert.IsType<InterfaceOutboundConfig>(row.ToConfig());
             Assert.Equal(saved.Id, restored.Id);
@@ -386,16 +386,22 @@ public class InterfaceOutboundTests
     [Fact]
     public async Task MigrationCreatesOnlyCurrentColumnsAndRefusesADestructiveDowngrade()
     {
-        using var bench = new Bench();
-        var added = await bench.Outbounds.AddAsync(Settings(), CancellationToken.None);
-        Assert.True(added.IsOk);
-        Assert.False(bench.Db.Database.HasPendingModelChanges());
-        var columns = await bench.Db.Database.SqlQueryRaw<string>(
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>().UseSqlite(connection).Options);
+        var migrator = db.GetService<IMigrator>();
+        await migrator.MigrateAsync("20261118185500_AddInterfaceOutbounds");
+        var columns = await db.Database.SqlQueryRaw<string>(
             """SELECT name AS Value FROM pragma_table_info('InterfaceOutbounds')""").ToListAsync();
         Assert.Equal(["Gateway4", "Gateway6", "Id", "InterfaceName", "Ipv4", "Ipv6"], columns.Order());
-        await Assert.ThrowsAsync<SqliteException>(() => bench.Db.GetService<IMigrator>()
-            .MigrateAsync("20261113152742_AddLocalOutboundType"));
-        Assert.Single(await bench.Db.Set<InterfaceOutboundEntity>().ToListAsync());
+        await db.Database.ExecuteSqlRawAsync("""
+            INSERT INTO Outbounds (Id, Name, Kind, Position, IsEnabled, Dns, Probe, ProbeEvery, ClosePrivate, Mark, "Table", CreatedUtc, UpdatedUtc)
+            VALUES (1, 'exit', 'interface', 1, 1, '', '', 0, 0, 42497, 42601, '2026-09-06', '2026-09-06');
+            INSERT INTO InterfaceOutbounds (Id, InterfaceName, Ipv4, Ipv6, Gateway4, Gateway6)
+            VALUES (1, 'tt-ams', 1, 0, '', '');
+            """);
+        await Assert.ThrowsAsync<SqliteException>(() => migrator.MigrateAsync("20261113152742_AddLocalOutboundType"));
+        Assert.Equal(1, await db.Database.SqlQueryRaw<int>("SELECT COUNT(*) AS Value FROM InterfaceOutbounds").SingleAsync());
     }
 
     private static InterfaceOutboundConfig Settings() => new()

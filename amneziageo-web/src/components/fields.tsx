@@ -101,6 +101,7 @@ export function ListLine({
   wide = false,
   placeholder = "",
   fault = "",
+  after,
 }: {
   id: string
   caption: ReactNode
@@ -109,6 +110,7 @@ export function ListLine({
   wide?: boolean
   placeholder?: string
   fault?: string
+  after?: ReactNode
 }) {
   const [text, setText] = useListed(value, ", ")
 
@@ -125,6 +127,7 @@ export function ListLine({
       wide={wide}
       placeholder={placeholder}
       fault={fault}
+      after={after}
     />
   )
 }
@@ -245,6 +248,7 @@ export function Pick({
   children,
   wide = false,
   disabled = false,
+  note,
 }: {
   id: string
   caption: ReactNode
@@ -253,6 +257,7 @@ export function Pick({
   children: ReactNode
   wide?: boolean
   disabled?: boolean
+  note?: ReactNode
 }) {
   return (
     <div className={wide ? "sm:col-span-2" : ""}>
@@ -268,6 +273,7 @@ export function Pick({
       >
         {children}
       </select>
+      {note}
     </div>
   )
 }
@@ -512,6 +518,7 @@ export interface LinkItem {
   note?: string
   mark?: string
   to?: string
+  disabled?: boolean
 }
 
 // Names of entities as links: the field adds one, the cross takes off one not in fixed; without onChange it only reads.
@@ -521,6 +528,7 @@ export function Links({
   items,
   placeholder,
   fixed = [],
+  orderLabels,
   onChange,
 }: {
   id: string
@@ -528,18 +536,19 @@ export function Links({
   items: LinkItem[]
   placeholder: string
   fixed?: string[]
+  orderLabels?: readonly [string, string]
   onChange?: (value: string[]) => void
 }) {
   const [text, setText] = useState("")
   const [open, setOpen] = useState(false)
   const known = new Map(items.map((item): [string, LinkItem] => [item.key, item]))
   const query = text.trim().toLowerCase()
-  const left = items.filter((item) => !value.includes(item.key) && item.name.toLowerCase().includes(query))
+  const left = items.filter((item) => !item.disabled && !value.includes(item.key) && item.name.toLowerCase().includes(query))
   const last = value.at(-1)
 
   function add(key: string) {
     setText("")
-    if (onChange !== undefined && !value.includes(key)) {
+    if (onChange !== undefined && !value.includes(key) && !known.get(key)?.disabled) {
       onChange([...value, key])
     }
   }
@@ -563,7 +572,7 @@ export function Links({
   return (
     <div className="relative">
       <div className={`flex min-h-10 flex-wrap items-center gap-1 ${field} ${onChange === undefined ? "bg-hover/40" : ""}`}>
-        {value.map((key) => {
+        {value.map((key, index) => {
           const item = known.get(key)
 
           return (
@@ -576,6 +585,22 @@ export function Links({
                 </Link>
               )}
               {item?.mark !== undefined && <span className="text-xs text-muted">{item.mark}</span>}
+              {onChange !== undefined && orderLabels?.map((name, direction) => {
+                const next = index + (direction === 0 ? -1 : 1)
+                return (
+                  <button key={name} type="button" aria-label={name} title={name}
+                    className="text-muted hover:text-brand-ink disabled:opacity-30"
+                    disabled={next < 0 || next >= value.length}
+                    onClick={() => {
+                      const ordered = [...value]
+                      ordered[index] = ordered[next]
+                      ordered[next] = key
+                      onChange(ordered)
+                    }}>
+                    {direction === 0 ? "↑" : "↓"}
+                  </button>
+                )
+              })}
               {onChange !== undefined && !fixed.includes(key) && (
                 <button
                   type="button"

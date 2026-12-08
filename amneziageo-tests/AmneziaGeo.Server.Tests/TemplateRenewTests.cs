@@ -1,7 +1,11 @@
 using System.Net;
 using System.Net.Sockets;
 using AmneziaGeo.Server.Api.Clients;
+using AmneziaGeo.Server.Api.Dns;
+using AmneziaGeo.Server.Api.Rules;
 using AmneziaGeo.Server.Awg.Client;
+using AmneziaGeo.Server.Geo;
+using AmneziaGeo.Server.Routing.Route;
 using AmneziaGeo.Server.Routing.Balance;
 using AmneziaGeo.Server.Routing.Dns;
 using AmneziaGeo.Server.Routing.Outbound;
@@ -81,7 +85,7 @@ public class TemplateRenewTests
         Assert.True(outbound.IsOk, outbound.Message);
         var template = await StaleAsync(bench, TimeSpan.FromDays(2), "domain:example.com");
 
-        var pass = await Refresher(bench, server.Point, outbound.Record!.Name).RenewAsync(template, CancellationToken.None);
+        var pass = await Refresher(bench, server.Point, outbound.Record!).RenewAsync(template, CancellationToken.None);
 
         Assert.Same(template, pass.Template);
         Assert.Equal("the outbound 'ipv6-exit' does not support the name server's IP family", pass.Silence);
@@ -120,20 +124,21 @@ public class TemplateRenewTests
     private static TemplateRenewer Renewer(Bench bench, IPEndPoint server) =>
         new(bench.Templates, Refresher(bench, server), bench.Clock, NullLogger<TemplateRenewer>.Instance);
 
-    private static TemplateRefresher Refresher(Bench bench, IPEndPoint server, string outbound = "")
+    private static TemplateRefresher Refresher(Bench bench, IPEndPoint server, OutboundConfig? outbound = null)
     {
-        var resolver = new DnsState();
-        resolver.Took(DnsDefaults.Settings with { Upstreams = [$"{server.Address}:{server.Port}"], Outbound = outbound });
+        var plans = new RoutePlans();
+        var rule = new TrafficRule { Id = 1, Name = "template-dns", Dns = [$"{server.Address}:{server.Port}"] };
+        var access = outbound is null ? RouteAction.Direct : RouteAction.Out;
+        IReadOnlyList<OutboundConfig> exits = outbound is null ? [] : [outbound];
+        plans.Keep(RoutePlan.Build(
+            [new RouteRule { Id = 1, Name = "templates", Action = access, Outbound = outbound?.Name ?? "", RuleIds = [1], Criteria = [rule] }],
+            exits, GeoIndex.Load([], bench.GeoFiles), []));
+        var sets = new DnsSets(new Ledger());
+        var routing = new RouteApplier(bench.Rules, bench.Outbounds, bench.Balancers, bench.Configs,
+            bench.Geo, bench.Resolver, new DnsState(), bench.GeoFiles, plans, new BalanceLive(), sets, bench.Clients,
+            null!, null!, null!, bench.Templates, new StandInBook(bench.Clock), new Ledger(), NullLogger<RouteApplier>.Instance);
 
-        return new TemplateRefresher(
-            bench.Geo,
-            bench.GeoFiles,
-            bench.Resolver,
-            resolver,
-            bench.Outbounds,
-            bench.Balancers,
-            new BalanceLive(),
-            bench.Clock);
+        return new TemplateRefresher(bench.Geo, bench.GeoFiles, routing, bench.Clock);
     }
 
     // Returns a port of the loopback nobody listens on.

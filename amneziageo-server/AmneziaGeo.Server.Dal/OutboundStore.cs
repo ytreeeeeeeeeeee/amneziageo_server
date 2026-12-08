@@ -1,3 +1,8 @@
+using System.Net;
+using System.Text.Json;
+using AmneziaGeo.Server.Awg.Config;
+using AmneziaGeo.Server.Core.Proxy;
+using AmneziaGeo.Server.Core.Crypto;
 using AmneziaGeo.Server.Routing.Outbound;
 using Microsoft.EntityFrameworkCore;
 
@@ -48,6 +53,8 @@ public sealed record OutboundResult(
 public sealed class OutboundStore
 {
     private readonly IReadOnlyList<IOutboundEntityFactory> _factories;
+    private static readonly JsonSerializerOptions DiscoveryJson = new(JsonSerializerDefaults.Web);
+
     private readonly AppDbContext _db;
     private readonly TimeProvider _time;
 
@@ -71,7 +78,21 @@ public sealed class OutboundStore
             .OrderBy(outbound => outbound.Position)
             .ToListAsync(ct)
             .ConfigureAwait(false);
-        return [.. found.Select(one => one.ToConfig())];
+
+        var outbounds = await new LinkedPaths(_db).ResolveAsync([.. found.Select(one => one.ToConfig())], ct).ConfigureAwait(false);
+        if (outbounds.All(one => one.ProxyId is null))
+        {
+            return outbounds;
+        }
+
+        var proxies = new TransportProxyStore(_db);
+        var ids = outbounds.Select(one => one.ProxyId).OfType<long>().Distinct().ToArray();
+        var held = await _db.TransportProxies.AsNoTracking().Where(one => ids.Contains(one.Id)).ToListAsync(ct).ConfigureAwait(false);
+        var targets = await proxies.TargetsAsync(held, ct).ConfigureAwait(false);
+        var byId = held.ToDictionary(one => one.Id);
+        return [.. outbounds.Select(one => one.ProxyId is { } proxyId && byId.TryGetValue(proxyId, out var proxy)
+            ? one with { ProxyLink = Link(one, proxy, targets[proxyId]) }
+            : one)];
     }
 
     /// <summary>
@@ -83,8 +104,25 @@ public sealed class OutboundStore
             .AsNoTracking()
             .FirstOrDefaultAsync(outbound => outbound.Id == id, ct)
             .ConfigureAwait(false);
-        return found is null ? null : found.ToConfig();
+
+        return found is null ? null : await ResolveAsync(found.ToConfig(), ct).ConfigureAwait(false);
     }
+
+    public async Task<bool> DiscoverAsync(OutboundConfig held, OutboundDiscovery observed, CancellationToken ct)
+    {
+        var before = DiscoveryText(held.Discovery);
+        var after = DiscoveryText(observed);
+        var changed = await _db.Outbounds.Where(one => one.Id == held.Id && one.UpdatedUtc == held.UpdatedUtc
+            && one.DiscoveryJson == before).ExecuteUpdateAsync(set => set.SetProperty(one => one.DiscoveryJson, after), ct).ConfigureAwait(false);
+        return changed == 1;
+    }
+
+    internal static string DiscoveryText(OutboundDiscovery discovery) => discovery is
+        { Service: { Port: 0, ServerName.Length: 0, Pin.Length: 0 }, Active: null, CheckedUtc: null, Fault.Length: 0, Offers.Count: 0 }
+        ? string.Empty : JsonSerializer.Serialize(discovery, DiscoveryJson);
+
+    internal static OutboundDiscovery ReadDiscovery(string text) =>
+        text.Length == 0 ? new() : JsonSerializer.Deserialize<OutboundDiscovery>(text, DiscoveryJson) ?? new();
 
     /// <summary>
     /// Adds the outbound that leaves through the uplink of the host, once, to a fresh database.
@@ -110,7 +148,7 @@ public sealed class OutboundStore
     /// <summary>
     /// Adds an outbound, giving it the first free mark and the place at the end.
     /// </summary>
-    public async Task<OutboundResult> AddAsync(OutboundConfig draft, CancellationToken ct)
+    public Task<OutboundResult> AddAsync(OutboundConfig draft, CancellationToken ct) => _db.AloneAsync(async () =>
     {
         ArgumentNullException.ThrowIfNull(draft);
         if (await TakenAsync(draft.Name, 0, ct).ConfigureAwait(false))
@@ -130,9 +168,12 @@ public sealed class OutboundStore
             Table = OutboundRules.TableOf(mark, draft.UsesInterface),
             Position = await NextPositionAsync(ct).ConfigureAwait(false),
         };
-        if (OutboundRules.Check(full) is { } fault)
+
+        full = await ResolveAsync(full, ct).ConfigureAwait(false);
+        var fault = OutboundRules.Check(full) ?? await CheckConnectionAsync(full, ct).ConfigureAwait(false);
+        if (fault is not null)
         {
-            return OutboundResult.No(OutboundOutcome.Invalid, fault.Code, fault.Message);
+            return Refused(fault);
         }
 
         if (await InterfaceFaultAsync(full, null, ct).ConfigureAwait(false) is { } occupied)
@@ -146,13 +187,13 @@ public sealed class OutboundStore
         entity.UpdatedUtc = now;
         _db.Outbounds.Add(entity);
         await _db.SaveChangesAsync(ct).ConfigureAwait(false);
-        return OutboundResult.Done(entity.ToConfig());
-    }
+        return OutboundResult.Done(await ResolveAsync(entity.ToConfig(), ct).ConfigureAwait(false));
+    }, ct);
 
     /// <summary>
     /// Replaces the settings of an outbound, keeping its mark and its place and carrying a new name into what names it.
     /// </summary>
-    public async Task<OutboundResult> ChangeAsync(long id, OutboundConfig draft, CancellationToken ct)
+    public Task<OutboundResult> ChangeAsync(long id, OutboundConfig draft, CancellationToken ct) => _db.AloneAsync(async () =>
     {
         ArgumentNullException.ThrowIfNull(draft);
         var entity = await _db.Outbounds.FirstOrDefaultAsync(outbound => outbound.Id == id, ct).ConfigureAwait(false);
@@ -167,15 +208,14 @@ public sealed class OutboundStore
         }
 
         var mark = (uint)entity.Mark;
-        var full = draft with
+        var full = await ResolveAsync(draft with
         {
-            Mark = mark,
-            Table = OutboundRules.TableOf(mark, draft.UsesInterface),
-            Position = entity.Position
-        };
-        if (OutboundRules.Check(full) is { } fault)
+            Id = id, ParentId = entity.ParentId, Mark = mark, Position = entity.Position, Table = OutboundRules.TableOf(mark, draft.UsesInterface),
+        }, ct).ConfigureAwait(false);
+        var fault = OutboundRules.Check(full) ?? await CheckConnectionAsync(full, ct).ConfigureAwait(false);
+        if (fault is not null)
         {
-            return OutboundResult.No(OutboundOutcome.Invalid, fault.Code, fault.Message);
+            return Refused(fault);
         }
 
         if (await InterfaceFaultAsync(full, entity.ToConfig(), ct).ConfigureAwait(false) is { } occupied)
@@ -185,8 +225,6 @@ public sealed class OutboundStore
 
         var old = entity.Name;
         var now = RevisionAfter(entity.UpdatedUtc);
-        var transaction = await _db.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
-        await using var disposal = transaction.ConfigureAwait(false);
         var replacement = Create(full);
         if (entity.GetType() != replacement.GetType())
         {
@@ -205,9 +243,8 @@ public sealed class OutboundStore
         entity.UpdatedUtc = now;
         await NameFollow.WayAsync(_db, old, entity.Name, now, ct).ConfigureAwait(false);
         await _db.SaveChangesAsync(ct).ConfigureAwait(false);
-        await transaction.CommitAsync(ct).ConfigureAwait(false);
-        return OutboundResult.Done(entity.ToConfig());
-    }
+        return OutboundResult.Done(await ResolveAsync(entity.ToConfig(), ct).ConfigureAwait(false));
+    }, ct);
 
     /// <summary>
     /// Turns an outbound on or off.
@@ -223,14 +260,14 @@ public sealed class OutboundStore
         entity.IsEnabled = on;
         entity.UpdatedUtc = RevisionAfter(entity.UpdatedUtc);
         await _db.SaveChangesAsync(ct).ConfigureAwait(false);
-        return OutboundResult.Done(entity.ToConfig());
+
+        return OutboundResult.Done(await ResolveAsync(entity.ToConfig(), ct).ConfigureAwait(false));
     }
 
     /// <summary>
-    /// Removes an outbound, unless a rule, a balancer or the resolver leaves through it; live names the outbound
-    /// the running resolver asks through.
+    /// Removes an unused linked server.
     /// </summary>
-    public async Task<OutboundResult> RemoveAsync(long id, string live, CancellationToken ct)
+    public Task<OutboundResult> RemoveAsync(long id, CancellationToken ct) => _db.AloneAsync(async () =>
     {
         var entity = await _db.Outbounds.FirstOrDefaultAsync(outbound => outbound.Id == id, ct).ConfigureAwait(false);
         if (entity is null)
@@ -238,7 +275,12 @@ public sealed class OutboundStore
             return Missing(id);
         }
 
-        if (await UserAsync(entity.Name, live, ct).ConfigureAwait(false) is { } user)
+        if (await _db.Outbounds.AnyAsync(one => one.ParentId == id, ct).ConfigureAwait(false))
+        {
+            return OutboundResult.No(OutboundOutcome.Invalid, "outbound-has-connections", "the linked server has additional connections");
+        }
+
+        if (await UserAsync(entity.Name, ct).ConfigureAwait(false) is { } user)
         {
             return OutboundResult.No(OutboundOutcome.Invalid, "outbound-in-use", user);
         }
@@ -247,39 +289,111 @@ public sealed class OutboundStore
         _db.Outbounds.Remove(entity);
         await _db.SaveChangesAsync(ct).ConfigureAwait(false);
         return OutboundResult.Done(gone);
-    }
+    }, ct);
 
     /// <summary>
     /// Swaps an outbound with the one above or below it.
     /// </summary>
-    public async Task<OutboundResult> MoveAsync(long id, bool up, CancellationToken ct)
+    public Task<OutboundResult> MoveAsync(long id, bool up, CancellationToken ct, long? targetId = null) => _db.AloneAsync(async () =>
     {
-        var entity = await _db.Outbounds.FirstOrDefaultAsync(outbound => outbound.Id == id, ct).ConfigureAwait(false);
-        if (entity is null)
+        var all = await _db.Outbounds
+            .Where(one => targetId == null || one.Kind != OutboundKind.Local && one.ParentId == null)
+            .OrderBy(one => one.Position).ThenBy(one => one.Id).ToListAsync(ct).ConfigureAwait(false);
+        var index = all.FindIndex(one => one.Id == id);
+        if (index < 0)
         {
             return Missing(id);
         }
 
-        var neighbour = up
-            ? await _db.Outbounds.Where(one => one.Position < entity.Position)
-                .OrderByDescending(one => one.Position)
-                .FirstOrDefaultAsync(ct)
-                .ConfigureAwait(false)
-            : await _db.Outbounds.Where(one => one.Position > entity.Position)
-                .OrderBy(one => one.Position)
-                .FirstOrDefaultAsync(ct)
-                .ConfigureAwait(false);
-        if (neighbour is null)
+        var outbound = all[index];
+        var target = targetId.HasValue ? all.FindIndex(one => one.Id == targetId.Value) : index + (up ? -1 : 1);
+        if (targetId.HasValue && target < 0)
         {
-            return OutboundResult.Done(entity.ToConfig());
+            return Missing(targetId.Value);
         }
 
-        (entity.Position, neighbour.Position) = (neighbour.Position, entity.Position);
-        await _db.SaveChangesAsync(ct).ConfigureAwait(false);
-        return OutboundResult.Done(entity.ToConfig());
+        var next = targetId.HasValue ? RowOrder.Destination(index, target, up) : target;
+        if (next >= 0 && next < all.Count && next != index)
+        {
+            RowOrder.Place(all, index, next, one => one.Position, (one, position) => one.Position = position);
+            await _db.SaveChangesAsync(ct).ConfigureAwait(false);
+        }
+
+        return OutboundResult.Done(await ResolveAsync(outbound.ToConfig(), ct).ConfigureAwait(false));
+    }, ct);
+
+    private async Task<OutboundConfig> ResolveAsync(OutboundConfig outbound, CancellationToken ct)
+    {
+        outbound = (await new LinkedPaths(_db).ResolveAsync([outbound], ct).ConfigureAwait(false))[0];
+        if (outbound.ProxyId is not { } id)
+        {
+            return outbound;
+        }
+
+        var catalog = new TransportProxyStore(_db);
+        var proxy = await catalog.FindAsync(id, ct).ConfigureAwait(false);
+        var link = proxy is null ? null : Link(outbound, proxy, await catalog.TargetsAsync(proxy, ct).ConfigureAwait(false));
+        return outbound with { ProxyLink = link };
     }
 
-    private async Task<string?> UserAsync(string name, string live, CancellationToken ct)
+    private static OutboundProxyLink? Link(OutboundConfig outbound, TransportProxyEntity proxy, ProxyTargets? targets)
+    {
+        if (outbound is not AwgOutboundConfig awg || !TransportProxyStore.AllowsOutbound(proxy, targets, awg.Host, awg.Port)
+            || (!proxy.AllowAnonymous && outbound.ProxyToken.Length == 0)
+            || !ProxyTargetRules.TryHost(proxy.Host, out var host))
+        {
+            return null;
+        }
+
+        var endpoint = new UriBuilder("wss", host, proxy.Port, proxy.Path.Trim('/'));
+        return new OutboundProxyLink(endpoint.Uri.AbsoluteUri, proxy.ServerName, proxy.Pin);
+    }
+
+    private async Task<OutboundFault?> CheckConnectionAsync(OutboundConfig outbound, CancellationToken ct)
+    {
+        var root = outbound.ParentId ?? outbound.Id;
+        if (outbound.ParentId is { } parent && !await _db.Outbounds.AnyAsync(
+            one => one.Id == parent && one.ParentId == null && (one.Kind == OutboundKind.Wg || one.Kind == OutboundKind.Ws), ct).ConfigureAwait(false))
+        {
+            return new OutboundFault("unknown-linked-server", "the linked server does not exist");
+        }
+
+        if (root <= 0)
+        {
+            return null;
+        }
+
+        var others = await _db.Outbounds.AsNoTracking()
+            .Where(one => one.Id != outbound.Id && (one.Id == root || one.ParentId == root))
+            .ToListAsync(ct).ConfigureAwait(false);
+        if (others.Count == 0)
+        {
+            return null;
+        }
+
+        if (outbound is not AwgOutboundConfig awg)
+        {
+            return new OutboundFault("bad-outbound-connection", "a linked server with connections requires a tunnel");
+        }
+
+        var peer = Curve25519.PublicOf(awg.PrivateKey);
+        var addresses = awg.Address.Select(InterfaceAddress).ToHashSet();
+        if (others.Select(one => one.ToConfig()).OfType<AwgOutboundConfig>()
+            .Any(one => one.PublicKey == peer || one.Address.Select(InterfaceAddress).Any(addresses.Contains)))
+        {
+            return new OutboundFault("outbound-peer-in-use", "connections to a linked server require distinct peer keys and addresses");
+        }
+
+        return null;
+    }
+
+    private static IPAddress? InterfaceAddress(string range) =>
+        IPAddress.TryParse(range.Split('/')[0].Trim(), out var address) ? address : null;
+
+    private static OutboundResult Refused(OutboundFault fault) =>
+        OutboundResult.No(OutboundOutcome.Invalid, fault.Code, fault.Message);
+
+    private async Task<string?> UserAsync(string name, CancellationToken ct)
     {
         if (await _db.Rules.AnyAsync(rule => rule.Outbound == name, ct).ConfigureAwait(false))
         {
@@ -293,14 +407,7 @@ public sealed class OutboundStore
             return $"the balancer '{balancer.Name}' picks from the outbound '{name}'";
         }
 
-        if (await NameFollow.AsksThroughAsync(_db, name, ct).ConfigureAwait(false))
-        {
-            return $"the resolver asks through the outbound '{name}'";
-        }
-
-        return string.Equals(live, name, StringComparison.Ordinal)
-            ? $"the resolver asks through the outbound '{name}' until it is restarted"
-            : null;
+        return null;
     }
 
     private async Task<bool> TakenAsync(string name, long id, CancellationToken ct)
@@ -311,7 +418,12 @@ public sealed class OutboundStore
             return true;
         }
 
-        return await _db.Balancers.AnyAsync(one => one.Name == body, ct).ConfigureAwait(false);
+        if (await _db.Balancers.AnyAsync(one => one.Name == body, ct).ConfigureAwait(false))
+        {
+            return true;
+        }
+        var unchanged = id > 0 && await _db.Outbounds.AnyAsync(one => one.Id == id && one.Name == body, ct).ConfigureAwait(false);
+        return !unchanged && await _db.Configs.AnyAsync(one => one.Name == body, ct).ConfigureAwait(false);
     }
 
     private async Task<OutboundFault?> InterfaceFaultAsync(OutboundConfig candidate, OutboundConfig? previous,

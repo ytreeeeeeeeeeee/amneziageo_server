@@ -19,6 +19,7 @@ ARG TARGETARCH
 ARG VERSION=0.0.1
 WORKDIR /src
 COPY Directory.Build.props .editorconfig ./
+COPY amneziageo-server/AmneziaGeo.Server.Core/ amneziageo-server/AmneziaGeo.Server.Core/
 COPY amneziageo-server/AmneziaGeo.Server.Updates/ amneziageo-server/AmneziaGeo.Server.Updates/
 COPY amneziageo-server/AmneziaGeo.Server.Updates.Host/ amneziageo-server/AmneziaGeo.Server.Updates.Host/
 RUN --mount=type=cache,target=/root/.nuget/packages \

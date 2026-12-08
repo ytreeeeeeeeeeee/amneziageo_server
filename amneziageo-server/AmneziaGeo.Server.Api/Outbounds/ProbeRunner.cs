@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using AmneziaGeo.Server.Routing.Dns;
 using AmneziaGeo.Server.Routing.Outbound;
 using AmneziaGeo.Server.Routing.Probe;
@@ -13,6 +14,8 @@ public sealed class ProbeRunner
     private readonly ProbeLive _live;
     private readonly TimeProvider _time;
     private readonly ILogger<ProbeRunner> _logger;
+
+    private readonly ConcurrentDictionary<string, SemaphoreSlim> _pending = new(StringComparer.Ordinal);
 
     /// <summary>
     /// ctor
@@ -32,30 +35,42 @@ public sealed class ProbeRunner
     {
         ArgumentNullException.ThrowIfNull(outbound);
 
-        if (outbound.Probe.Length == 0 || !DnsRules.Upstream(outbound.Probe, out var server))
+        if (_live.Begin(outbound) is not { } attempt || !DnsRules.Upstream(outbound.Probe, out var server))
         {
             return false;
         }
 
-        if (_live.Find(outbound.Id) is not null && _live.Find(outbound) is null)
+        var gate = _pending.GetOrAdd(outbound.Name, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(ct).ConfigureAwait(false);
+        try
         {
-            _logger.LogInformation("the probe of '{Outbound}' starts again for its changed settings", outbound.Name);
-        }
+            if (!_live.IsCurrent(attempt))
+            {
+                return false;
+            }
 
-        var outcome = await _link
-            .ReachAsync(server, outbound.Mark, ProbeDefaults.Name, ProbeDefaults.Wait, ct)
-            .ConfigureAwait(false);
-        var changed = _live.Keep(outbound, outcome, _time.GetUtcNow());
-        if (changed)
+            var started = _time.GetTimestamp();
+            var outcome = await _link
+                .ReachAsync(server, outbound.Mark, ProbeDefaults.Name, ProbeDefaults.Wait, ct)
+                .ConfigureAwait(false);
+            var result = _live.Complete(attempt, outcome, _time.GetUtcNow(), latencyMilliseconds: _time.GetElapsedTime(started).TotalMilliseconds);
+            if (result.Warning && result.Reading is { } reading)
+            {
+                _logger.LogWarning(
+                    "the checks of '{Outbound}' are {Health}: {Missed} of {Attempts} unanswered",
+                    outbound.Name, reading.Health, reading.Missed, reading.Attempts);
+            }
+            else if (result.Recovered)
+            {
+                _logger.LogInformation("the checks of '{Outbound}' recovered", outbound.Name);
+            }
+
+            return result.CarriesChanged;
+        }
+        finally
         {
-            _logger.LogInformation(
-                "the probe of '{Outbound}' to {Server} now says {Verdict}",
-                outbound.Name,
-                outbound.Probe,
-                outcome == ProbeOutcome.Reached ? "it carries traffic" : "it carries nothing");
+            gate.Release();
         }
-
-        return changed;
     }
 
     /// <summary>
@@ -70,7 +85,7 @@ public sealed class ProbeRunner
             return false;
         }
 
-        var reading = _live.Find(outbound);
+        var reading = _live.Find(outbound, _time.GetUtcNow());
         var every = outbound.ProbeEvery > 0 ? outbound.ProbeEvery : ProbeDefaults.Every;
 
         return reading is null || _time.GetUtcNow() - reading.At >= TimeSpan.FromSeconds(every);

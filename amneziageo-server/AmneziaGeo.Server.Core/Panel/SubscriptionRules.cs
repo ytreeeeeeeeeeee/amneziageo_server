@@ -36,8 +36,13 @@ public static class SubscriptionRules
             ?? CheckPath(settings.Path)
             ?? (settings.Separate ? CheckShared(settings, panel) : CheckServices(settings))
             ?? CheckHours(settings.UpdateHours)
+            ?? CheckLinkedRefresh(settings.LinkedRefreshMinutes)
             ?? CheckTitle(settings.Title);
     }
+
+    private static PanelFault? CheckLinkedRefresh(int minutes) => minutes is < 0 or > SubscriptionSettings.MaxLinkedRefreshMinutes
+        ? new PanelFault("bad-linked-refresh", "linked server check interval is outside 0 to 1440 minutes")
+        : null;
 
     private static PanelFault? CheckPort(int port) => port is < 1 or > 65535
         ? new PanelFault("bad-port", "the port of the subscriptions is outside 1 to 65535")

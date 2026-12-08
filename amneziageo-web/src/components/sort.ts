@@ -36,6 +36,7 @@ export function useOrder(name = "") {
 
   return {
     order,
+    clear: () => put(null),
     toggle: (picked: string) =>
       put(order?.key !== picked ? { key: picked, down: false } : order.down ? null : { key: picked, down: true }),
     choose: (picked: string) => put({ key: picked, down: order?.down ?? false }),

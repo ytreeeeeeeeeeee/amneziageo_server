@@ -10,6 +10,7 @@ using AmneziaGeo.Server.Awg.Client;
 using AmneziaGeo.Server.Awg.Config;
 using AmneziaGeo.Server.Core.Crypto;
 using AmneziaGeo.Server.Core.Panel;
+using AmneziaGeo.Server.Core.Tls;
 using AmneziaGeo.Server.Dal;
 using Microsoft.Extensions.Primitives;
 using Microsoft.Net.Http.Headers;
@@ -264,7 +265,8 @@ public static class SubscriptionAnswer
         bool panelSecure,
         string host,
         ServerConfig endpoint,
-        string id)
+        string id,
+        CertificateSelection? selection = null)
     {
         ArgumentNullException.ThrowIfNull(settings);
         ArgumentNullException.ThrowIfNull(panel);
@@ -284,7 +286,8 @@ public static class SubscriptionAnswer
             return "https://" + Bracketed(named) + Port(ConfigServices.Port(endpoint), SecurePort) + settings.Prefix + id;
         }
 
-        var secure = settings.Port == panel.Port ? panelSecure : settings.Certificate.Length > 0 || panelSecure;
+        var secure = panelSecure || (settings.Port != panel.Port && settings.Certificate.Length > 0)
+            || selection?.Has(TlsTransport.Tcp, new IPEndPoint(IPAddress.Any, settings.Port)) == true;
 
         return (secure ? "https://" : "http://")
             + Bracketed(Name(settings, panel, host))

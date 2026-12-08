@@ -20,10 +20,12 @@ public static class RouteProtocol
     /// </summary>
     public const string Udp = "udp";
 
+    public const string BitTorrent = "bittorrent";
+
     /// <summary>
     /// Every protocol a rule matches.
     /// </summary>
-    public static readonly string[] All = [Any, Tcp, Udp];
+    public static readonly string[] All = [Any, Tcp, Udp, BitTorrent];
 
     /// <summary>
     /// Tells whether a name is a protocol the server knows.

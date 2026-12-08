@@ -52,8 +52,6 @@ public sealed record DnsReadingBody(
 public sealed record DnsResponse(
     bool IsEnabled,
     int Port,
-    IReadOnlyList<string> Upstreams,
-    string Outbound,
     IReadOnlyList<string> Listen,
     int NameMinutes,
     int CacheSize,
@@ -71,8 +69,6 @@ public sealed record DnsResponse(
 public sealed record DnsRequest(
     bool IsEnabled,
     int Port,
-    IReadOnlyList<string>? Upstreams,
-    string? Outbound,
     IReadOnlyList<string>? Listen,
     int NameMinutes,
     int CacheSize,
@@ -108,8 +104,6 @@ public static class DnsAnswers
         return new DnsResponse(
             settings.IsEnabled,
             settings.Port,
-            settings.Upstreams,
-            settings.Outbound,
             settings.Listen,
             settings.NameMinutes,
             settings.CacheSize,
@@ -148,8 +142,6 @@ public static class DnsAnswers
         {
             IsEnabled = request.IsEnabled,
             Port = request.Port,
-            Upstreams = Clean(request.Upstreams),
-            Outbound = (request.Outbound ?? string.Empty).Trim(),
             Listen = Clean(request.Listen),
             NameMinutes = request.NameMinutes,
             CacheSize = request.CacheSize,

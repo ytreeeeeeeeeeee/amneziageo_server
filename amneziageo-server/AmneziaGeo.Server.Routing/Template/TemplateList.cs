@@ -55,6 +55,11 @@ public static class TemplateList
             return new ClientFault("too-many-entries", $"a template carries at most {MaxEntries} entries");
         }
 
+        return CheckEntries(entries);
+    }
+
+    internal static ClientFault? CheckEntries(IReadOnlyList<string> entries)
+    {
         foreach (var entry in entries)
         {
             if (Entry(entry) is null)

@@ -2,6 +2,7 @@ import { useState } from "react"
 import { useNavigate } from "react-router-dom"
 import { changePassword, complaint } from "@/api/auth"
 import { useCrumbs } from "@/components/crumbs"
+import { useEditorExit } from "@/components/EditorExit"
 import { Part } from "@/components/fields"
 import { field, footer, label, primary, secondary } from "@/components/styles"
 import { useText } from "@/i18n"
@@ -21,6 +22,8 @@ export function OwnPassword() {
   const [busy, setBusy] = useState(false)
   const mismatch = again.length > 0 && next !== again
   const ready = current.length > 0 && next.length > 0 && !mismatch
+  const edited = current.length > 0 || next.length > 0 || again.length > 0
+  const { prompt } = useEditorExit(edited, busy)
 
   useCrumbs([{ label: t("password.title") }])
 
@@ -41,9 +44,20 @@ export function OwnPassword() {
     }
   }
 
+  function cancel() {
+    setCurrent("")
+    setNext("")
+    setAgain("")
+    setError(null)
+  }
+
   return (
     <div className="flex flex-col gap-4">
-      <h1 className="text-2xl leading-10 font-semibold tracking-[-0.02em]">{t("password.title")}</h1>
+      <div className="flex items-start justify-between gap-4">
+        <h1 className="text-2xl leading-10 font-semibold tracking-[-0.02em]">{t("password.title")}</h1>
+        <button type="button" onClick={() => navigate(-1)} disabled={busy} className={secondary}>{t("action.close")}</button>
+      </div>
+      {prompt}
 
       <Part title={t("password.title")}>
         <Hidden id="own-current" caption={t("password.current")} value={current} onChange={setCurrent} own />
@@ -57,7 +71,7 @@ export function OwnPassword() {
       {done && <div className="text-sm text-good">{t("password.done")}</div>}
 
       <div className={footer}>
-        <button type="button" onClick={() => navigate(-1)} className={secondary}>
+        <button type="button" onClick={cancel} disabled={!edited || busy} className={secondary}>
           {t("password.cancel")}
         </button>
         <button type="button" disabled={busy || !ready} onClick={() => void submit()} className={primary}>

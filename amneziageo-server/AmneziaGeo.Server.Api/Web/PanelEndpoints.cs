@@ -1,5 +1,6 @@
 using AmneziaGeo.Server.Api.Auth;
 using AmneziaGeo.Server.Api.Firewall;
+using AmneziaGeo.Server.Api.Proxies;
 using AmneziaGeo.Server.Api.Updates;
 using AmneziaGeo.Server.Auth;
 using AmneziaGeo.Server.Awg.Client;
@@ -21,9 +22,12 @@ public static class PanelEndpoints
     {
         ArgumentNullException.ThrowIfNull(routes);
 
+        routes.MapPanelCertificates();
+        routes.MapCertificateCatalog();
         var reading = routes.MapGroup("/api/panel").RequireScope(Scopes.ReadState);
         reading.MapGet("/", ReadAsync);
         reading.MapGet("/names", NamesAsync);
+        reading.MapGet("/proxy-names", ProxyNamesAsync);
 
         var writing = routes.MapGroup("/api/panel").RequireScope(Scopes.ManageAccess);
         writing.MapPut("/", SaveAsync);
@@ -103,7 +107,17 @@ public static class PanelEndpoints
                 ClientText.Stamp(first.Client)));
     }
 
+    private static async Task<IResult> ProxyNamesAsync(HttpContext context, TransportProxyStore proxies, CancellationToken ct)
+    {
+        var first = (await proxies.ListAsync(ct).ConfigureAwait(false)).OrderBy(proxy => proxy.Id).FirstOrDefault();
+
+        return first is null
+            ? Results.Ok(new NameSample(new Dictionary<string, string>(), string.Empty))
+            : Results.Ok(new NameSample(ProxyText.Values(first, context.Request.Host.Host.Trim('[', ']')), first.Name));
+    }
+
     private static async Task<IResult> SaveAsync(
+        HttpContext context,
         PanelRequest request,
         PanelStore store,
         ConfigStore configs,
@@ -133,6 +147,11 @@ public static class PanelEndpoints
                     "panel-path-taken",
                     $"the websocket of {socket.Name} comes under '/{ConfigServices.WebSocketPath(socket)}' on TCP port {draft.Port}"),
                 statusCode: StatusCodes.Status400BadRequest);
+        }
+
+        if (await new TransportProxyStore(context.RequestServices.GetRequiredService<AppDbContext>()).UnderAsync(draft.Port, draft.Path, null, ct).ConfigureAwait(false) is { } proxy)
+        {
+            return Results.Json(new Failure("panel-path-taken", "the path is used by proxy " + proxy.Name), statusCode: StatusCodes.Status400BadRequest);
         }
 
         var previous = request.Keep == true ? await firewall.PlanAsync(ct).ConfigureAwait(false) : null;

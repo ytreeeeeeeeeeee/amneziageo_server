@@ -1,8 +1,10 @@
-import { Navigate, useNavigate, useParams } from "react-router-dom"
+import { Navigate, useLocation, useNavigate, useParams } from "react-router-dom"
 import { draftOf, freshBalancer, useAddBalancer, useBalancers, useChangeBalancer } from "@/api/balancers"
 import { BalancerForm } from "@/components/BalancerForm"
 import { useTail } from "@/components/crumbs"
+import { useEditorRevision } from "@/components/EditorExit"
 import { useText } from "@/i18n"
+import { useRelatedReturn } from "@/components/routingReturn"
 import { useSpot } from "@/store/spots"
 
 export function BalancerPage() {
@@ -13,9 +15,13 @@ export function BalancerPage() {
 
 function NewBalancer() {
   const t = useText()
-  const navigate = useNavigate()
-  const back = useSpot("/routing/channels")
+  const back = useSpot("/routing/balancers")
+  const close = useRelatedReturn(back)
   const add = useAddBalancer()
+  const navigate = useNavigate()
+  const { state } = useLocation()
+  useBalancers()
+  const [revision, restart] = useEditorRevision()
 
   useTail([{ label: t("balancers.newTitle") }])
 
@@ -24,8 +30,10 @@ function NewBalancer() {
       start={freshBalancer}
       pending={add.isPending}
       error={add.error}
-      onSave={(draft) => void add.mutateAsync(draft).then(() => navigate(back))}
-      onClose={() => navigate(back)}
+      key={revision}
+      onSave={(draft, leave) => void add.mutateAsync(draft).then((made) => leave(() => navigate(`/routing/balancers/${made.data.id}/edit`, { replace: true, state }))).catch(() => undefined)}
+      onCancel={() => { add.reset(); restart() }}
+      onClose={() => close()}
     />
   )
 }
@@ -33,9 +41,11 @@ function NewBalancer() {
 function HeldBalancer({ balancerId }: { balancerId: number }) {
   const t = useText()
   const navigate = useNavigate()
-  const back = useSpot("/routing/channels")
+  const back = useSpot("/routing/balancers")
+  const close = useRelatedReturn(back)
   const balancers = useBalancers()
   const change = useChangeBalancer()
+  const [revision, restart] = useEditorRevision()
   const all = balancers.data ?? []
   const held = all.find((one) => one.id === balancerId)
 
@@ -51,13 +61,15 @@ function HeldBalancer({ balancerId }: { balancerId: number }) {
 
   return (
     <BalancerForm
+      key={`${held.id}:${revision}`}
       start={draftOf(held)}
       self={held.name}
       pending={change.isPending}
       error={change.error}
-      onSave={(draft) => void change.mutateAsync({ id: held.id, draft }).then(() => navigate(back))}
-      onClose={() => navigate(back)}
-      onRemove={() => navigate(`/routing/channels/groups/${held.id}/delete`)}
+      onSave={(draft) => void change.mutateAsync({ id: held.id, draft }).then(restart).catch(() => undefined)}
+      onCancel={() => { change.reset(); restart() }}
+      onClose={() => close({ outbound: held.name })}
+      onRemove={() => navigate(`/routing/balancers/${held.id}/delete`)}
     />
   )
 }

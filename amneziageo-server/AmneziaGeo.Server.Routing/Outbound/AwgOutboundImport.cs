@@ -9,7 +9,10 @@ namespace AmneziaGeo.Server.Routing.Outbound;
 /// </summary>
 /// <param name="Outbound">The outbound the text carried.</param>
 /// <param name="Fault">The reason the text was refused.</param>
-public sealed record OutboundImportResult(AwgOutboundConfig? Outbound, OutboundFault? Fault);
+public sealed record AwgOutboundImportResult(AwgOutboundConfig? Outbound, OutboundFault? Fault)
+{
+    public IReadOnlyList<string> SuggestedDns => Outbound?.Dns ?? [];
+}
 
 /// <summary>
 /// Reads the client configuration of an AmneziaWG server into an outbound.
@@ -21,7 +24,7 @@ public static class AwgOutboundImport
     /// <summary>
     /// Reads a client configuration under the name the outbound takes.
     /// </summary>
-    public static OutboundImportResult Read(string? text, string name)
+    public static AwgOutboundImportResult Read(string? text, string name)
     {
         if (string.IsNullOrWhiteSpace(text))
         {
@@ -48,10 +51,10 @@ public static class AwgOutboundImport
 
         var key = Value(self, "PrivateKey");
 
-        return new OutboundImportResult(
+        return new AwgOutboundImportResult(
             new AwgOutboundConfig
             {
-                Name = name,
+                Name = name.Length > 0 ? name : InterfaceNames.Suggest(host, [], "out0"),
                 Kind = OutboundKind.Wg,
                 Host = host,
                 Port = port,
@@ -64,8 +67,27 @@ public static class AwgOutboundImport
                 Mtu = Number(self, "MTU", AwgOutboundDefaults.Mtu),
                 Keepalive = Number(peer, "PersistentKeepalive", AwgOutboundDefaults.Keepalive),
                 Obfuscation = Obfuscation(self),
+                Discovery = new OutboundDiscovery { Service = Service(text) },
             },
             null);
+    }
+
+    private static OutboundService Service(string text)
+    {
+        var comments = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var raw in text.Split('\n'))
+        {
+            var line = raw.Trim();
+            var mark = line.IndexOf('=');
+            if (mark > 0 && line.StartsWith('#'))
+            {
+                comments.TryAdd(line[1..mark].Trim(), line[(mark + 1)..].Trim());
+            }
+        }
+
+        var configured = Number(comments, "AmneziaGeo Services", 0);
+        return new OutboundService(configured is > 0 and <= 65535 ? configured : 0,
+            Value(comments, "AmneziaGeo Services TLS Name"), Value(comments, "AmneziaGeo Services TLS Pin"));
     }
 
     private static ObfuscationSettings Obfuscation(Dictionary<string, string> self) => new()
@@ -172,6 +194,6 @@ public static class AwgOutboundImport
     private static IReadOnlyList<string> Parts(string text) =>
         [.. text.Split(Breaks, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)];
 
-    private static OutboundImportResult Refuse(string code, string message) =>
+    private static AwgOutboundImportResult Refuse(string code, string message) =>
         new(null, new OutboundFault(code, message));
 }

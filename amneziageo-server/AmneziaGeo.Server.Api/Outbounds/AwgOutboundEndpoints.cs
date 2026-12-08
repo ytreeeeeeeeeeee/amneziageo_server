@@ -1,5 +1,7 @@
 using AmneziaGeo.Server.Api.Configs;
 using AmneziaGeo.Server.Core.Crypto;
+using AmneziaGeo.Server.Dal;
+using AmneziaGeo.Server.Awg.Config;
 using AmneziaGeo.Server.Routing.Outbound;
 
 namespace AmneziaGeo.Server.Api.Outbounds;
@@ -20,14 +22,24 @@ public static class AwgOutboundEndpoints
 
             return Results.Ok(new KeyPairResponse(pair.PrivateKey, pair.PublicKey));
         });
-        routes.MapPost("/awg/import", (AwgOutboundImportRequest request, OutboundAnswers answers) =>
+        routes.MapPost("/awg/import", async (AwgOutboundImportRequest request, OutboundAnswers answers, AppDbContext db, CancellationToken ct) =>
         {
             var name = (request.Name ?? string.Empty).Trim();
-            var result = AwgOutboundImport.Read(request.Config, name.Length > 0 ? name : "out0");
+            var result = AwgOutboundImport.Read(request.Config, name);
+            if (result.Outbound is not { } outbound)
+            {
+                return Results.Json(new { error = result.Fault!.Code, message = result.Fault.Message }, statusCode: 400);
+            }
 
-            return result.Outbound is null
-                ? Results.Json(new { error = result.Fault!.Code, message = result.Fault.Message }, statusCode: 400)
-                : Results.Ok(answers.Outbound(result.Outbound, null, true));
+            if (name.Length == 0)
+            {
+                outbound = outbound with { Name = InterfaceNames.Suggest(outbound.Host,
+                    await ImportNames.ReadAsync(db, ct).ConfigureAwait(false), "out0") };
+            }
+
+            return OutboundRules.CheckName(outbound.Name) is { } invalid
+                ? Results.Json(new { error = invalid.Code, message = invalid.Message }, statusCode: 400)
+                : Results.Ok((AwgOutboundResponse)answers.Outbound(outbound, null, true) with { SuggestedDns = result.SuggestedDns });
         });
 
         return routes;

@@ -1,7 +1,8 @@
+import type { RouteLink } from "./routingEntries"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { client } from "./client"
 
-export type BalanceStrategy = "priority" | "round" | "sticky"
+export type BalanceStrategy = "priority" | "random" | "best"
 
 export interface BalancerMember {
   name: string
@@ -13,6 +14,7 @@ export interface BalancerMember {
 
 export interface BalancerState {
   isLive: boolean
+  preferred?: string | null
   members: BalancerMember[]
 }
 
@@ -23,6 +25,8 @@ export interface Balancer {
   isEnabled: boolean
   strategy: BalanceStrategy
   members: string[]
+  proxyChoices?: Record<string, string>
+  dns: string[]
   state: BalancerState
   createdUtc: string
   updatedUtc: string
@@ -33,7 +37,9 @@ export interface BalancerDraft {
   isEnabled: boolean
   strategy: BalanceStrategy
   members: string[]
-  rules?: number[]
+  proxyChoices?: Record<string, string>
+  dns: string[]
+  ruleLinks?: RouteLink[]
 }
 
 export function useBalancers() {
@@ -45,7 +51,7 @@ export function useBalancers() {
 }
 
 export function useAddBalancer() {
-  return useRefreshing((draft: BalancerDraft) => client.post("/balancers", draft))
+  return useRefreshing((draft: BalancerDraft) => client.post<Balancer>("/balancers", draft))
 }
 
 export function useChangeBalancer() {
@@ -56,6 +62,10 @@ export function useChangeBalancer() {
 
 export function useRemoveBalancer() {
   return useRefreshing((id: number) => client.delete(`/balancers/${id}`))
+}
+
+export function useMoveBalancer() {
+  return useRefreshing(({ id, up, targetId }: { id: number; up: boolean; targetId?: number }) => client.post(`/balancers/${id}/move`, { up, targetId }))
 }
 
 export function useSwitchBalancer() {
@@ -70,6 +80,8 @@ export function draftOf(balancer: Balancer): BalancerDraft {
     isEnabled: balancer.isEnabled,
     strategy: balancer.strategy,
     members: balancer.members,
+    proxyChoices: balancer.proxyChoices ?? {},
+    dns: balancer.dns ?? [],
   }
 }
 
@@ -78,16 +90,20 @@ export const freshBalancer: BalancerDraft = {
   isEnabled: true,
   strategy: "priority",
   members: [],
+  proxyChoices: {},
+  dns: [],
 }
 
-function useRefreshing<TArgs>(call: (args: TArgs) => Promise<unknown>) {
+function useRefreshing<TArgs, TResult>(call: (args: TArgs) => Promise<TResult>) {
   const queryClient = useQueryClient()
 
   return useMutation({
     mutationFn: call,
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ["balancers"] })
-      await queryClient.invalidateQueries({ queryKey: ["rules"] })
+      await queryClient.invalidateQueries({ queryKey: ["outbounds"] })
+      await queryClient.invalidateQueries({ queryKey: ["routing-entries"] })
+      await queryClient.invalidateQueries({ queryKey: ["dns-conflicts"] })
     },
   })
 }

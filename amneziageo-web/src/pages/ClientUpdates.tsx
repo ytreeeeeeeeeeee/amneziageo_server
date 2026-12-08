@@ -1,4 +1,6 @@
 import { useState } from "react"
+import { useNavigate } from "react-router-dom"
+import { EditorClose, useEditorExit } from "@/components/EditorExit"
 import { complaint, reason } from "@/api/auth"
 import {
   address,
@@ -16,7 +18,7 @@ import { scopes } from "@/api/scopes"
 import { ReleaseList } from "@/components/ReleaseList"
 import { Count, Flag, Line, Part, Regenerate, Shown, Switch } from "@/components/fields"
 import { socketFault } from "@/components/ports"
-import { footerUnder, label, note, primary, secondary } from "@/components/styles"
+import { footer, label, note, primary, secondary } from "@/components/styles"
 import { bytes } from "@/format"
 import { useText } from "@/i18n"
 import type { TextKey } from "@/i18n"
@@ -41,21 +43,13 @@ export function ClientUpdates() {
     )
   }
 
-  return (
-    <div className="mt-4 flex flex-col gap-4">
-      <Editor settings={updates.data} may={may} />
-      {updates.data.isEnabled && (
-        <div className="mt-5">
-          <ReleaseList may={may} />
-        </div>
-      )}
-    </div>
-  )
+  return <Editor settings={updates.data} may={may} />
 }
 
 function Editor({ settings, may }: { settings: Settings; may: boolean }) {
   const t = useText()
   const dispatch = useAppDispatch()
+  const navigate = useNavigate()
   const kept = useAppSelector((s) => s.drafts.clientUpdates)
   const [fault, setFault] = useState<TextKey | null>(null)
   const [copied, setCopied] = useState(false)
@@ -98,6 +92,8 @@ function Editor({ settings, may }: { settings: Settings; may: boolean }) {
     }
   }
 
+  const { prompt } = useEditorExit(may && (kept !== null), save.isPending, drop)
+
   function drop() {
     setFault(null)
     dispatch(clientUpdatesDrafted(null))
@@ -108,7 +104,9 @@ function Editor({ settings, may }: { settings: Settings; may: boolean }) {
   }
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="mt-4 flex flex-col gap-4">
+      <EditorClose onClose={() => navigate("/settings")} pending={save.isPending} />
+      {prompt}
       <Part title={t("clientUpdates.partServing")}>
         <div className="sm:col-span-2">
           <Switch
@@ -250,7 +248,13 @@ function Editor({ settings, may }: { settings: Settings; may: boolean }) {
         </div>
       )}
 
-      <div className={footerUnder}>
+      {settings.isEnabled && (
+        <div className="mt-5">
+          <ReleaseList may={may} />
+        </div>
+      )}
+
+      <div className={footer}>
         <button type="button" className={secondary} disabled={kept === null || save.isPending} onClick={drop}>
           {t("settings.cancel")}
         </button>

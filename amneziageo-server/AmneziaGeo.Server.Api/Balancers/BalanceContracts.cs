@@ -1,5 +1,8 @@
+using AmneziaGeo.Server.Dal;
 using AmneziaGeo.Server.Routing.Balance;
 using AmneziaGeo.Server.Routing.Outbound;
+using AmneziaGeo.Server.Routing.Route;
+using AmneziaGeo.Server.Api.Rules;
 
 namespace AmneziaGeo.Server.Api.Balancers;
 
@@ -11,7 +14,10 @@ public sealed record BalanceMemberBody(string Name, bool IsKnown, bool IsEnabled
 /// <summary>
 /// What the host carries for one balancer.
 /// </summary>
-public sealed record BalanceStateBody(bool IsLive, IReadOnlyList<BalanceMemberBody> Members);
+public sealed record BalanceStateBody(bool IsLive, IReadOnlyList<BalanceMemberBody> Members)
+{
+    public string? Preferred { get; init; }
+}
 
 /// <summary>
 /// One balancer as the panel reads it.
@@ -25,7 +31,11 @@ public sealed record BalanceResponse(
     IReadOnlyList<string> Members,
     BalanceStateBody State,
     DateTimeOffset CreatedUtc,
-    DateTimeOffset UpdatedUtc);
+    DateTimeOffset UpdatedUtc)
+{
+    public IReadOnlyList<string> Dns { get; init; } = [];
+    public IReadOnlyDictionary<string, string> ProxyChoices { get; init; } = new Dictionary<string, string>();
+}
 
 /// <summary>
 /// The settings a balancer is added or changed with.
@@ -35,7 +45,10 @@ public sealed record BalanceRequest(
     bool IsEnabled,
     string? Strategy,
     IReadOnlyList<string>? Members,
-    IReadOnlyList<long>? Rules = null);
+    IReadOnlyList<long>? Rules = null,
+    IReadOnlyList<string>? Dns = null,
+    IReadOnlyList<RouteLink>? RuleLinks = null,
+    IReadOnlyDictionary<string, string>? ProxyChoices = null);
 
 /// <summary>
 /// Whether a balancer is on.
@@ -63,6 +76,11 @@ public static class BalanceAnswers
 
         var members = balancer.Members.Select(name => Member(name, outbounds, states)).ToArray();
 
+        var live = members.Where(one => one.IsAlive).Select(one => outbounds.Single(way => way.Name == one.Name)).ToArray();
+        var preferred = balancer.IsEnabled && balancer.Strategy == BalanceStrategy.Best && live.Length > 0
+            ? new RouteWays(outbounds, [], null) { Latencies = RouteApplier.Latencies(states) }.Preferred(balancer, live).Name
+            : null;
+
         return new BalanceResponse(
             balancer.Id,
             balancer.Name,
@@ -70,24 +88,30 @@ public static class BalanceAnswers
             balancer.IsEnabled,
             balancer.Strategy,
             balancer.Members,
-            new BalanceStateBody(balancer.IsEnabled && members.Any(member => member.IsAlive), members),
+            new BalanceStateBody(balancer.IsEnabled && live.Length > 0, members) { Preferred = preferred },
             balancer.CreatedUtc,
-            balancer.UpdatedUtc);
+            balancer.UpdatedUtc) { Dns = balancer.Dns, ProxyChoices = balancer.ProxyChoices };
     }
 
     /// <summary>
     /// Returns what a request asks a balancer to become.
     /// </summary>
-    public static Balancer Draft(BalanceRequest request)
+    public static Balancer Draft(BalanceRequest request, Balancer? held = null)
     {
         ArgumentNullException.ThrowIfNull(request);
 
+        var members = Clean(request.Members);
+        var choices = request.ProxyChoices ?? held?.ProxyChoices;
         return new Balancer
         {
             Name = (request.Name ?? string.Empty).Trim(),
             IsEnabled = request.IsEnabled,
             Strategy = (request.Strategy ?? BalanceStrategy.Priority).Trim(),
-            Members = Clean(request.Members),
+            Members = members,
+            ProxyChoices = choices is null ? new Dictionary<string, string>() : choices
+                .Where(one => members.Contains(one.Key, StringComparer.Ordinal))
+                .ToDictionary(one => one.Key, one => one.Value, StringComparer.Ordinal),
+            Dns = request.Dns is null ? held?.Dns ?? [] : Clean(request.Dns),
         };
     }
 

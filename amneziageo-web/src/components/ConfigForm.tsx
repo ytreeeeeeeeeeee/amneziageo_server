@@ -1,24 +1,31 @@
-import { useState } from "react"
+import { useLayoutEffect, useRef, useState } from "react"
+import { TunnelFirewallAccess } from "@/components/TunnelFirewallAccess"
+import { EditorClose, useEditorExit } from "@/components/EditorExit"
+import type { EditorNavigation } from "@/components/EditorExit"
 import { Link } from "react-router-dom"
 import { span } from "@/address"
 import { complaint } from "@/api/auth"
-import { downedOf, failure, useConfigs, useImportConfig, useKeyPair, usePresharedKey } from "@/api/configs"
-import type { ConfigDraft, Obfuscation } from "@/api/configs"
+import { isPlainObfuscation, plainObfuscation } from "@/api/plainWireGuard"
+import { downedOf, failure, useConfigIpv6, useConfigs, useFreshConfig, useImportConfig, useKeyPair, usePresharedKey, useQuicProfile } from "@/api/configs"
+import type { ConfigDraft, ConfigIpv6, Obfuscation } from "@/api/configs"
 import { useClients } from "@/api/clients"
+import { useOutbounds } from "@/api/outbounds"
+import { interfaceNameFault, interfaceNameValue } from "@/components/interfaceNames"
 import type { Inbound } from "@/api/clients"
 import { useDnsCheck, useResolver } from "@/api/dns"
 import { usePortState } from "@/api/firewall"
-import { useRules } from "@/api/rules"
-import type { Holding } from "@/api/firewall"
+import { useRoutingEntries } from "@/api/routingEntries"
+import type { Holding, PortOwner } from "@/api/firewall"
 import { scopes } from "@/api/scopes"
 import { AppCaption } from "@/components/AppMark"
 import { DnsOutcome, DnsServerChoice } from "@/components/DnsField"
 import { ObfuscationFields } from "@/components/Obfuscation"
+import { headerProtectionChange, headerProtectionMtu } from "@/components/headerProtection"
 import { KeepQuestion, PortNote } from "@/components/PortNote"
 import { Count, Flag, Help, Hinted, Line, LinkLine, Links, ListLine, Part, Pick, Regenerate, Switch } from "@/components/fields"
 import { clientItems, few, names, ruleItems } from "@/components/members"
 import { manual, useOpening } from "@/components/opening"
-import { pathFault, portFault, usePathHolders, usePortHolders, useServicesHolders, useSocketHolders } from "@/components/ports"
+import { pathFault, portFault, usePathHolders, useServicesHolders, useSocketHolders } from "@/components/ports"
 import { danger, field, footer, label, primary, secondary } from "@/components/styles"
 import { useText } from "@/i18n"
 import type { Text, TextKey } from "@/i18n"
@@ -35,6 +42,7 @@ export function ConfigForm({
   fault = "",
   faultOf = "",
   onSave,
+  onCancel,
   onClose,
   onRemove,
   importable = false,
@@ -46,7 +54,8 @@ export function ConfigForm({
   error: unknown
   fault?: string
   faultOf?: string
-  onSave: (draft: ConfigDraft, holding: Holding) => void
+  onSave: (draft: ConfigDraft, holding: Holding, leave: EditorNavigation) => void
+  onCancel: () => void
   onClose: () => void
   onRemove?: () => void
   importable?: boolean
@@ -55,9 +64,12 @@ export function ConfigForm({
   const keys = useKeyPair()
   const shared = usePresharedKey()
   const configs = useConfigs().data ?? []
+  const outbounds = useOutbounds().data ?? []
+  const nameCustomized = useRef(self !== undefined)
+  const nameChanges = useRef(0)
   const user = useAppSelector((s) => s.auth.user)
   const members = clientItems((useClients().data ?? []).filter((one) => one.configId === self))
-  const rules = useRules().data ?? []
+  const rules = useRoutingEntries().data ?? []
   const mayRoute = holds(user, scopes.manageRouting)
   const naming = start.name.length === 0 ? [] : rules.filter((one) => names(one, "inbounds", start.name))
   const lastOnes = naming.filter((one) => one.inbounds.length === 1).map((one) => String(one.id))
@@ -72,17 +84,40 @@ export function ConfigForm({
   const { able, reach, ufw } = useOpening(scopes.manageInterfaces)
   const [opening, setOpening] = useState(false)
   const [asking, setAsking] = useState(false)
-  const held = usePortHolders({ config: self })
   const taken = useServicesHolders()
-  const claimed = [...usePathHolders(), ...useSocketHolders({ config: self })]
+  const claimed = [...usePathHolders({ config: self }), ...useSocketHolders({ config: self })]
   const [draft, setDraft] = useState(start)
+  const [obfuscationRevision, setObfuscationRevision] = useState(0)
+  const profile = useQuicProfile("configs")
+  const [amnezia, setAmnezia] = useState(!isPlainObfuscation(start.obfuscation))
+  const fresh = useFreshConfig(!amnezia && isPlainObfuscation(draft.obfuscation), start.name)
+  const applied = amnezia ? draft : {
+    ...draft,
+    obfuscation: {
+      ...plainObfuscation(),
+      cpsProfile: start.obfuscation.cpsProfile === undefined ? undefined : null,
+    },
+  }
   const [shown, setShown] = useState(publicKey)
+  const [submitted, setSubmitted] = useState<ConfigDraft | null>(null)
   const read = useImportConfig()
+  const ipv6 = useConfigIpv6()
+  const ipv6Requests = useRef(0)
+  const addressChanges = useRef(0)
+  const identity = useRef({ id: self, active: true })
+  const [ipv6Result, setIpv6Result] = useState<ConfigIpv6 | null>(null)
+  const [ipv6Error, setIpv6Error] = useState<unknown>(null)
+  useLayoutEffect(() => {
+    const held = { id: self, active: true }
+    identity.current = held
+    return () => { held.active = false }
+  }, [self])
   const [text, setText] = useState("")
   const failed = error !== null && error !== undefined
   const said = failed ? failure(t, error) : fault
   const proxy = (failed ? downedOf(error)?.error : faultOf) === "websocket-down" ? said : ""
-  const port = portFault(t, draft.listenPort, held)
+  const port = portFault(t, draft.listenPort, [])
+  const portReply = submitted !== null && same(applied, submitted) && ["port-busy", "udp-identity-taken"].includes(downedOf(error)?.error ?? faultOf) ? said : ""
   const services = draft.servicesPort === 0 ? "" : portFault(t, draft.servicesPort, taken)
   const servicesAt = draft.servicesPort > 0 ? draft.servicesPort : draft.listenPort
   const servicesWere = start.servicesPort > 0 ? start.servicesPort : start.listenPort
@@ -90,34 +125,73 @@ export function ConfigForm({
   const tcpMoved = saved === undefined || servicesAt !== servicesWere
   const udpAhead = able && opened && udpMoved
   const tcpAhead = able && opened && tcpMoved
-  const udp = usePortState(draft.listenPort, draft.isEnabled && !udpAhead && !opening, "udp")
+  const udp = usePortState(draft.listenPort, draft.isEnabled && !draft.udpPrivate && !udpAhead && !opening, "udp")
   const tcp = usePortState(servicesAt, draft.isEnabled && !tcpAhead && !opening)
-  const running = saved !== undefined && saved.isEnabled ? saved : undefined
   const udpLabel = `${draft.listenPort}/udp`
   const tcpLabel = `${servicesAt}/tcp`
   const previous =
     opened && saved?.isEnabled === true && draft.isEnabled
       ? [
-          ...(draft.listenPort !== start.listenPort ? [`${start.listenPort}/udp`] : []),
+          ...(!start.udpPrivate && !draft.udpPrivate && draft.listenPort !== start.listenPort ? [`${start.listenPort}/udp`] : []),
           ...(servicesAt !== servicesWere ? [`${servicesWere}/tcp`] : []),
         ]
       : []
   const socket = pathFault(t, draft.webSocketPath, draft.webSocket ? servicesAt : null, claimed)
-  const name = nameFault(t, draft.name, others.map((one) => one.name))
+  const name = interfaceNameFault(t, draft.name, [...others.map((one) => one.name), ...(self !== undefined && interfaceNameValue(draft.name) === start.name ? [] : outbounds.map((one) => one.name))])
   const address = addressFault(t, draft.address)
   const host = hostFault(t, draft)
-  const edited = !same(draft, start) || opening
-  const check = useDnsCheck({ id: self, config: draft })
+  const changed = !same(draft, start) || amnezia === isPlainObfuscation(start.obfuscation)
+  const owner: PortOwner | null = saved?.isEnabled === true && !changed ? { kind: "endpoint", id: saved.id } : null
+  const staged = opening && applied.isEnabled
+  const edited = !same(applied, start) || staged
+  const { leave, prompt } = useEditorExit(edited || text.length > 0, pending || read.isPending || profile.isPending)
+  const check = useDnsCheck({ id: self, config: applied })
   const files = useResolver(false).data?.filesMode
   const ready =
     edited &&
     !pending &&
+    !ipv6.isPending &&
+    !profile.isPending &&
+    (!amnezia || !isPlainObfuscation(draft.obfuscation)) &&
     draft.name.length > 0 &&
     [port, services, socket, name, address, host].every((one) => one.length === 0)
-  const twisted = JSON.stringify(draft.obfuscation) !== JSON.stringify(start.obfuscation)
+  const twisted = !same({ ...applied.obfuscation, cpsProfile: null }, { ...start.obfuscation, cpsProfile: null })
 
   function put(change: Partial<ConfigDraft>) {
-    setDraft({ ...draft, ...change })
+    if (change.address !== undefined) {
+      addressChanges.current++
+      setIpv6Result(null)
+      setIpv6Error(null)
+    }
+    setDraft((current) => {
+      const next = { ...current, ...change }
+      if (change.address !== undefined && !change.address.includes(next.ipv6AutoAddress ?? "")) {
+        next.ipv6AutoAddress = ""
+      }
+      return next
+    })
+  }
+
+  async function refreshIpv6() {
+    const request = ++ipv6Requests.current
+    const revision = addressChanges.current
+    const id = self
+    const owner = identity.current
+    const current = () => owner.active && owner === identity.current && request === ipv6Requests.current && revision === addressChanges.current
+    setIpv6Result(null)
+    setIpv6Error(null)
+    try {
+      const found = await ipv6.mutateAsync({ id, address: [...draft.address], ipv6AutoAddress: draft.ipv6AutoAddress ?? "" })
+      if (!current()) {
+        return
+      }
+      setDraft((held) => current() ? { ...held, address: found.address, ipv6AutoAddress: found.ipv6AutoAddress } : held)
+      setIpv6Result(found)
+    } catch (error) {
+      if (current()) {
+        setIpv6Error(error)
+      }
+    }
   }
 
   // Saves, asking first whether the ports the panel held open before they moved are closed.
@@ -127,16 +201,38 @@ export function ConfigForm({
       return
     }
 
-    onSave(draft, opening ? { opened: true } : {})
+    setSubmitted(applied)
+    onSave(applied, staged ? { opened: true } : {}, leave)
   }
 
-  function twist(change: Partial<Obfuscation>) {
-    setDraft({ ...draft, obfuscation: { ...draft.obfuscation, ...change } })
+  function protocol(enabled: boolean) {
+    if (enabled) {
+      const cover = isPlainObfuscation(draft.obfuscation) ? fresh.data?.obfuscation : draft.obfuscation
+      if (cover === undefined || isPlainObfuscation(cover)) {
+        return
+      }
+
+      setDraft({
+        ...draft,
+        mtu: headerProtectionMtu(draft.mtu, draft.obfuscation.headerProtectionKey),
+        obfuscation: { ...cover, ...headerProtectionChange(cover, false) },
+      })
+    }
+
+    setAmnezia(enabled)
+  }
+
+  function twist(change: Partial<Obfuscation>, generated = false) {
+    setDraft((current) => ({
+      ...current,
+      mtu: generated ? headerProtectionMtu(current.mtu, current.obfuscation.headerProtectionKey) : current.mtu,
+      obfuscation: { ...current.obfuscation, ...change },
+    }))
   }
 
   async function pair() {
     const made = await keys.mutateAsync()
-    setDraft({ ...draft, privateKey: made.privateKey })
+    setDraft((current) => ({ ...current, privateKey: made.privateKey }))
     setShown(made.publicKey)
   }
 
@@ -146,23 +242,38 @@ export function ConfigForm({
   }
 
   async function take() {
-    const found = await read.mutateAsync({ name: draft.name, text })
-    setDraft({
-      ...draft,
+    addressChanges.current++
+    ipv6Requests.current++
+    setIpv6Result(null)
+    setIpv6Error(null)
+    const revision = nameChanges.current
+    const found = await read.mutateAsync({ name: nameCustomized.current ? draft.name : "", text }).catch(() => null)
+    if (found === null) {
+      return
+    }
+    setDraft((current) => ({
+      ...current,
+      name: nameChanges.current === revision ? found.name : current.name,
       listenPort: found.listenPort,
       address: found.address,
+      ipv6AutoAddress: "",
       dns: found.dns,
       allowedIps: found.allowedIps,
       mtu: found.mtu,
       keepalive: found.keepalive,
       privateKey: found.privateKey ?? "",
       obfuscation: found.obfuscation,
-    })
+    }))
+    profile.reset()
+    setObfuscationRevision((value) => value + 1)
+    setAmnezia(!isPlainObfuscation(found.obfuscation))
     setShown(found.publicKey)
   }
 
   return (
     <div className="mt-4 flex flex-col gap-4">
+      <EditorClose onClose={onClose} pending={pending || read.isPending || profile.isPending} />
+      {prompt}
       <Part title={t("configs.network")}>
         <div className="flex flex-wrap gap-x-8 gap-y-3 sm:col-span-2">
           <Switch
@@ -184,7 +295,11 @@ export function ConfigForm({
           id="config-name"
           caption={t("configs.name")}
           value={draft.name}
-          onChange={(value) => put({ name: value })}
+          onChange={(value) => {
+            nameCustomized.current = true
+            nameChanges.current++
+            put({ name: value })
+          }}
           fault={name}
         />
         <Line
@@ -199,28 +314,45 @@ export function ConfigForm({
           caption={t("configs.port")}
           value={draft.listenPort}
           onChange={(value) => put({ listenPort: value })}
-          fault={port}
+          fault={port || portReply}
           note={
-            draft.isEnabled && (
+            draft.isEnabled && !draft.udpPrivate && (
               <PortNote
                 port={udpLabel}
                 state={udp.data?.state}
                 ahead={udpAhead}
                 able={able}
                 manual={manual(t, reach, udpLabel, "configs.portClosed")}
-                owner={running !== undefined && !udpMoved ? { kind: "endpoint", id: running.id } : null}
-                staged={opening}
+                owner={owner}
+                staged={staged}
                 onStage={setOpening}
               />
             )
           }
+        />
+        <Flag
+          id="config-udp-private"
+          caption={t("configs.udpPrivate")}
+          value={draft.udpPrivate}
+          onChange={(value) => put({ udpPrivate: value })}
         />
         <ListLine
           id="config-address"
           caption={t("configs.address")}
           value={draft.address}
           onChange={(address) => put({ address })}
-          fault={address}
+          fault={address || (ipv6Error !== null ? failure(t, ipv6Error) : "")}
+          after={
+            <button
+              type="button"
+              onClick={() => void refreshIpv6()}
+              disabled={pending || ipv6.isPending || read.isPending}
+              title={ipv6Result === null ? t("configs.refreshIpv6") : ipv6Reason(t, ipv6Result.reason)}
+              className={`shrink-0 whitespace-nowrap ${secondary}`}
+            >
+              {t(ipv6.isPending ? "configs.ipv6Checking" : "configs.refreshIpv6")}
+            </button>
+          }
           wide
         />
         <Flag
@@ -245,15 +377,6 @@ export function ConfigForm({
           <option value="server">{t("clients.inboundServer")}</option>
           <option value="network">{t("clients.inboundNetwork")}</option>
         </Pick>
-        <div className="sm:col-span-2">
-          <Flag
-            id="config-websocket"
-            caption={<AppCaption caption={t("configs.webSocket")} what="webSocket" />}
-            value={draft.webSocket}
-            onChange={(value) => put({ webSocket: value })}
-          />
-          {proxy.length > 0 && <div className="mt-1 text-xs text-alarm">{proxy}</div>}
-        </div>
         <Count
           id="config-services-port"
           caption={<AppCaption caption={t("configs.servicesPort")} what="services" />}
@@ -269,21 +392,19 @@ export function ConfigForm({
                 ahead={tcpAhead}
                 able={able}
                 manual={manual(t, reach, tcpLabel, "configs.portClosed")}
-                owner={running !== undefined && !tcpMoved ? { kind: "endpoint", id: running.id } : null}
-                staged={opening}
+                owner={owner}
+                staged={staged}
                 onStage={setOpening}
               />
             )
           }
         />
-        <Line
-          id="config-websocket-path"
-          caption={t("configs.webSocketPath")}
-          value={draft.webSocketPath}
-          onChange={(value) => put({ webSocketPath: value.trim() })}
-          fault={socket}
-        />
+        {draft.isEnabled && (
+          <TunnelFirewallAccess id={self} owner={owner} available={able} managed={opened} staged={staged} onStage={setOpening} />
+        )}
       </Part>
+
+      {proxy.length > 0 && <div className="text-sm text-alarm">{proxy}</div>}
 
       <Part title={t("configs.clients")}>
         {self !== undefined && (
@@ -393,7 +514,20 @@ export function ConfigForm({
       </Part>
 
       <Part title={t("configs.obfuscation")}>
-        <ObfuscationFields id="config" cover={draft.obfuscation} onChange={twist} />
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 sm:col-span-2">
+          <Switch
+            id="config-amnezia"
+            caption={t("configs.amnezia")}
+            value={amnezia}
+            onChange={protocol}
+            disabled={pending || profile.isPending || (!amnezia && isPlainObfuscation(draft.obfuscation) && fresh.data === undefined)}
+          />
+          {!amnezia && <span className="text-xs text-alarm">{t("configs.plainWarning")}</span>}
+        </div>
+        {amnezia && <ObfuscationFields key={obfuscationRevision} id="config" cover={draft.obfuscation} onChange={twist} profile={profile} />}
+        {!amnezia && isPlainObfuscation(draft.obfuscation) && fresh.error !== null && fresh.error !== undefined && (
+          <div className="text-sm text-alarm sm:col-span-2">{failure(t, fresh.error)}</div>
+        )}
         {self !== undefined && twisted && (
           <div className="text-xs text-alarm sm:col-span-2">{t("configs.obfuscationWarning")}</div>
         )}
@@ -417,7 +551,7 @@ export function ConfigForm({
             <button
               type="button"
               onClick={() => void take()}
-              disabled={read.isPending || text.trim().length === 0}
+              disabled={read.isPending || profile.isPending || text.trim().length === 0}
               className={secondary}
             >
               {t("configs.read")}
@@ -437,7 +571,7 @@ export function ConfigForm({
             {t("configs.remove")}
           </button>
         )}
-        <button type="button" onClick={onClose} disabled={!edited || pending} className={secondary}>
+        <button type="button" onClick={onCancel} disabled={(!edited && text.length === 0) || pending || read.isPending} className={secondary}>
           {t("configs.cancel")}
         </button>
         <button type="button" onClick={save} disabled={!ready} className={primary}>
@@ -451,24 +585,13 @@ export function ConfigForm({
           onCancel={() => setAsking(false)}
           onAnswer={(keep) => {
             setAsking(false)
-            onSave(draft, { keep })
+            setSubmitted(applied)
+            onSave(applied, { keep }, leave)
           }}
         />
       )}
     </div>
   )
-}
-
-function nameFault(t: Text, name: string, taken: string[]): string {
-  if (name.length === 0) {
-    return ""
-  }
-
-  if (name.length > 15 || !/^[a-z][a-z0-9_-]*$/.test(name)) {
-    return t("error.badInterfaceName")
-  }
-
-  return taken.includes(name) ? t("error.nameTaken") : ""
 }
 
 function hostFault(t: Text, draft: ConfigDraft): string {
@@ -485,4 +608,17 @@ function addressFault(t: Text, address: string[]): string {
   }
 
   return ""
+}
+
+function ipv6Reason(t: Text, reason: string): string {
+  const keys: Record<string, TextKey> = {
+    available: "configs.ipv6Available",
+    "no-route": "configs.ipv6NoRoute",
+    "no-source": "configs.ipv6NoSource",
+    unreachable: "configs.ipv6Unreachable",
+    "uplink-mismatch": "configs.ipv6UplinkMismatch",
+    "probe-failed": "configs.ipv6ProbeFailed",
+    unsupported: "configs.ipv6Unsupported",
+  }
+  return t(keys[reason] ?? "configs.ipv6ProbeFailed")
 }

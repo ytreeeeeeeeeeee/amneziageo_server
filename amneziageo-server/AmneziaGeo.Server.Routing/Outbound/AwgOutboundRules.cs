@@ -39,16 +39,28 @@ public static class AwgOutboundRules
     /// </summary>
     public static OutboundFault? Check(AwgOutboundConfig outbound) =>
         (!OutboundKind.IsAwg(outbound.Kind) ? Fault("bad-kind", "the AmneziaWG settings require wg or ws") : null)
-        ?? (OutboundKind.HasProxy(outbound.Kind) ? CheckProxy(outbound.Proxy) : CheckNoProxy(outbound.Proxy))
+        ?? (outbound.ProxyId is not null ? CheckCatalogProxy(outbound)
+            : OutboundKind.HasProxy(outbound.Kind) ? CheckProxy(outbound.Proxy) : CheckNoProxy(outbound.Proxy))
         ?? CheckHost(outbound.Host)
         ?? CheckPort(outbound.Port)
         ?? CheckKey(outbound.PrivateKey, "bad-key", "the private key")
         ?? CheckKey(outbound.PeerKey, "bad-peer-key", "the public key of the server")
         ?? CheckPreshared(outbound.PresharedKey)
         ?? CheckRanges(outbound.Address)
-        ?? CheckMtu(outbound.Mtu)
+        ?? CheckMtu(outbound.Mtu, outbound.Address)
         ?? CheckKeepalive(outbound.Keepalive)
         ?? CheckObfuscation(outbound.Obfuscation);
+
+    private static OutboundFault? CheckCatalogProxy(AwgOutboundConfig outbound)
+    {
+        if (!OutboundKind.HasProxy(outbound.Kind) || outbound.ProxyLink is null)
+        {
+            return Fault("outbound-proxy-unavailable", "the selected proxy does not accept this connection");
+        }
+
+        return outbound.ProxyToken.Length == 0 || Guid.TryParseExact(outbound.ProxyToken, "D", out _)
+            ? null : Fault("bad-proxy-token", "the proxy access token is invalid");
+    }
 
     private static OutboundFault? CheckNoProxy(string? proxy) =>
         string.IsNullOrEmpty(proxy)
@@ -94,10 +106,8 @@ public static class AwgOutboundRules
         return null;
     }
 
-    private static OutboundFault? CheckMtu(int mtu) =>
-        mtu == 0 || mtu is >= ConfigRules.MinMtu and <= ConfigRules.MaxMtu
-            ? null
-            : Fault("bad-mtu", $"the packet size is outside {ConfigRules.MinMtu} to {ConfigRules.MaxMtu}");
+    private static OutboundFault? CheckMtu(int mtu, IReadOnlyList<string> addresses) =>
+        ConfigRules.CheckMtu(mtu, addresses) is { } fault ? Fault(fault.Code, fault.Message) : null;
 
     private static OutboundFault? CheckKeepalive(int keepalive) =>
         keepalive is >= 0 and <= ConfigRules.MaxKeepalive

@@ -22,7 +22,8 @@ public sealed record SubscriptionResponse(
     IReadOnlyList<string> Certificates,
     IReadOnlyList<string> Addresses,
     string CertificateRoot,
-    string Fault);
+    string Fault,
+    int LinkedRefreshMinutes = SubscriptionSettings.DefaultLinkedRefreshMinutes);
 
 /// <summary>
 /// The settings the subscriptions are changed with; keep leaves the port the panel held open before it moved open in
@@ -40,7 +41,8 @@ public sealed record SubscriptionRequest(
     string? CertificateKey,
     int UpdateHours,
     string? Title,
-    bool? Keep = null);
+    bool? Keep = null,
+    int? LinkedRefreshMinutes = null);
 
 /// <summary>
 /// What the page of a subscription shows: its title, its name, how often a client reads it again, the traffic its
@@ -84,7 +86,8 @@ public static class SubscriptionAnswers
             PanelChoices.Domains(options.CertificateRoot),
             PanelChoices.Addresses(),
             options.CertificateRoot,
-            fault);
+            fault,
+            settings.LinkedRefreshMinutes);
     }
 
     /// <summary>
@@ -106,6 +109,7 @@ public static class SubscriptionAnswers
             Certificate = Trim(request.Certificate),
             CertificateKey = Trim(request.CertificateKey),
             UpdateHours = request.UpdateHours,
+            LinkedRefreshMinutes = request.LinkedRefreshMinutes ?? held?.LinkedRefreshMinutes ?? SubscriptionSettings.DefaultLinkedRefreshMinutes,
             Title = Trim(request.Title),
         };
     }

@@ -31,6 +31,11 @@ public static class BalanceEndpoints
         writing.MapPost("/", AddAsync);
         writing.MapPut("/{id:long}", ChangeAsync);
         writing.MapPost("/{id:long}/switch", SwitchAsync);
+        writing.MapPost("/{id:long}/move", async (long id, MoveBalanceRequest request, BalanceStore store, CancellationToken ct) =>
+        {
+            var result = await store.MoveAsync(id, request.Up, ct, request.TargetId).ConfigureAwait(false);
+            return result.IsOk ? Results.NoContent() : Explain(result);
+        });
         writing.MapDelete("/{id:long}", RemoveAsync);
 
         return routes;
@@ -96,39 +101,63 @@ public static class BalanceEndpoints
         long id,
         BalanceRequest request,
         BalanceStore store,
+        AppDbContext db,
         OutboundStore outbounds,
         RouteStore rules,
         OutboundHost host,
         RouteApplier applier,
-        DnsHost resolver,
         CancellationToken ct)
     {
-        var held = await store.FindAsync(id, ct).ConfigureAwait(false);
-        if (held is not null
-            && request.Rules is { } leaving
-            && await rules.RefuseLeavingAsync(held.Name, leaving, ct).ConfigureAwait(false) is { } refused)
+        var (saved, failure) = await db.AloneAsync(SaveAsync, ct).ConfigureAwait(false);
+        if (failure is not null)
         {
-            return Refuse(StatusCodes.Status400BadRequest, refused.Code, refused.Message);
+            return failure;
         }
 
-        var result = await store.ChangeAsync(id, BalanceAnswers.Draft(request), ct).ConfigureAwait(false);
-        if (!result.IsOk)
-        {
-            return Explain(result);
-        }
-
-        if (request.Rules is not null)
-        {
-            await rules.LeaveThroughAsync(result.Record!.Name, request.Rules, ct).ConfigureAwait(false);
-        }
-
-        var body = await AnswerAsync(result.Record!, outbounds, host, applier, ct).ConfigureAwait(false);
-        if (held is not null)
-        {
-            await resolver.FollowAsync(held.Name, result.Record!.Name, ct).ConfigureAwait(false);
-        }
-
+        var body = await AnswerAsync(saved!, outbounds, host, applier, ct).ConfigureAwait(false);
         return Results.Ok(body);
+
+        async Task<(Balancer? Saved, IResult? Failure)> SaveAsync()
+        {
+            var held = await store.FindAsync(id, ct).ConfigureAwait(false);
+            if (held is not null
+                && request.Rules is { } leaving
+                && await rules.RefuseLeavingAsync(held.Name, leaving, ct).ConfigureAwait(false) is { } refused)
+            {
+                return (null, Refuse(StatusCodes.Status400BadRequest, refused.Code, refused.Message));
+            }
+
+            if (held is not null && request.RuleLinks is { Count: > 0 } links)
+            {
+                if (request.Rules is not null)
+                {
+                    return (null, Refuse(StatusCodes.Status400BadRequest, "incomplete", "send one set of rule changes"));
+                }
+
+                if (await rules.CheckLinksAsync(held.Name, links, ct).ConfigureAwait(false) is { } invalid)
+                {
+                    return (null, Refuse(StatusCodes.Status400BadRequest, invalid.Code, invalid.Message));
+                }
+            }
+
+            var result = await store.ChangeAsync(id, BalanceAnswers.Draft(request, held), ct).ConfigureAwait(false);
+            if (!result.IsOk)
+            {
+                return (null, Explain(result));
+            }
+
+            if (request.Rules is not null)
+            {
+                await rules.LeaveThroughAsync(result.Record!.Name, request.Rules, ct).ConfigureAwait(false);
+            }
+
+            if (held is not null && request.RuleLinks is { Count: > 0 } changes)
+            {
+                await rules.ChangeLinksAsync(held.Name, result.Record!.Name, changes, ct).ConfigureAwait(false);
+            }
+
+            return (result.Record, null);
+        }
     }
 
     private static async Task<IResult> SwitchAsync(
@@ -158,16 +187,15 @@ public static class BalanceEndpoints
         long id,
         BalanceStore store,
         RouteApplier applier,
-        DnsHost resolver,
         CancellationToken ct)
     {
-        var result = await store.RemoveAsync(id, resolver.Asking, ct).ConfigureAwait(false);
+        var result = await store.RemoveAsync(id, ct).ConfigureAwait(false);
         if (!result.IsOk)
         {
             return Explain(result);
         }
 
-        await applier.SettleAsync(ct).ConfigureAwait(false);
+        await applier.SettlePathsAsync(ct).ConfigureAwait(false);
 
         return Results.NoContent();
     }
@@ -179,7 +207,7 @@ public static class BalanceEndpoints
         RouteApplier applier,
         CancellationToken ct)
     {
-        await applier.SettleAsync(ct).ConfigureAwait(false);
+        await applier.SettlePathsAsync(ct).ConfigureAwait(false);
         var ways = await outbounds.ListAsync(ct).ConfigureAwait(false);
 
         return BalanceAnswers.Balancer(balancer, ways, host.States(ways));
@@ -201,3 +229,5 @@ public static class BalanceEndpoints
     private static IResult Refuse(int status, string error, string message) =>
         Results.Json(new Failure(error, message), statusCode: status);
 }
+
+internal sealed record MoveBalanceRequest(bool Up, long? TargetId = null);

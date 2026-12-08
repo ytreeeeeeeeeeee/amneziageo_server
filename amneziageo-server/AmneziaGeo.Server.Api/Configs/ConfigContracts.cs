@@ -1,5 +1,6 @@
 using AmneziaGeo.Server.Awg.Client;
 using AmneziaGeo.Server.Awg.Config;
+using AmneziaGeo.Server.Core.Crypto;
 
 namespace AmneziaGeo.Server.Api.Configs;
 
@@ -31,7 +32,8 @@ public sealed record ObfuscationBody(
     string? KeepaliveTimeout,
     string? MaxHandshakeAttempts,
     bool RandomTrailers,
-    bool DisableCookies);
+    bool DisableCookies,
+    string? CpsProfile = null);
 
 /// <summary>
 /// An endpoint as the interface reads it.
@@ -62,7 +64,11 @@ public sealed record ConfigResponse(
     DateTimeOffset CreatedUtc,
     DateTimeOffset UpdatedUtc,
     bool IsDefault = false,
-    bool RequireUpdate = false);
+    bool RequireUpdate = false,
+    bool UdpPrivate = false,
+    bool HasPresharedKey = false,
+    string Ipv6AutoAddress = "",
+    ConfigSubnetOverlap? SubnetOverlap = null);
 
 /// <summary>
 /// An endpoint as the interface sends it; keep leaves a port the panel held open and holds no longer open in the
@@ -92,7 +98,13 @@ public sealed record ConfigRequest(
     bool? Keep = null,
     bool? IsDefault = null,
     bool? RequireUpdate = null,
-    IReadOnlyList<long>? Rules = null);
+    IReadOnlyList<long>? Rules = null,
+    bool? UdpPrivate = null,
+    bool Defer = false,
+    string? ExpectedRevision = null,
+    string? ExpectedDraftRevision = null,
+    string? ExpectedClientsRevision = null,
+    string? Ipv6AutoAddress = null);
 
 /// <summary>
 /// What a request to turn an endpoint on or off carries.
@@ -131,7 +143,7 @@ public sealed record KeyResponse(string Key);
 public static class ConfigAnswers
 {
     /// <summary>
-    /// Describes an endpoint as the interface reads it, with the private key only for a caller that changes it.
+    /// Describes an endpoint as the interface reads it, with the private and header protection keys only for a caller that changes it.
     /// </summary>
     public static ConfigResponse Config(ServerConfig config, bool secrets) => new(
         config.Id,
@@ -155,16 +167,19 @@ public static class ConfigAnswers
         config.PublicKey,
         secrets ? config.PrivateKey : null,
         secrets ? config.PresharedKey : null,
-        Obfuscation(config.Obfuscation),
+        Obfuscation(config.Obfuscation, secrets, config.CpsProfile),
         config.CreatedUtc,
         config.UpdatedUtc,
         config.IsDefault,
-        config.RequireUpdate);
+        config.RequireUpdate,
+        config.UdpPrivate,
+        config.PresharedKey.Length > 0,
+        config.Ipv6AutoAddress);
 
     /// <summary>
     /// Describes the obfuscation of an endpoint as the interface reads it.
     /// </summary>
-    public static ObfuscationBody Obfuscation(ObfuscationSettings settings) => new(
+    public static ObfuscationBody Obfuscation(ObfuscationSettings settings, bool secrets, string? cpsProfile = null) => new(
         settings.Jc,
         settings.Jmin,
         settings.Jmax,
@@ -181,7 +196,7 @@ public static class ConfigAnswers
         settings.I3,
         settings.I4,
         settings.I5,
-        settings.HeaderProtectionKey,
+        secrets ? settings.HeaderProtectionKey : string.Empty,
         settings.ContentPaddingAddition,
         settings.RekeyAfterTime,
         settings.RekeyTimeout,
@@ -189,17 +204,23 @@ public static class ConfigAnswers
         settings.KeepaliveTimeout,
         settings.MaxHandshakeAttempts,
         settings.RandomTrailers,
-        settings.DisableCookies);
+        settings.DisableCookies,
+        cpsProfile);
 
     /// <summary>
     /// Reads the endpoint an interface sends; a request without opened keeps the one held.
     /// </summary>
     public static ServerConfig Draft(ConfigRequest request, ServerConfig? held = null) => new()
     {
+        Id = held?.Id ?? 0,
+        CreatedUtc = held?.CreatedUtc ?? default,
+        UpdatedUtc = held?.UpdatedUtc ?? default,
         Name = (request.Name ?? string.Empty).Trim(),
         Host = (request.Host ?? string.Empty).Trim(),
         ListenPort = request.ListenPort,
+        UdpPrivate = request.UdpPrivate ?? held?.UdpPrivate ?? false,
         Address = request.Address ?? [],
+        Ipv6AutoAddress = ConfigIpv6.Automatic(request.Address ?? [], request.Ipv6AutoAddress ?? held?.Ipv6AutoAddress ?? string.Empty),
         Dns = request.Dns ?? [],
         AllowedIps = request.AllowedIps ?? [],
         Mtu = request.Mtu,
@@ -211,13 +232,16 @@ public static class ConfigAnswers
         Nat = request.Nat ?? true,
         Opened = request.Opened ?? held?.Opened ?? false,
         Inbound = InboundName.Read(request.Inbound, ClientInbound.Off),
-        WebSocket = request.WebSocket ?? false,
-        ServicesPort = request.ServicesPort ?? 0,
-        WebSocketPath = (request.WebSocketPath ?? string.Empty).Trim().Trim('/'),
+        WebSocket = request.WebSocket ?? held?.WebSocket ?? false,
+            ServicesPort = request.ServicesPort ?? held?.ServicesPort ?? 0,
+        WebSocketPath = (request.WebSocketPath ?? held?.WebSocketPath ?? string.Empty).Trim().Trim('/'),
         Blocked = request.Blocked ?? [],
         PrivateKey = (request.PrivateKey ?? string.Empty).Trim(),
+        PublicKey = Curve25519.IsKey(request.PrivateKey?.Trim())
+            ? Curve25519.PublicOf(request.PrivateKey!.Trim()) : held?.PublicKey ?? string.Empty,
         PresharedKey = (request.PresharedKey ?? string.Empty).Trim(),
         Obfuscation = Settings(request.Obfuscation),
+        CpsProfile = Profile(request.Obfuscation),
     };
 
     /// <summary>
@@ -253,6 +277,17 @@ public static class ConfigAnswers
             RandomTrailers = body.RandomTrailers,
             DisableCookies = body.DisableCookies,
         };
+
+    internal static string? Profile(ObfuscationBody? body) => body?.CpsProfile switch
+    {
+        QuicSignature.Profile when !string.IsNullOrWhiteSpace(body.I1)
+            && string.IsNullOrWhiteSpace(body.I2) && string.IsNullOrWhiteSpace(body.I3)
+            && string.IsNullOrWhiteSpace(body.I4) && string.IsNullOrWhiteSpace(body.I5) => QuicSignature.Profile,
+        "custom" when !string.IsNullOrWhiteSpace(body.I1) || !string.IsNullOrWhiteSpace(body.I2)
+            || !string.IsNullOrWhiteSpace(body.I3) || !string.IsNullOrWhiteSpace(body.I4)
+            || !string.IsNullOrWhiteSpace(body.I5) => "custom",
+        _ => null,
+    };
 
     private static string Text(string? value) => (value ?? string.Empty).Trim();
 }

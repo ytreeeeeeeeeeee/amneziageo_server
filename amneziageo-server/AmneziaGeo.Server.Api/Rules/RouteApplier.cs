@@ -1,6 +1,7 @@
 using System.Net.Sockets;
 using AmneziaGeo.Server.Api.Configs;
 using AmneziaGeo.Server.Api.Dns;
+using AmneziaGeo.Server.Awg.Device;
 using AmneziaGeo.Server.Dal;
 using AmneziaGeo.Server.Geo;
 using AmneziaGeo.Server.Routing.Balance;
@@ -9,6 +10,7 @@ using AmneziaGeo.Server.Routing.Access;
 using AmneziaGeo.Server.Routing.Dns;
 using AmneziaGeo.Server.Routing.Host;
 using AmneziaGeo.Server.Routing.Names;
+using AmneziaGeo.Server.Routing.Outbound;
 using AmneziaGeo.Server.Routing.Route;
 
 namespace AmneziaGeo.Server.Api.Rules;
@@ -149,7 +151,7 @@ public sealed class RouteApplier
     /// </summary>
     public async Task<RoutePlan> BuildAsync(CancellationToken ct)
     {
-        var rules = await _rules.ListAsync(ct).ConfigureAwait(false);
+        var rules = await _rules.TableAsync(ct).ConfigureAwait(false);
         var outbounds = await _outbounds.ListAsync(ct).ConfigureAwait(false);
         var balancers = await _balancers.ListAsync(ct).ConfigureAwait(false);
         var configs = await _configs.ListAsync(ct).ConfigureAwait(false);
@@ -158,7 +160,9 @@ public sealed class RouteApplier
         var clients = await _clients.ListAsync(ct).ConfigureAwait(false);
         var basic = await _rules.ReadBasicAsync(ct).ConfigureAwait(false);
         var standIns = await StandInsAsync(resolver, ct).ConfigureAwait(false);
-        _live.Keep(_host.Carrying(outbounds));
+        var states = _host.States(outbounds);
+        _live.Keep(states.Where(one => one.Carries).Select(one => one.Name));
+        var latencies = Latencies(states);
         var plan = RoutePlan.Build(
             rules,
             outbounds,
@@ -168,12 +172,43 @@ public sealed class RouteApplier
             balancers,
             _live.Alive,
             clients,
-            basic) with { Journal = _gate.Group, Reading = _names.Offer, StandIns = standIns, Unanswered = _resolver.KeptOut };
+            basic,
+            latencies,
+            Paths(_host, outbounds, states)) with
+        {
+            HostDns = SystemDns.Servers(configs.SelectMany(config => config.Address).Concat(resolver.Listen), resolver.Port, _logger),
+            DnsOrigins = clients.Where(client => client.IsEnabled)
+                .Join(configs, client => client.ConfigId, config => config.Id, (client, config) => (Client: client, config.Name))
+                .SelectMany(one => one.Client.Address.Select(address => Origin(address, one.Name)))
+                .OfType<DnsOrigin>().ToArray(),
+            Journal = _gate.Group,
+            Reading = _names.Offer,
+            StandIns = standIns,
+            Unanswered = _resolver.KeptOut,
+        };
 
         _plans.Keep(plan);
 
         return plan;
     }
+
+    internal static IReadOnlyDictionary<string, double> Latencies(IReadOnlyList<OutboundState> states) =>
+        states.Where(one => one.Probe?.LatencyMilliseconds is not null)
+            .ToDictionary(one => one.Name, one => one.Probe!.LatencyMilliseconds!.Value, StringComparer.Ordinal);
+
+    internal static IReadOnlyDictionary<string, OutboundState> Paths(OutboundHost host,
+        IReadOnlyList<OutboundConfig> outbounds, IReadOnlyList<OutboundState> states)
+    {
+        var installed = outbounds.Where(one => one.IsEnabled && host.HasRule(one.Mark))
+            .Select(one => one.Name).ToHashSet(StringComparer.Ordinal);
+        return states.Where(one => one.HasLink && one.Fault.Length == 0 && installed.Contains(one.Name))
+            .ToDictionary(one => one.Name, StringComparer.Ordinal);
+    }
+
+    private static DnsOrigin? Origin(string text, string inbound) =>
+        AwgAllowedIp.TryParse(text, out var range)
+            ? new DnsOrigin(new System.Net.IPNetwork(range.Network().Address, range.Cidr), inbound)
+            : null;
 
     /// <summary>
     /// Returns the plan built last, building one when there is none.
@@ -187,13 +222,14 @@ public sealed class RouteApplier
     public Task<RoutePlan> ApplyAsync(CancellationToken ct) => ApplyAsync(false, ct);
 
     /// <summary>
-    /// Puts the rules on the host anew when one of them names clients.
+    /// Refreshes the rules and DNS origins for the clients.
     /// </summary>
-    public async Task FollowClientsAsync(CancellationToken ct)
+    public async Task FollowClientsAsync(CancellationToken ct, bool rulesChanged = false)
     {
-        _book.Stir();
-        var plan = await ReadAsync(ct).ConfigureAwait(false);
-        if (plan.Legs.Any(leg => leg.Rule.Clients.Count > 0))
+        await _book.RefreshAsync(_templates, _geo, _files, _clients, ct).ConfigureAwait(false);
+        _book.NotifyRefreshed();
+        if (rulesChanged || (await ReadAsync(ct).ConfigureAwait(false)).Legs.Any(leg => leg.Rule.Clients.Count > 0
+            || leg.IsOnHost && leg.Rule.Inbounds.Count > 0 && leg.Rule.Protocol != RouteProtocol.BitTorrent))
         {
             await SettleAsync(ct).ConfigureAwait(false);
         }
@@ -205,7 +241,8 @@ public sealed class RouteApplier
     /// </summary>
     public async Task FollowStandInsAsync(CancellationToken ct)
     {
-        _book.Stir();
+        await _book.RefreshAsync(_templates, _geo, _files, _clients, ct).ConfigureAwait(false);
+        _book.NotifyRefreshed();
         var plan = await ReadAsync(ct).ConfigureAwait(false);
         if (plan.StandIns != await StandInsAsync(plan.Dns, ct).ConfigureAwait(false))
         {
@@ -238,10 +275,22 @@ public sealed class RouteApplier
         return await ApplyHeldAsync(settle, ct).ConfigureAwait(false);
     }
 
+    public async Task<RoutePlan> SettlePathsAsync(CancellationToken ct)
+    {
+        using var hold = await _host.HoldAsync(ct).ConfigureAwait(false);
+        var outbounds = await _outbounds.ListAsync(ct).ConfigureAwait(false);
+        foreach (var outbound in outbounds)
+        {
+            await _host.FollowPathAsync(outbound, ct).ConfigureAwait(false);
+        }
+
+        return await SettleAsync(ct).ConfigureAwait(false);
+    }
+
     // Tells whether the resolver answers some clients with stand-in addresses.
     private async Task<bool> StandInsAsync(DnsSettings resolver, CancellationToken ct) =>
         resolver.IsEnabled
-        && (await _templates.ListAsync(ct).ConfigureAwait(false)).Any(template => template.StandIns);
+        && (await _templates.EffectiveListAsync(ct).ConfigureAwait(false)).Any(template => template.StandIns);
 
     private async Task<RoutePlan> ApplyHeldAsync(bool settle, CancellationToken ct)
     {

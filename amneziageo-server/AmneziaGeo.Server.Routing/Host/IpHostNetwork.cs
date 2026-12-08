@@ -1,7 +1,9 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
+using AmneziaGeo.Server.Awg.Config;
 using AmneziaGeo.Server.Awg.Netlink;
 using AmneziaGeo.Server.Routing.Outbound;
 
@@ -99,13 +101,13 @@ public sealed class IpHostNetwork : IHostNetwork
     /// Adds an AmneziaWG interface.
     /// </summary>
     public Task AddLinkAsync(string name, CancellationToken ct) =>
-        RunAsync([Ip, "link", "add", name, "type", LinkKind], ct);
+        RunAsync([Ip, "link", "add", "name", name, "type", LinkKind], ct);
 
     /// <summary>
     /// Takes an interface off the host.
     /// </summary>
     public Task RemoveLinkAsync(string name, CancellationToken ct) =>
-        RunAsync([Ip, "link", "del", name], ct);
+        RunAsync([Ip, "link", "del", "dev", name], ct);
 
     /// <summary>
     /// Replaces the address ranges of an interface, leaving the ones it already carries in place.
@@ -130,16 +132,49 @@ public sealed class IpHostNetwork : IHostNetwork
     }
 
     /// <summary>
-    /// Sets the packet size of an interface and brings it up.
+    /// Sets the MTU and addresses and brings the interface up.
     /// </summary>
-    public async Task UpAsync(string name, int mtu, CancellationToken ct)
+    public async Task<int> UpAsync(string name, IReadOnlyList<string> addresses, int mtu, CancellationToken ct)
     {
-        if (mtu > 0)
+        var current = mtu == 0 ? await ReadMtuAsync(name, ct).ConfigureAwait(false) : 0;
+        var effective = mtu == 0 ? current : mtu;
+        if (ConfigRules.HasIpv6Address(addresses))
         {
-            await RunAsync([Ip, "link", "set", "dev", name, "mtu", mtu.ToString()], ct).ConfigureAwait(false);
+            effective = Math.Max(effective, ConfigRules.Ipv6MinMtu);
         }
 
+        if (effective > 0 && effective != current)
+        {
+            await RunAsync([Ip, "link", "set", "dev", name, "mtu", effective.ToString(CultureInfo.InvariantCulture)], ct)
+                .ConfigureAwait(false);
+        }
+
+        await AddressAsync(name, addresses, ct).ConfigureAwait(false);
         await RunAsync([Ip, "link", "set", "dev", name, "up"], ct).ConfigureAwait(false);
+        return effective;
+    }
+
+    private async Task<int> ReadMtuAsync(string name, CancellationToken ct)
+    {
+        var result = await _commands.RunAsync(Ip, ["-j", "link", "show", "dev", name], null, ct).ConfigureAwait(false);
+        if (!result.IsOk)
+        {
+            return 0;
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(result.Output);
+            var links = document.RootElement;
+            return links.ValueKind == JsonValueKind.Array && links.GetArrayLength() == 1
+                && links[0].ValueKind == JsonValueKind.Object && links[0].TryGetProperty("mtu", out var mtu)
+                && mtu.ValueKind == JsonValueKind.Number && mtu.TryGetInt32(out var size) ? size : 0;
+        }
+        catch (JsonException ex)
+        {
+            Trace.TraceWarning("{0}", ex);
+            return 0;
+        }
     }
 
     /// <inheritdoc/>
@@ -167,6 +202,46 @@ public sealed class IpHostNetwork : IHostNetwork
         }
 
         return changed;
+    }
+
+    /// <summary>
+    /// Puts the way out through an interface into a routing table.
+    /// </summary>
+    public async Task<bool> RouteAsync(string name, int table, int mtu, CancellationToken ct)
+    {
+        var changed = await DefaultRouteAsync(name, table, AddressFamily.InterNetwork, "", ct).ConfigureAwait(false);
+        changed |= mtu is > 0 and < ConfigRules.Ipv6MinMtu
+            ? await UnreachableRouteAsync(table, AddressFamily.InterNetworkV6, ct).ConfigureAwait(false)
+            : await DefaultRouteAsync(name, table, AddressFamily.InterNetworkV6, "", ct).ConfigureAwait(false);
+        await DnsPolicyAsync(name, ct).ConfigureAwait(false);
+        return changed;
+    }
+
+    private async Task DnsPolicyAsync(string name, CancellationToken ct)
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            return;
+        }
+
+        try
+        {
+            LinkPolicy.AcceptLocal(name);
+            return;
+        }
+        catch (Exception ex) when (ex is NetlinkException or DllNotFoundException or EntryPointNotFoundException)
+        {
+            Trace.TraceWarning("{0}", ex);
+        }
+
+        try
+        {
+            await RunAsync(["sysctl", "-w", $"net/ipv4/conf/{name}/accept_local=1"], ct).ConfigureAwait(false);
+        }
+        catch (HostNetworkException ex)
+        {
+            Trace.TraceWarning("{0}", ex);
+        }
     }
 
     /// <summary>
@@ -389,7 +464,17 @@ public sealed class IpHostNetwork : IHostNetwork
         var result = await _commands.RunAsync(Nft, ["-j", "list", "table", "inet", table], null, ct)
             .ConfigureAwait(false);
 
-        return result.IsOk ? result.Output : string.Empty;
+        if (result.IsOk)
+        {
+            return result.Output;
+        }
+
+        if (result.Complaint.Contains("No such file or directory", StringComparison.Ordinal))
+        {
+            return string.Empty;
+        }
+
+        throw new HostNetworkException($"the firewall table could not be read: {result.Complaint}");
     }
 
     /// <summary>

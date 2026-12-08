@@ -1,5 +1,5 @@
-import { useState } from "react"
-import type { MouseEvent } from "react"
+import { useRef, useState } from "react"
+import type { MouseEvent, ReactNode } from "react"
 import { menu, menuItem, primary, quiet } from "@/components/styles"
 
 export interface RowAction {
@@ -10,8 +10,11 @@ export interface RowAction {
 
 const width = 176
 
-export function RowActions({ title, actions, trigger }: { title: string; actions: RowAction[]; trigger?: string }) {
+export function RowActions({ title, actions, trigger, disabled = false }: {
+  title: string; actions: RowAction[]; trigger?: ReactNode; disabled?: boolean
+}) {
   const [spot, setSpot] = useState<{ top: number; left: number } | null>(null)
+  const button = useRef<HTMLButtonElement>(null)
 
   function toggle(event: MouseEvent<HTMLButtonElement>) {
     if (spot) {
@@ -30,13 +33,19 @@ export function RowActions({ title, actions, trigger }: { title: string; actions
   }
 
   return (
-    <div className="flex justify-end">
+    <div className="flex justify-end" onKeyDown={(event) => {
+      if (event.key === "Escape" && spot) {
+        event.stopPropagation()
+        setSpot(null)
+        button.current?.focus()
+      }
+    }}>
       {trigger === undefined ? (
-        <button type="button" title={title} aria-label={title} onClick={toggle} className={quiet}>
+        <button ref={button} type="button" title={title} aria-label={title} aria-expanded={spot !== null} disabled={disabled} onClick={toggle} className={quiet}>
           <Kebab />
         </button>
       ) : (
-        <button type="button" onClick={toggle} className={primary}>
+        <button ref={button} type="button" aria-expanded={spot !== null} disabled={disabled} onClick={toggle} className={primary}>
           {trigger}
         </button>
       )}

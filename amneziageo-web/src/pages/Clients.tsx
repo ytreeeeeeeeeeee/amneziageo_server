@@ -9,6 +9,7 @@ import { useFailure } from "@/api/failure"
 import { scopes } from "@/api/scopes"
 import { useTemplates } from "@/api/templates"
 import { Handshake, Speed, Traffic } from "@/components/ClientStats"
+import { trafficView } from "@/components/clientTraffic"
 import { DnsMark } from "@/components/DnsMark"
 import { RowActions } from "@/components/RowActions"
 import type { RowAction } from "@/components/RowActions"
@@ -55,6 +56,7 @@ export function Clients() {
   const view = `${picked}|${kind}|${find}|${online ? 1 : 0}`
   const [choice, setChoice] = useState({ view, keys: nothing })
   const [note, setNote] = useState({ view, told: quiet })
+  const [trafficTotals, setTrafficTotals] = useState<ReadonlySet<number>>(new Set())
   const chosen = choice.view === view ? choice.keys : nothing
   const ids = shown.filter((one) => chosen.has(one.id)).map((one) => one.id)
   const told = note.view === view ? note.told : quiet
@@ -81,8 +83,11 @@ export function Clients() {
 
   function actionsOf(one: Client): RowAction[] {
     return [
-      { label: t("action.export"), onPick: () => navigate(`/clients/${one.id}/export`) },
-      { label: t("action.settings"), onPick: () => navigate(`/clients/${one.id}/settings`) },
+      { label: t("tab.info"), onPick: () => navigate(`/clients/${one.id}/info`) },
+      ...(may ? [
+        { label: t("action.export"), onPick: () => navigate(`/clients/${one.id}/export`) },
+        { label: t("action.settings"), onPick: () => navigate(`/clients/${one.id}/settings`) },
+      ] : []),
     ]
   }
 
@@ -224,19 +229,13 @@ export function Clients() {
               body: "font-semibold text-ink",
               cell: (one) => (
                 <span className="flex min-w-0 items-center gap-2">
-                  {may ? (
-                    <Link
-                      to={`/clients/${one.id}/export`}
-                      title={one.name}
-                      className="max-w-full shrink-0 truncate hover:text-brand-ink"
-                    >
-                      {one.name}
-                    </Link>
-                  ) : (
-                    <span title={one.name} className="max-w-full shrink-0 truncate">
-                      {one.name}
-                    </span>
-                  )}
+                  <Link
+                    to={`/clients/${one.id}/${may ? "export" : "info"}`}
+                    title={one.name}
+                    className="max-w-full shrink-0 truncate hover:text-brand-ink"
+                  >
+                    {one.name}
+                  </Link>
                   <DnsMark findings={findingsAbout(report, one.id)} view="client" />
                   {one.state.isOnline && <span className="min-w-0 truncate text-xs text-good">{t("clients.online")}</span>}
                   {!one.isEnabled && <span className="min-w-0 truncate text-xs text-muted">{t("clients.off")}</span>}
@@ -283,16 +282,26 @@ export function Clients() {
             {
               key: "speed",
               caption: t("clients.speed"),
-              width: 196,
+              width: 152,
               sort: (one) => one.state.txRate + one.state.rxRate,
               cell: (one) => <Speed one={one} />,
             },
             {
               key: "traffic",
               caption: t("clients.traffic"),
-              width: 112,
-              sort: (one) => one.state.used,
-              cell: (one) => <Traffic one={one} />,
+              width: 240,
+              sort: (one) => trafficView(one, trafficTotals.has(one.id)).value,
+              cell: (one) => <Traffic one={one} total={trafficTotals.has(one.id)} onToggle={() => {
+                setTrafficTotals((previous) => {
+                  const next = new Set(previous)
+                  if (next.has(one.id)) {
+                    next.delete(one.id)
+                  } else {
+                    next.add(one.id)
+                  }
+                  return next
+                })
+              }} />,
             },
             {
               key: "state",
@@ -311,7 +320,7 @@ export function Clients() {
               caption: t("clients.actions"),
               width: 56,
               tail: true,
-              cell: (one) => may && <RowActions title={t("clients.actions")} actions={actionsOf(one)} />,
+              cell: (one) => <RowActions title={t("clients.actions")} actions={actionsOf(one)} />,
             },
           ]}
         />

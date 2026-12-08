@@ -1,5 +1,7 @@
 using System.Net.Sockets;
 using AmneziaGeo.Server.Api.Auth;
+using AmneziaGeo.Server.Api.Proxies;
+using AmneziaGeo.Server.Api.Configs;
 using AmneziaGeo.Server.Api.Dns;
 using AmneziaGeo.Server.Api.Rules;
 using AmneziaGeo.Server.Auth;
@@ -27,8 +29,14 @@ public static class OutboundEndpoints
         var writing = routes.MapGroup("/api/outbounds").RequireScope(Scopes.ManageRouting);
         writing.MapGet("/draft", Draft);
         writing.MapAwgOutbounds();
-        writing.MapPost("/", AddAsync);
-        writing.MapPut("/{id:long}", ChangeAsync);
+        writing.MapGet("/proxies", async (string host, int port, TransportProxyStore store, CancellationToken ct) =>
+        {
+            var proxies = await store.ForOutboundAsync(host, port, ct).ConfigureAwait(false);
+            return Results.Ok(proxies.Select(one => new { one.Id, one.Name, one.Host, one.Port, one.AllowAnonymous }));
+        });
+        writing.MapPost("/cps/quic", ConfigEndpoints.QuicProfile);
+        writing.MapPost("/", AddAsync).AddEndpointFilter<UdpChangesFilter>();
+        writing.MapPut("/{id:long}", ChangeAsync).AddEndpointFilter<UdpChangesFilter>();
         writing.MapPost("/{id:long}/switch", SwitchAsync);
         writing.MapPost("/{id:long}/move", MoveAsync);
         writing.MapPost("/{id:long}/apply", ApplyAsync);
@@ -120,6 +128,7 @@ public static class OutboundEndpoints
         OutboundStore store,
         OutboundHost host,
         ProbeRunner runner,
+        LinkedDiscovery discovery,
         RouteApplier routes,
         OutboundAnswers answers,
         CancellationToken ct)
@@ -133,7 +142,10 @@ public static class OutboundEndpoints
                 $"there is no outbound under the number {id}");
         }
 
-        if (await runner.RunAsync(found, ct).ConfigureAwait(false))
+        found = await discovery.RefreshAsync(found, ct).ConfigureAwait(false);
+        var changed = await runner.RunAsync(found, ct).ConfigureAwait(false);
+        var state = host.State(found);
+        if (changed || state.Probe is { IsReached: false })
         {
             await routes.SettleAsync(ct).ConfigureAwait(false);
         }
@@ -145,73 +157,97 @@ public static class OutboundEndpoints
         long id,
         OutboundRequest request,
         OutboundStore store,
+        AppDbContext db,
         BalanceStore balancers,
         RouteStore rules,
         OutboundHost host,
         RouteApplier routes,
-        DnsHost resolver,
         OutboundAnswers answers,
         ILogger<OutboundHost> logger,
         CancellationToken ct)
     {
         using var hold = await host.HoldAsync(ct).ConfigureAwait(false);
-        var held = await store.FindAsync(id, ct).ConfigureAwait(false);
-        var draft = OutboundAnswers.Draft(request);
-        if (held is not null && host.CheckReservation(draft, held) is { } conflict)
+        var (held, saved, failure) = await db.AloneAsync(SaveAsync, ct).ConfigureAwait(false);
+        if (failure is not null)
         {
-            return Refuse(StatusCodes.Status409Conflict, conflict.Code, conflict.Message);
+            return failure;
         }
 
-        if (held is not null
-            && request.Balancers is { } holders
-            && await balancers.RefuseHoldersAsync(held.Name, holders, ct).ConfigureAwait(false) is { } refusal)
-        {
-            return Refuse(StatusCodes.Status400BadRequest, refusal.Code, refusal.Message);
-        }
-
-        if (held is not null
-            && request.Rules is { } leaving
-            && await rules.RefuseLeavingAsync(held.Name, leaving, ct).ConfigureAwait(false) is { } refused)
-        {
-            return Refuse(StatusCodes.Status400BadRequest, refused.Code, refused.Message);
-        }
-
-        var result = await store.ChangeAsync(id, draft, ct).ConfigureAwait(false);
-        if (!result.IsOk)
-        {
-            return Explain(result);
-        }
-
-        if (request.Balancers is not null)
-        {
-            await balancers.HoldAsync(result.Record!.Name, request.Balancers, ct).ConfigureAwait(false);
-        }
-
-        if (request.Rules is not null)
-        {
-            await rules.LeaveThroughAsync(result.Record!.Name, request.Rules, ct).ConfigureAwait(false);
-        }
-
-        var state = await host.ApplyAsync(result.Record!, ct, held).ConfigureAwait(false);
+        var state = await host.ApplyAsync(saved!, ct, held).ConfigureAwait(false);
         if (state.Fault.Length > 0)
         {
             logger.LogWarning("the outbound {Outbound} is saved but its host change failed: {Reason}",
-                result.Record!.Name, state.Fault);
+                saved!.Name, state.Fault);
         }
-        else if (held is not null && (held.Name != result.Record!.Name || held.Kind != result.Record.Kind
-            || held.InterfaceName != result.Record.InterfaceName))
+        else if (held is not null && (held.Name != saved!.Name || held.Kind != saved!.Kind
+            || held.InterfaceName != saved!.InterfaceName))
         {
             logger.LogInformation("the host completed the change of outbound {Outbound} from {Kind} to {NewKind}",
-                result.Record.Name, held.Kind, result.Record.Kind);
+                saved!.Name, held.Kind, saved!.Kind);
         }
 
-        var failure = await FirewallAsync(store, host, routes, logger, ct, id).ConfigureAwait(false);
-        if (held is not null)
+        var applyFailure = await FirewallAsync(store, host, routes, logger, ct, id).ConfigureAwait(false);
+
+        return applyFailure ?? Results.Ok(answers.Outbound(saved!, state, true));
+
+        async Task<(OutboundConfig? Held, OutboundConfig? Saved, IResult? Failure)> SaveAsync()
         {
-            await resolver.FollowAsync(held.Name, result.Record!.Name, ct).ConfigureAwait(false);
-        }
+            var held = await store.FindAsync(id, ct).ConfigureAwait(false);
+            var draft = OutboundAnswers.Draft(request, held);
+            if (held is not null && host.CheckReservation(draft, held) is { } conflict)
+            {
+                return (null, null, Refuse(StatusCodes.Status409Conflict, conflict.Code, conflict.Message));
+            }
+            if (held is not null
+                && request.Balancers is { } holders
+                && await balancers.RefuseHoldersAsync(held.Name, holders, ct).ConfigureAwait(false) is { } refusal)
+            {
+                return (null, null, Refuse(StatusCodes.Status400BadRequest, refusal.Code, refusal.Message));
+            }
 
-        return failure ?? Results.Ok(answers.Outbound(result.Record!, state, true));
+            if (held is not null
+                && request.Rules is { } leaving
+                && await rules.RefuseLeavingAsync(held.Name, leaving, ct).ConfigureAwait(false) is { } refused)
+            {
+                return (null, null, Refuse(StatusCodes.Status400BadRequest, refused.Code, refused.Message));
+            }
+
+            if (held is not null && request.RuleLinks is { Count: > 0 } links)
+            {
+                if (request.Rules is not null)
+                {
+                    return (null, null, Refuse(StatusCodes.Status400BadRequest, "incomplete", "send one set of rule changes"));
+                }
+
+                if (await rules.CheckLinksAsync(held.Name, links, ct).ConfigureAwait(false) is { } invalid)
+                {
+                    return (null, null, Refuse(StatusCodes.Status400BadRequest, invalid.Code, invalid.Message));
+                }
+            }
+
+            var result = await store.ChangeAsync(id, draft, ct).ConfigureAwait(false);
+            if (!result.IsOk)
+            {
+                return (null, null, Explain(result));
+            }
+
+            if (request.Balancers is not null)
+            {
+                await balancers.HoldAsync(result.Record!.Name, request.Balancers, ct).ConfigureAwait(false);
+            }
+
+            if (request.Rules is not null)
+            {
+                await rules.LeaveThroughAsync(result.Record!.Name, request.Rules, ct).ConfigureAwait(false);
+            }
+
+            if (held is not null && request.RuleLinks is { Count: > 0 } changes)
+            {
+                await rules.ChangeLinksAsync(held.Name, result.Record!.Name, changes, ct).ConfigureAwait(false);
+            }
+
+            return (held, result.Record, null);
+        }
     }
 
     private static async Task<IResult> SwitchAsync(
@@ -249,7 +285,7 @@ public static class OutboundEndpoints
         OutboundAnswers answers,
         CancellationToken ct)
     {
-        var result = await store.MoveAsync(id, request.Up, ct).ConfigureAwait(false);
+        var result = await store.MoveAsync(id, request.Up, ct, request.TargetId).ConfigureAwait(false);
 
         return result.IsOk
             ? Results.Ok(answers.Outbound(result.Record!, host.State(result.Record!), true))
@@ -261,12 +297,11 @@ public static class OutboundEndpoints
         OutboundStore store,
         OutboundHost host,
         RouteApplier routes,
-        DnsHost resolver,
         ILogger<OutboundHost> logger,
         CancellationToken ct)
     {
         using var hold = await host.HoldAsync(ct).ConfigureAwait(false);
-        var result = await store.RemoveAsync(id, resolver.Asking, ct).ConfigureAwait(false);
+        var result = await store.RemoveAsync(id, ct).ConfigureAwait(false);
         if (!result.IsOk)
         {
             return Explain(result);

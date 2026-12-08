@@ -145,7 +145,7 @@ public class MenuShortcutTests
         var directory = System.IO.Path.Combine(folder.Path, "compose");
 
         var (_, told, _) = await MenuQuestionsTests.RunAsync(
-            $"self={self}; docker_dir={directory}; seen[docker]=29; docker_lacks() {{ :; }}; on_terminal() {{ :; }}; " +
+            $"self={self}; docker_dir={directory}; seen[docker]=29; docker_lacks() {{ :; }}; assess_package_host() {{ :; }}; on_terminal() {{ :; }}; " +
             "eval \"$(declare -f answer_yes | sed 1s/answer_yes/kept_answer_yes/)\"; " +
             "answer_yes() { if [ \"$1\" = upgrade ]; then printf 'taken=%s\\n' \"${given[shortcut]-unset}\"; exit 0; fi; kept_answer_yes \"$@\"; }; " +
             "ask_installation",

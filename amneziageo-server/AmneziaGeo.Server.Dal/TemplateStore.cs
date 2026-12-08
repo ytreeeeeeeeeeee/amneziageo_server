@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using AmneziaGeo.Server.Awg.Client;
 using AmneziaGeo.Server.Awg.Config;
 using AmneziaGeo.Server.Routing.Template;
@@ -44,7 +45,7 @@ public sealed record TemplateResult(TemplateOutcome Outcome, string Code, string
 /// <summary>
 /// Adds, changes and removes the client templates the panel holds.
 /// </summary>
-public sealed class TemplateStore
+public sealed partial class TemplateStore
 {
     private static readonly char[] Breaks = [',', ' ', '\t', '\n', '\r'];
 
@@ -128,25 +129,9 @@ public sealed class TemplateStore
             .ConfigureAwait(false);
 
     /// <summary>
-    /// Puts the built in template in place, once, in a fresh database.
+    /// Keeps the default template implicit.
     /// </summary>
-    public Task SeedAsync(CancellationToken ct) => _db.AloneAsync(() => AddBuiltInAsync(ct), ct);
-
-    // Adds the built in template when the database holds no template.
-    private async Task AddBuiltInAsync(CancellationToken ct)
-    {
-        if (await _db.Templates.AnyAsync(ct).ConfigureAwait(false))
-        {
-            return;
-        }
-
-        var now = _time.GetUtcNow();
-        var entity = new TemplateEntity { CreatedUtc = now, UpdatedUtc = now };
-        Write(entity, TemplateDefaults.Fresh());
-
-        _db.Templates.Add(entity);
-        await _db.SaveChangesAsync(ct).ConfigureAwait(false);
-    }
+    public Task SeedAsync(CancellationToken ct) => Task.CompletedTask;
 
     /// <summary>
     /// Returns why a template cannot be written under the number, or null when it can.
@@ -249,20 +234,20 @@ public sealed class TemplateStore
     {
         ArgumentNullException.ThrowIfNull(renewed);
 
-        var entity = await _db.Templates
-            .FirstOrDefaultAsync(template => template.Id == renewed.Id, ct)
-            .ConfigureAwait(false);
-        if (entity is null || entity.UpdatedUtc != renewed.UpdatedUtc)
+        if (renewed.IsDefault)
         {
-            return false;
+            return await RenewDefaultAsync(renewed, ct).ConfigureAwait(false);
         }
 
-        entity.AllowedIps = string.Join(", ", renewed.AllowedIps);
-        entity.Missed = string.Join(", ", renewed.Missed);
-        entity.RefreshedUtc = renewed.RefreshedUtc;
-        await _db.SaveChangesAsync(ct).ConfigureAwait(false);
+        var count = await _db.Templates
+            .Where(template => template.Id == renewed.Id && template.UpdatedUtc == renewed.UpdatedUtc)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(template => template.AllowedIps, string.Join(", ", renewed.AllowedIps))
+                .SetProperty(template => template.Missed, string.Join(", ", renewed.Missed))
+                .SetProperty(template => template.RefreshedUtc, renewed.RefreshedUtc), ct)
+            .ConfigureAwait(false);
 
-        return true;
+        return count == 1;
     }
 
     /// <summary>
@@ -334,14 +319,14 @@ public sealed class TemplateStore
         return TemplateResult.Done(gone);
     }
 
-    private async Task<TemplateResult?> RefusalAsync(ClientTemplate draft, long id, CancellationToken ct)
+    private async Task<TemplateResult?> RefusalAsync(ClientTemplate draft, long id, CancellationToken ct, bool defaultTemplate = false)
     {
-        if ((TemplateRules.Check(draft) ?? TemplateList.Check(draft.Entries)) is { } fault)
+        if ((TemplateRules.Check(draft) ?? TemplateList.Check(draft.Entries) ?? TemplateDnsRules.Check(draft.RoutingDns)) is { } fault)
         {
             return TemplateResult.No(TemplateOutcome.Invalid, fault.Code, fault.Message);
         }
 
-        if (await _db.Templates.AnyAsync(one => one.Name == draft.Name && one.Id != id, ct).ConfigureAwait(false))
+        if (!defaultTemplate && await _db.Templates.AnyAsync(one => one.Name == draft.Name && one.Id != id, ct).ConfigureAwait(false))
         {
             return TemplateResult.No(
                 TemplateOutcome.NameTaken,
@@ -355,6 +340,17 @@ public sealed class TemplateStore
                 TemplateOutcome.Invalid,
                 "unknown-preset",
                 $"there is no routing preset under the number {missing}");
+        }
+
+        if (draft.ProxyIds.Count > 0)
+        {
+            var previous = defaultTemplate ? (await DefaultAsync(ct).ConfigureAwait(false)).ProxyIds
+                : id == 0 ? null : TransportProxyStore.ReadIds(await _db.Templates.Where(one => one.Id == id)
+                    .Select(one => one.ProxyIds).FirstOrDefaultAsync(ct).ConfigureAwait(false));
+            if (await TransportProxyStore.CheckIdsAsync(_db, draft.ProxyIds, previous, ct).ConfigureAwait(false) is { } proxyFault)
+            {
+                return TemplateResult.No(TemplateOutcome.Invalid, proxyFault.Code, proxyFault.Message);
+            }
         }
 
         return null;
@@ -438,7 +434,12 @@ public sealed class TemplateStore
         Keepalive = entity.Keepalive,
         StandIns = entity.StandIns,
         Presets = Numbers(entity.Presets),
+        ProxyIds = Numbers(entity.ProxyIds),
+        ProxyFailover = entity.ProxyFailover,
         PresetsOnly = entity.PresetsOnly,
+        Limits = TrafficLimitsData.Read(entity.LimitsJson),
+        RoutingDns = entity.RoutingDnsJson.Length == 0 ? null
+            : JsonSerializer.Deserialize<TemplateRoutingDns>(entity.RoutingDnsJson, DefaultJson),
         RefreshedUtc = entity.RefreshedUtc,
         CreatedUtc = entity.CreatedUtc,
         UpdatedUtc = entity.UpdatedUtc,
@@ -456,7 +457,12 @@ public sealed class TemplateStore
         entity.Keepalive = template.Keepalive;
         entity.StandIns = template.StandIns;
         entity.Presets = string.Join(", ", template.Presets);
+        entity.ProxyIds = string.Join(", ", template.ProxyIds);
+        entity.ProxyFailover = template.ProxyFailover;
         entity.PresetsOnly = template.PresetsOnly;
+        entity.LimitsJson = TrafficLimitsData.Write(template.Limits);
+        entity.RoutingDnsJson = template.RoutingDns is null ? string.Empty
+            : JsonSerializer.Serialize(template.RoutingDns, DefaultJson);
         entity.RefreshedUtc = template.RefreshedUtc;
     }
 
@@ -464,7 +470,9 @@ public sealed class TemplateStore
     {
         Name = draft.Name.Trim(),
         Entries = [.. draft.Entries.Select(one => TemplateList.Entry(one) ?? one.Trim()).Distinct(StringComparer.Ordinal)],
+        RoutingDns = TemplateDnsRules.Keep(draft.RoutingDns, draft.Entries),
         Presets = [.. draft.Presets.Distinct()],
+        ProxyIds = [.. draft.ProxyIds.Distinct()],
     };
 
     private static IReadOnlyList<string> Parts(string text) =>

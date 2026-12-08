@@ -1,3 +1,4 @@
+using AmneziaGeo.Server.Core.Tls;
 using System.Collections.Concurrent;
 using System.Security.Cryptography.X509Certificates;
 using AmneziaGeo.Server.Core.Panel;
@@ -53,6 +54,27 @@ public sealed class CertificateVerdicts
         _held[key] = new Held(verdict, stamp, now);
 
         return verdict;
+    }
+
+    public CertificateVerdict Of(SelectedCertificate selected, string name)
+    {
+        var certificates = new X509Certificate2Collection();
+        try
+        {
+            foreach (var pem in selected.PublicChain)
+            {
+                certificates.ImportFromPem(pem);
+            }
+
+            return CertificateCheck.Of(certificates, name, _time.GetUtcNow(), _roots);
+        }
+        finally
+        {
+            foreach (var certificate in certificates)
+            {
+                certificate.Dispose();
+            }
+        }
     }
 
     // Returns when the file of a chain last changed, nothing for no file.

@@ -52,7 +52,10 @@ public sealed record ClientFeed(IReadOnlyList<string> Links, ulong Upload, ulong
         Func<ServerConfig, IReadOnlyList<string>>? resolver = null,
         Func<ServerConfig, TunnelClient, string>? title = null,
         Func<ServerConfig, IReadOnlyList<string>>? panel = null,
-        DnsFiles? files = null)
+        DnsFiles? files = null,
+        Func<ServerConfig, ServiceTlsIdentity?>? services = null,
+        Func<TunnelClient, (ClientUsage Used, long Limit)>? accounting = null,
+        IReadOnlyDictionary<long, string>? proxyLists = null)
     {
         ArgumentNullException.ThrowIfNull(endpoints);
         ArgumentNullException.ThrowIfNull(members);
@@ -66,25 +69,28 @@ public sealed record ClientFeed(IReadOnlyList<string> Links, ulong Upload, ulong
         {
             foreach (var member in members.Where(one => one.ConfigId == endpoint.Id && one.IsEnabled && one.PrivateKey.Length > 0))
             {
-                var template = member.TemplateId is { } chosen ? templates.GetValueOrDefault(chosen) : null;
+                var template = templates.GetValueOrDefault(member.TemplateId ?? 0);
                 var names = resolver?.Invoke(endpoint);
                 var picked = panel?.Invoke(endpoint);
                 var name = title?.Invoke(endpoint, member) ?? ClientText.Title(endpoint, member);
-                var link = ClientLink.Link(endpoint, member, template, names, name, picked, files);
+                var identity = services?.Invoke(endpoint);
+                var proxyList = proxyLists?.GetValueOrDefault(member.Id);
+                var link = ClientLink.Link(endpoint, member, template, names, name, picked, files, identity, proxyList);
                 links.Add(link);
                 sheets.Add(new ClientSheet(
                     name,
                     endpoint.Name,
                     ClientText.Endpoint(endpoint),
                     $"{ConfigName.File(name)}.conf",
-                    ClientText.Text(endpoint, member, template, names, picked, files),
+                    ClientText.Text(endpoint, member, template, names, picked, files, identity, proxyList),
                     link,
                     member.Id,
                     endpoint.Id,
                     endpoint.UpdatedUtc,
                     endpoint.IsDefault,
                     endpoint.RequireUpdate));
-                shares.Add(new Share(used(member), member.DailyLimit));
+                var counted = accounting?.Invoke(member) ?? (used(member), member.DailyLimit);
+                shares.Add(new Share(counted.Item1, counted.Item2));
             }
         }
 

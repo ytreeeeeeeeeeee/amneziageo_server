@@ -22,7 +22,9 @@ public static class ClientText
         ClientTemplate? template = null,
         IReadOnlyList<string>? resolver = null,
         IReadOnlyList<string>? panel = null,
-        DnsFiles? files = null)
+        DnsFiles? files = null,
+        ServiceTlsIdentity? services = null,
+        string? proxyList = null)
     {
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(client);
@@ -50,6 +52,17 @@ public static class ClientText
         {
             Line(text, "# AmneziaGeo Services", Number(config.ServicesPort));
         }
+
+        if (services is not null)
+        {
+            Line(text, "# AmneziaGeo Services TLS Name", services.Name);
+            if (services.Pin.Length > 0)
+            {
+                Line(text, "# AmneziaGeo Services TLS Pin", services.Pin);
+            }
+        }
+
+        Line(text, "# AmneziaGeo Proxy List", proxyList);
 
         text.Append("\n[Peer]\n");
         Line(text, "PublicKey", config.PublicKey);
@@ -167,7 +180,7 @@ public static class ClientText
         }
 
         var (from, choice, servers) = Chosen(client, template, files);
-        var otherwise = template is null ? config.Dns : Either(config.Dns, TemplateDefaults.Dns);
+        var otherwise = template is null || template.IsDefault ? config.Dns : Either(config.Dns, TemplateDefaults.Dns);
 
         return choice switch
         {
@@ -229,6 +242,11 @@ public static class ClientText
     private static IReadOnlyList<string> Carried(ServerConfig config, TunnelClient client, ClientTemplate? template, bool stood)
     {
         if (template is null)
+        {
+            return config.AllowedIps;
+        }
+
+        if (template.IsDefault && !stood && template.AllowedIps.Count == 0)
         {
             return config.AllowedIps;
         }

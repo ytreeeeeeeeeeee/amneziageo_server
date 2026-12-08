@@ -13,12 +13,14 @@ export function SortControl({
   order,
   choose,
   direct,
+  clear,
   fill = false,
 }: {
   options: { key: string; caption: string }[]
   order: Order | null
   choose: (key: string) => void
   direct: (key: string, down: boolean) => void
+  clear?: () => void
   fill?: boolean
 }) {
   const t = useText()
@@ -56,6 +58,11 @@ export function SortControl({
           <>
             <div className="fixed inset-0 z-40" onMouseDown={() => setOpen(false)} />
             <div className={`absolute right-0 z-50 mt-1 max-h-80 min-w-48 overflow-y-auto ${menu}`}>
+              {clear && <button type="button" onClick={() => { setOpen(false); clear() }}
+                className={`flex w-full items-center justify-between gap-3 ${menuItem}`}>
+                {t("sort.none")}
+                {order === null && <span className="text-brand-ink" aria-hidden>&#10003;</span>}
+              </button>}
               {options.map((one) => (
                 <button
                   key={one.key}

@@ -19,6 +19,7 @@ export type GlyphName =
   | "pulse"
   | "info"
   | "download"
+  | "refresh"
 
 const drawings: Record<GlyphName, ReactNode> = {
   shield: <path d="M12 3l7 3v5.5c0 4.3-2.9 7.9-7 9.5-4.1-1.6-7-5.2-7-9.5V6l7-3Z" />,
@@ -108,6 +109,7 @@ const drawings: Record<GlyphName, ReactNode> = {
     </>
   ),
   download: <path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14" />,
+  refresh: <path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v4h-4" />,
 }
 
 export function Caret({ open }: { open: boolean }) {

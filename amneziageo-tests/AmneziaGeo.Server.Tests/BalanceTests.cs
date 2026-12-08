@@ -35,7 +35,7 @@ public class BalanceTests
     [Fact]
     public void ABalancerThatNamesOneOutboundTwiceIsRefused()
     {
-        var fault = BalanceRules.Check(Group(BalanceStrategy.Round) with { Members = ["direct", "direct"] });
+        var fault = BalanceRules.Check(Group(BalanceStrategy.Random) with { Members = ["direct", "direct"] });
 
         Assert.Equal("same-member", fault?.Code);
     }

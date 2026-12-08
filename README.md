@@ -2,7 +2,7 @@
 
 **English** | [Русский](README.ru.md)
 
-AmneziaGeo Server is a panel for an AmneziaWG server on Linux. It raises the tunnel interfaces in the kernel itself, keeps the clients and hands them their configurations as a file, a QR code, a link and a subscription, counts their traffic, and can send that traffic further: by geo databases and domains through other servers, through the host itself or into a block. It runs on Debian and Ubuntu with the `amneziawg` kernel module, as a service or in Docker, on amd64 and arm64.
+AmneziaGeo Server is a panel for an AmneziaWG server on Linux. It provides VPN access to remote networks and manages connections: it raises the tunnel interfaces in the kernel itself, keeps the clients and hands them their configurations as a file, a QR code, a link and a subscription, counts their traffic, and can send that traffic further: by geo databases and domains through other servers, through the host itself or into a block. It runs on Debian and Ubuntu with the `amneziawg` kernel module, as a service or in Docker, on amd64 and arm64.
 
 **[Download](https://github.com/ytreeeeeeeeeeee/amneziageo_server/releases) · [Documentation](https://bor-project.github.io/amneziageo_server/) · [Client](https://github.com/ytreeeeeeeeeeee/amneziageo)**
 
@@ -10,9 +10,10 @@ AmneziaGeo Server is a panel for an AmneziaWG server on Linux. It raises the tun
 
 - AmneziaWG interfaces with all the obfuscation of profile 3.1, put into the kernel by the panel itself, without `awg-quick`; interfaces raised by `awg-quick` move into the panel together with their clients.
 - Clients with a configuration file, a QR code, a link and a subscription; templates build `AllowedIPs` from geo keys, networks and domains.
-- Routing on the server by countries, site categories, domains, addresses, ports and clients: through other servers (AmneziaWG, inside WebSocket as well), through the host or into a block.
+- Ordered server routing by domains, IP ranges, Geo categories, clients, interfaces and ports. Each rule chooses a direct route, a linked VPN server, a balancer or blocking, and sets its DNS policy. See [routing rules](docs/rules.md).
+- Linked servers support IPv6 fallback for direct VPN and WebSocket proxy connections using DNS. See [linked server configuration](docs/outbounds.md#ipv4-and-ipv6-transport).
 - A resolver for the clients over HTTPS or TLS, so that rules by domains work at the kernel level.
-- The tunnel inside WebSocket on the TCP port of the interface, for networks that let only web traffic through.
+- Additional VPN transports: WebSocket, HTTP GET/POST and QUIC with mandatory TLS. See the [proxy documentation](https://bor-project.github.io/amneziageo_server/service/panel/proxies.html) for capabilities and limitations.
 - Updates from the panel with a rollback on failure, database backups and the console menu `amneziageo-server` on the host.
 
 Install this fork [as a service](docs/install.md) or [in Docker](docs/docker.md).

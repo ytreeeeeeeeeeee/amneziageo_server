@@ -63,23 +63,29 @@ public static class ServerDatabase
         services.AddScoped<RoleCatalog>();
         services.AddSingleton<IGeoFileStore>(new DiskGeoFiles(geoPath ?? DiskGeoFiles.PathNear(path)));
         services.AddScoped<ConfigStore>();
+        services.AddScoped<ConfigDraftStore>();
         services.AddScoped<ClientStore>();
         services.AddScoped<TrafficStore>();
+        services.AddScoped<TrafficPeriodStore>();
         services.AddScoped<GeoStore>();
         services.AddSingleton<IOutboundEntityFactory, LocalOutboundEntityFactory>();
         services.AddSingleton<IOutboundEntityFactory, InterfaceOutboundEntityFactory>();
         services.AddSingleton<IOutboundEntityFactory, AwgOutboundEntityFactory>();
         services.AddScoped<OutboundStore>();
         services.AddScoped<RouteStore>();
+        services.AddScoped<TrafficRuleStore>();
         services.AddScoped<BalanceStore>();
         services.AddScoped<DnsStore>();
         services.AddScoped<DnsStandingStore>();
         services.AddScoped<StandInStore>();
         services.AddScoped<AccessStore>();
         services.AddScoped<PanelStore>();
+        services.AddScoped<CertificateCatalogStore>();
         services.AddScoped<TermsStore>();
         services.AddScoped<TemplateStore>();
+        services.AddScoped<TransportProxyStore>();
         services.AddScoped<PresetStore>();
+        services.AddScoped<RoutingDefaultsStore>();
         services.AddScoped<SubscriptionStore>();
         services.AddScoped<ClientUpdateStore>();
         services.AddScoped<DatabaseBackup>();
@@ -103,6 +109,15 @@ public static class ServerDatabase
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         var database = db.Database;
         var loggers = scope.ServiceProvider.GetRequiredService<ILoggerFactory>();
+        var existed = File.Exists(database.GetDbConnection().DataSource);
+        var pending = await database.GetPendingMigrationsAsync(ct).ConfigureAwait(false);
+        if (pending.Any(name => (name.EndsWith("_RoutingTable", StringComparison.Ordinal) || name.EndsWith("_DnsRouting", StringComparison.Ordinal) || name.EndsWith("_RoutingModel", StringComparison.Ordinal) || name.EndsWith("_RoutingRows", StringComparison.Ordinal)))
+            && existed)
+        {
+            var backup = await scope.ServiceProvider.GetRequiredService<DatabaseBackup>().CopyAsync(ct).ConfigureAwait(false);
+            loggers.CreateLogger(typeof(ServerDatabase).FullName!).LogInformation("routing upgrade backup: {Path}", backup);
+        }
+
         await database.MigrateAsync(ct).ConfigureAwait(false);
         var moves = await db.AloneAsync(() => RuleSources.MoveAsync(db, ct), ct).ConfigureAwait(false);
         DatabaseFiles.Hide(database.GetDbConnection().DataSource, loggers.CreateLogger(typeof(DatabaseFiles).FullName!));
@@ -118,10 +133,17 @@ public static class ServerDatabase
                 await geo.SeedAsync(ct).ConfigureAwait(false);
                 await outbounds.SeedAsync(ct).ConfigureAwait(false);
                 await templates.SeedAsync(ct).ConfigureAwait(false);
+                var routes = new RouteStore(db);
+                if (!existed)
+                {
+                    await routes.AddDefaultsAsync(ct).ConfigureAwait(false);
+                }
+                await routes.SeedLocalAsync(ct).ConfigureAwait(false);
 
                 return await configs.SplitPathsAsync(ct).ConfigureAwait(false);
             },
             ct).ConfigureAwait(false);
+        await scope.ServiceProvider.GetRequiredService<TransportProxyStore>().MigrateLegacyAsync(ct).ConfigureAwait(false);
         var logger = loggers.CreateLogger(typeof(ServerDatabase).FullName!);
         foreach (var moved in split)
         {

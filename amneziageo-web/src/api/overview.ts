@@ -71,6 +71,7 @@ export interface ServiceFault {
 
 export interface ServiceHealth {
   kind: string
+  proxyId?: number | null
   name: string
   ports: ServicePort[]
   shared: boolean

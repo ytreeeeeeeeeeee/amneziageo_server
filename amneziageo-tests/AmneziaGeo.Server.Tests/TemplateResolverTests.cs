@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using AmneziaGeo.Server.Api.Clients;
 using AmneziaGeo.Server.Geo;
 using AmneziaGeo.Server.Routing.Dns;
 using AmneziaGeo.Server.Routing.Template;
@@ -112,6 +113,25 @@ public class TemplateResolverTests
         await new TemplateResolver(book).ResolveAsync(["yandex.ru", "geosite:yandex"], Index(), CancellationToken.None);
 
         Assert.Equal(["ya.ru A", "ya.ru Aaaa", "yandex.ru A", "yandex.ru Aaaa"], book.Asked.Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public async Task TheSameNameCanUseDifferentResolversInDifferentEntries()
+    {
+        var defaults = new NameBook(new() { ["yandex.ru"] = ["77.88.8.8"] });
+        var manual = new NameBook(new() { ["yandex.ru"] = ["203.0.113.12"] });
+        var input = new[] { "yandex.ru", "geosite:yandex", "192.0.2.3/24", "2001:db8::1" };
+        var resolver = new TemplateResolver(defaults, entry => entry == "domain:yandex.ru" ? manual : defaults);
+
+        var found = await resolver.ResolveAsync(TemplateAnswers.Entries(input), Index(), CancellationToken.None)
+            .ConfigureAwait(false);
+        var preview = TemplateAnswers.Preview(found, input);
+
+        Assert.Equal(input, preview.Parts.Select(one => one.Entry));
+        Assert.Equal(["203.0.113.12/32"], preview.Parts[0].AllowedIps);
+        Assert.Equal(["77.88.8.8/32"], preview.Parts[1].AllowedIps);
+        Assert.Equal(["192.0.2.0/24"], preview.Parts[2].AllowedIps);
+        Assert.Equal(["2001:db8::1/128"], preview.Parts[3].AllowedIps);
     }
 
     private static GeoIndex Index()

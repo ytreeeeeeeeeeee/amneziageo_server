@@ -64,7 +64,7 @@ public sealed class SharedPathTests
             var configs = scope.ServiceProvider.GetRequiredService<ConfigStore>();
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
             await configs.AddAsync(ConfigDefaults.Fresh("awg1") with { ListenPort = 51820, ServicesPort = 8443, WebSocket = true }, default);
-            await configs.AddAsync(ConfigDefaults.Fresh("awg2") with { ListenPort = 51821, ServicesPort = 8443, WebSocket = true }, default);
+            await configs.AddAsync(ConfigDefaults.Fresh("awg2") with { ListenPort = 51821, ServicesPort = 8443, WebSocket = true, Address = ["10.8.1.1/24"] }, default);
             await db.Configs.ExecuteUpdateAsync(set => set.SetProperty(config => config.WebSocketPath, ConfigServices.OldPath));
 
             await ServerDatabase.PrepareAsync(provider);
@@ -87,7 +87,7 @@ public sealed class SharedPathTests
 
     private static async Task<long> AddAsync(Bench bench, string name, int listen, int services, bool socket) =>
         (await bench.Configs.AddAsync(
-            ConfigDefaults.Fresh(name) with { ListenPort = listen, ServicesPort = services, WebSocket = socket },
+            ConfigDefaults.Fresh(name) with { ListenPort = listen, ServicesPort = services, WebSocket = socket, Address = [$"10.8.{listen - 51820}.1/24"] },
             default)).Record!.Id;
 
     private static async Task PathsAsync(Bench bench, params (long Id, string Path)[] paths)
