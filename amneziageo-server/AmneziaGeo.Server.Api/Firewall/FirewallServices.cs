@@ -1,6 +1,8 @@
 using System.ComponentModel;
 using AmneziaGeo.Server.Api.Auth;
+using AmneziaGeo.Server.Api.Dns;
 using AmneziaGeo.Server.Api.Rules;
+using AmneziaGeo.Server.Api.Status;
 using AmneziaGeo.Server.Auth;
 using AmneziaGeo.Server.Dal;
 using AmneziaGeo.Server.Routing.Dns;
@@ -59,6 +61,7 @@ public static class FirewallServices
         reading.MapGet("/", ReachAsync);
         reading.MapGet("/port", PortAsync);
         reading.MapGet("/tunnel/{id:long}", TunnelAsync);
+        routes.MapPost("/api/firewall/tunnel/{id:long}/allow", AllowAsync).RequireScope(Scopes.ManageInterfaces);
 
         return routes;
     }
@@ -94,6 +97,30 @@ public static class FirewallServices
         return config is null
             ? Results.NotFound()
             : Results.Ok(await diagnostics.ReadAsync([config], resolver, ct, plans.Held).ConfigureAwait(false));
+    }
+
+    private static async Task<IResult> AllowAsync(long id, TunnelFirewallCheck[] checks, ConfigStore configs,
+        DnsState resolver, TunnelFirewall diagnostics, RoutePlans plans, FirewallHost host, EndpointKeeper keeper,
+        IServiceProvider services, CancellationToken ct)
+    {
+        using var hold = await keeper.HoldAsync(ct).ConfigureAwait(false);
+        var config = await configs.FindAsync(id, ct).ConfigureAwait(false);
+        if (config is null)
+        {
+            return Results.NotFound();
+        }
+
+        try
+        {
+            var result = await diagnostics.AllowAsync(config, resolver, plans.Held, host, checks, ct).ConfigureAwait(false);
+            return result.IsDone ? Results.NoContent() : Results.Json(
+                new Failure("tunnel-access-unconfirmed", result.Message), statusCode: StatusCodes.Status409Conflict);
+        }
+        finally
+        {
+            services.GetService<ResolverDoors>()?.Invalidate();
+            _ = services.GetService<ServiceChanges>()?.Request(ServiceChanges.Interface);
+        }
     }
 
     private static async Task<IResult> PortAsync(

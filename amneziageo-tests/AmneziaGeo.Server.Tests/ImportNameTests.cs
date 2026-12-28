@@ -73,12 +73,20 @@ public sealed class ImportNameTests
     [InlineData("bor.sytes.net", "bor.sytes.net")]
     [InlineData("192.168.1.137", "192.168.1.137")]
     [InlineData("10.8.0.1/24", "10.8.0.1")]
+    [InlineData("infobar.sytes.net", "infobar-e24743")]
     [InlineData("[2001:db8::1]", "2001-db8-1")]
     [InlineData("Москва", "Москва")]
     [InlineData("", "out0")]
     public void SuggestedNamesComeFromAddresses(string source, string expected)
     {
         Assert.Equal(expected, InterfaceNames.Suggest(source, [], "out0"));
+    }
+
+    [Fact]
+    public void NumberedNamesSkipPunctuationBeforeTheSuffix()
+    {
+        var host = "abcdefghijkl.ru";
+        Assert.Equal("abcdefghijkl-2", InterfaceNames.Suggest(host, [host], "out0"));
     }
 
     [Theory]

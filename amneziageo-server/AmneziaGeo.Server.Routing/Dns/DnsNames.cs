@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using AmneziaGeo.Server.Geo;
 using AmneziaGeo.Server.Routing.Route;
 
@@ -8,6 +9,9 @@ namespace AmneziaGeo.Server.Routing.Dns;
 /// </summary>
 public sealed class DnsNames
 {
+    private static readonly DnsNames Empty = new([]);
+    private static readonly ConditionalWeakTable<RoutePlan, Lazy<DnsNames>> Plans = new();
+
     private readonly IReadOnlyList<Leg> _legs;
 
     private DnsNames(IReadOnlyList<Leg> legs) => _legs = legs;
@@ -24,12 +28,22 @@ public sealed class DnsNames
     {
         if (plan is null)
         {
-            return new DnsNames([]);
+            return Empty;
         }
 
+        var names = Plans.GetValue(plan, static current => new Lazy<DnsNames>(() => BuildForPlan(current)));
+        return names.Value;
+    }
+
+    private static DnsNames BuildForPlan(RoutePlan plan)
+    {
         var legs = plan.Legs
             .Where(leg => leg.IsOnHost && leg.Domains.Count > 0)
-            .Select(leg => new Leg(leg.Rule.Id, new DomainMatcher(leg.Domains)))
+            .Select(leg =>
+            {
+                var matcher = leg.DnsMatcher ?? new DomainMatcher(leg.Domains);
+                return new Leg(leg.Rule.Id, matcher);
+            })
             .ToArray();
 
         return new DnsNames(legs);

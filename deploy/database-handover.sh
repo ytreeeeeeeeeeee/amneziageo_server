@@ -5,6 +5,30 @@ db_key() {
   printf '%s' "$1" | sha256sum | cut -d ' ' -f 1
 }
 
+db_snapshot() {
+  local root=$1 id=$2 folder file
+  [[ $id =~ ^[0-9]{8}-[0-9]{6}-database\.[a-zA-Z0-9]+$ ]] || return 1
+  folder=$root/backup/$id
+  [ -d "$root/backup" ] && [ ! -L "$root/backup" ] && [ -d "$folder" ] && [ ! -L "$folder" ] || return 1
+  [ -f "$folder/server.db" ] && [ -f "$folder/build" ] || return 1
+  for file in server.db build server.db-wal server.db-shm server.db-journal; do
+    [ ! -L "$folder/$file" ] && { [ ! -e "$folder/$file" ] || [ -f "$folder/$file" ]; } || return 1
+  done
+  printf '%s\n' "$folder"
+}
+
+db_note_update() {
+  local folder=$1 from=$2 to=$3 installed stage
+  [[ $from =~ ^[a-zA-Z0-9._-]+$ && $to =~ ^[a-zA-Z0-9._-]+$ ]] || return 1
+  installed=$(date -u +%Y-%m-%dT%H:%M:%SZ) || return 1
+  stage=$(mktemp "$folder/.update.XXXXXX") || return 1
+  if ! printf '{"installedAt":"%s","from":"%s","to":"%s"}\n' "$installed" "$from" "$to" > "$stage" \
+      || ! mv -fT -- "$stage" "$folder/update.json"; then
+    rm -f -- "$stage"
+    return 1
+  fi
+}
+
 db_find() {
   local root=$1 identity=$2 binding saved declared canonical
   binding=$root/rollback/$(db_key "$identity")

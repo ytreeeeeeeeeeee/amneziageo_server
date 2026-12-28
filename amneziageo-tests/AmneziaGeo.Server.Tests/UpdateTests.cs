@@ -137,20 +137,158 @@ public sealed class UpdateTests : IDisposable
     }
 
     [Fact]
-    public async Task ABuildBeforeAReleaseIsLeftToTheTestChannel()
+    public void TheTestKeyReadsAsAnRsa3072Key()
     {
-        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        var data = Manifest("1.0.1.3", "test");
-        using var http = new HttpClient(new Files(Published(data, Sign(key, data))));
-        var address = "https://releases.test/1.0.1.0/update.json";
+        using var key = RSA.Create();
+        key.ImportFromPem(UpdateSignature.TestPublic);
 
-        var stable = await new UpdateFeed(http, new UpdateOptions { Manifest = address }, tests: false)
-            .NewestAsync(key.ExportSubjectPublicKeyInfoPem(), CancellationToken.None);
-        var test = await new UpdateFeed(http, new UpdateOptions { Manifest = address }, tests: true)
-            .NewestAsync(key.ExportSubjectPublicKeyInfoPem(), CancellationToken.None);
+        Assert.Equal(3072, key.KeySize);
+    }
 
-        Assert.Null(stable);
-        Assert.Equal(new Version(1, 0, 1, 3), test?.Manifest.Version);
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DockerLoadsAnArchiveAndReportsDaemonErrors(bool fails)
+    {
+        var path = Path.Combine(_folder.FullName, "panel.docker.tar.gz");
+        var archive = new byte[] { 1, 2, 3 };
+        File.WriteAllBytes(path, archive);
+        using var handler = new DockerArchiveResponse(fails);
+        using var engine = new DockerEngine(new HttpClient(handler) { BaseAddress = new Uri("http://docker/") });
+
+        if (fails)
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                engine.LoadAsync(path, TimeSpan.FromSeconds(2), CancellationToken.None));
+        }
+        else
+        {
+            await engine.LoadAsync(path, TimeSpan.FromSeconds(2), CancellationToken.None);
+        }
+
+        Assert.Equal(archive, handler.Archive);
+    }
+
+    [Fact]
+    public async Task LocalTestDoesNotContactAnyFeed()
+    {
+        using var http = new HttpClient(new Files(new Dictionary<string, byte[]>()));
+        var feed = new UpdateFeed(http, new UpdateOptions { Manifest = "https://updates.test/ignored" }, UpdateOptions.Test);
+        Assert.Null(await feed.NewestAsync(string.Empty, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task TestReadsItsSignedManifestFromTheConfiguredFeed()
+    {
+        const string tag = "v2.0.1.3-test.1";
+        using var key = RSA.Create(3072);
+        var data = TestManifest(tag);
+        var files = TestFiles(tag, data, key.SignData(data, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1));
+        using var http = new HttpClient(new Files(files));
+        var feed = new UpdateFeed(http, new UpdateOptions
+        {
+            TestBaseUrl = "https://updates.test/internal",
+            Manifest = "https://api.github.com/ignored",
+        }, UpdateOptions.Test);
+
+        var release = await feed.NewestAsync(key.ExportSubjectPublicKeyInfoPem(), CancellationToken.None);
+
+        Assert.Equal(UpdateOptions.Test, release?.Manifest.Channel);
+        Assert.Equal(tag, release?.Manifest.Tag);
+        Assert.Equal("https://updates.test/internal/server/v2.0.1.3-test.1/", release?.Files.AbsoluteUri);
+    }
+
+    [Fact]
+    public async Task TestDoesNotOfferAReleaseForAnotherArchitecture()
+    {
+        const string tag = "v2.0.1.3-test.1";
+        using var key = RSA.Create(3072);
+        var arch = UpdateModes.Arch() == "x64" ? "arm64" : "x64";
+        var data = TestManifest(tag, arch);
+        var signature = key.SignData(data, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        using var http = new HttpClient(new Files(TestFiles(tag, data, signature)));
+        var feed = new UpdateFeed(http, new UpdateOptions { TestBaseUrl = "https://updates.test/internal" }, UpdateOptions.Test);
+
+        Assert.Null(await feed.NewestAsync(key.ExportSubjectPublicKeyInfoPem(), CancellationToken.None));
+    }
+
+    [Theory]
+    [InlineData("v2.0.1.3-test.2", false)]
+    [InlineData("v2.0.1.3-test.1", true)]
+    public async Task TestRejectsTheWrongTagOrSignature(string manifestTag, bool tamper)
+    {
+        const string tag = "v2.0.1.3-test.1";
+        using var key = RSA.Create(3072);
+        var data = TestManifest(manifestTag);
+        var signature = key.SignData(data, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        if (tamper)
+        {
+            signature[0] ^= 0x80;
+        }
+
+        using var http = new HttpClient(new Files(TestFiles(tag, data, signature)));
+        var feed = new UpdateFeed(http, new UpdateOptions { TestBaseUrl = "https://updates.test/internal" }, UpdateOptions.Test);
+
+        await Assert.ThrowsAsync<InvalidDataException>(() => feed.NewestAsync(key.ExportSubjectPublicKeyInfoPem(), CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task TheTestChoiceSurvivesAStableInstallation()
+    {
+        using var bench = new Bench();
+        using var files = new Files(new Dictionary<string, byte[]>
+        {
+            ["https://updates.test/internal/server/index.json"] = "{\"releases\":[]}"u8.ToArray(),
+            ["https://api.github.com/repos/bor-project/amneziageo_server/releases/latest"] = "[]"u8.ToArray(),
+        });
+        var directory = Path.Combine(_folder.FullName, "persistent-updates");
+        var test = new UpdateCenter(new UpdateOptions
+        {
+            Channel = UpdateOptions.Test,
+            Directory = directory,
+            TestBaseUrl = "https://updates.test/internal",
+        }, new Clients(files), bench.Clock, NullLogger<UpdateCenter>.Instance, bench.Scopes);
+
+        Assert.True(test.Status().TestAvailable);
+        Assert.Equal(UpdateOptions.Test, (await test.CheckAsync(CancellationToken.None)).Channel);
+        Assert.Null(await test.SelectAsync(UpdateOptions.Stable, CancellationToken.None));
+
+        var stable = new UpdateCenter(new UpdateOptions { Directory = directory },
+            new Clients(files), bench.Clock, NullLogger<UpdateCenter>.Instance, bench.Scopes);
+
+        Assert.True(stable.Status().TestAvailable);
+        Assert.Equal(UpdateOptions.Stable, (await stable.CheckAsync(CancellationToken.None)).Channel);
+        Assert.Null(await stable.SelectAsync(UpdateOptions.Test, CancellationToken.None));
+        Assert.Equal(UpdateOptions.Test, stable.Status().Channel);
+    }
+
+    private static byte[] TestManifest(string tag, string? arch = null) => Encoding.UTF8.GetBytes(new JsonObject
+    {
+        ["version"] = "2.0.1.3",
+        ["channel"] = UpdateOptions.Test,
+        ["tag"] = tag,
+        ["packages"] = new JsonArray(new JsonObject
+        {
+            ["name"] = $"amneziageo-server-2.0.1.3-linux-{arch ?? UpdateModes.Arch()}.tar.gz",
+            ["arch"] = arch ?? UpdateModes.Arch(),
+            ["size"] = 1,
+            ["sha256"] = new string('a', 64),
+        }),
+    }.ToJsonString());
+
+    private static Dictionary<string, byte[]> TestFiles(string tag, byte[] manifest, byte[] signature)
+    {
+        var feed = "https://updates.test/internal/server/";
+
+        return new Dictionary<string, byte[]>
+        {
+            [feed + "index.json"] = Encoding.UTF8.GetBytes(new JsonObject
+            {
+                ["releases"] = new JsonArray(tag),
+            }.ToJsonString()),
+            [feed + tag + "/update.json"] = manifest,
+            [feed + tag + "/update.json.sig"] = signature,
+        };
     }
 
     [Fact]
@@ -288,7 +426,7 @@ public sealed class UpdateTests : IDisposable
     {
         using var bench = new Bench();
         using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        var data = Manifest("1.0.1.3", "test");
+        var data = Manifest("1.0.1.3", "beta");
         using var files = new Files(Published(data, Sign(key, data)));
         var pem = Path.Combine(_folder.FullName, "key.pem");
         File.WriteAllText(pem, key.ExportSubjectPublicKeyInfoPem());
@@ -308,7 +446,7 @@ public sealed class UpdateTests : IDisposable
 
         Assert.Equal(UpdateOptions.Stable, stable.Channel);
         Assert.Null(stable.Latest);
-        Assert.Equal(UpdateOptions.Test, test.Channel);
+        Assert.Equal(UpdateOptions.Beta, test.Channel);
         Assert.Equal("1.0.1.3", test.Latest?.Version);
         Assert.Equal(UpdateOptions.Stable, back.Channel);
         Assert.Null(back.Latest);
@@ -766,6 +904,24 @@ public sealed class UpdateTests : IDisposable
 
     private static string[] Words(JsonNode? list) =>
         [.. list!.AsArray().Select(one => one!.GetValue<string>())];
+
+    private sealed class DockerArchiveResponse(bool fails) : HttpMessageHandler
+    {
+        public byte[]? Archive { get; private set; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Assert.Equal(HttpMethod.Post, request.Method);
+            Assert.Equal("http://docker/images/load?quiet=true", request.RequestUri?.AbsoluteUri);
+            Assert.Equal("application/x-tar", request.Content?.Headers.ContentType?.MediaType);
+            Archive = await request.Content!.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(fails ? """{"error":"archive could not be loaded"}""" : """{"stream":"Loaded image"}"""),
+            };
+        }
+    }
 
     private sealed class Files : HttpMessageHandler
     {

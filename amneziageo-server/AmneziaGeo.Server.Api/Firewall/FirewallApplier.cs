@@ -1,4 +1,5 @@
 using AmneziaGeo.Server.Dal;
+using AmneziaGeo.Server.Api.Components;
 using AmneziaGeo.Server.Routing.Dns;
 using AmneziaGeo.Server.Routing.Firewall;
 
@@ -10,6 +11,7 @@ namespace AmneziaGeo.Server.Api.Firewall;
 public sealed class FirewallApplier
 {
     private readonly ConfigStore _configs;
+    private readonly LocalComponents? _components;
 
     private readonly TransportProxyStore? _proxies;
 
@@ -36,9 +38,10 @@ public sealed class FirewallApplier
         DnsState resolver,
         FirewallHost host,
         ILogger<FirewallApplier> logger,
-        TransportProxyStore? proxies = null)
+        TransportProxyStore? proxies = null, LocalComponents? components = null)
     {
         _configs = configs;
+        _components = components;
         _proxies = proxies;
         _panel = panel;
         _subscriptions = subscriptions;
@@ -54,11 +57,12 @@ public sealed class FirewallApplier
     /// </summary>
     public async Task<FirewallPlan> PlanAsync(CancellationToken ct) =>
         FirewallPlan.Of(
-            await _configs.ListAsync(ct).ConfigureAwait(false),
+            _components?.Roles.Amnezia == false ? [] : await _configs.ListAsync(ct).ConfigureAwait(false),
             await _panel.ReadAsync(ct).ConfigureAwait(false),
-            await _subscriptions.ReadAsync(ct).ConfigureAwait(false),
+            _components?.Roles.Subscriptions == false ? AmneziaGeo.Server.Core.Panel.SubscriptionDefaults.Settings with { IsEnabled = false }
+                : await _subscriptions.ReadAsync(ct).ConfigureAwait(false),
             _resolver.Settings ?? (await _dns.ReadAsync(ct).ConfigureAwait(false)) with { IsEnabled = false },
-            _proxies is null ? [] : [.. (await _proxies.ListAsync(ct).ConfigureAwait(false))
+            _proxies is null || _components?.Roles.ProxyActive == false ? [] : [.. (await _proxies.ListAsync(ct).ConfigureAwait(false))
                 .Where(proxy => proxy.IsEnabled && proxy.Hosted && proxy.Opened && (proxy.Transport == "websocket" || proxy.IsHttpV2 || proxy.Transport == "quic"))
                 .Select(proxy => new FirewallPort(proxy.Transport == "quic" ? FirewallPlan.Udp : FirewallPlan.Tcp, proxy.ListenPort == 0 ? proxy.Port : proxy.ListenPort, proxy.Name))]);
 

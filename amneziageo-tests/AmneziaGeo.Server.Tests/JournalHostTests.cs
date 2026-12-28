@@ -48,6 +48,24 @@ public sealed class JournalHostTests : IDisposable
     }
 
     [Fact]
+    public void MatchingRecordsIncludePendingAndRepeatedEventsOnceEach()
+    {
+        _records.Prepare();
+        var entry = new JournalEntry(DateTimeOffset.UnixEpoch.AddTicks(3), "Error", "test", "same", "");
+        _records.Write([entry, entry, entry]);
+        using var journal = new PanelJournal(3, TimeProvider.System);
+        journal.Recall(_records.Latest(1));
+        journal.Keep(entry with { Message = "pending" });
+
+        Assert.Equal(["pending", "same", "same", "same"],
+            journal.Filter(_records, LogLevel.Error).Select(item => item.Message));
+        Assert.Empty(journal.Filter(_records, LogLevel.Information));
+        Assert.Equal(4, journal.Filter(_records, LogLevel.Warning, orHigher: true).Count);
+        Assert.Equal(2, journal.Filter(null, LogLevel.Warning, orHigher: true).Count);
+        Assert.Empty(journal.Filter(_records, LogLevel.Critical, orHigher: true));
+    }
+
+    [Fact]
     public async Task TheFileKeepsToItsCount()
     {
         var journal = new PanelJournal(10, TimeProvider.System);

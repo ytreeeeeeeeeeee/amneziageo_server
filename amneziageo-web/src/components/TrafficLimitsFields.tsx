@@ -1,3 +1,4 @@
+import { FieldError } from "@/components/FormValidation"
 import type { TrafficPeriod, QuotaAction } from "@/api/trafficLimits"
 import { Hinted, Line, Pick, Switch } from "@/components/fields"
 import { bytesPerGibibyte, maxTrafficQuota, trafficAmount } from "@/components/trafficLimits"
@@ -79,7 +80,7 @@ export function TrafficLimitsFields({
                   <option value="week">{t("trafficLimits.week")}</option>
                   <option value="month">{t("trafficLimits.month")}</option>
                 </Pick>
-                {faults.period && <div className="mt-1 text-xs text-alarm">{t(faults.period)}</div>}
+                {faults.period && <FieldError>{t(faults.period)}</FieldError>}
               </div>
               <div className="sm:col-span-2">
                 <Pick
@@ -92,7 +93,7 @@ export function TrafficLimitsFields({
                   <option value="throttle">{t("trafficLimits.throttle")}</option>
                   <option value="block">{t("trafficLimits.block")}</option>
                 </Pick>
-                {faults.quotaAction && <div className="mt-1 text-xs text-alarm">{t(faults.quotaAction)}</div>}
+                {faults.quotaAction && <FieldError>{t(faults.quotaAction)}</FieldError>}
               </div>
               {input.quotaAction === "throttle" && (
                 <>

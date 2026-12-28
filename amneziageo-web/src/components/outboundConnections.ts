@@ -1,4 +1,4 @@
-import type { Outbound } from "@/api/outbounds"
+import type { DiscoveredProxy, Outbound } from "@/api/outbounds"
 import { kindKey } from "@/components/routeKind"
 import type { Text } from "@/i18n"
 
@@ -20,4 +20,15 @@ export function connectionCaption(t: Text, outbound: Outbound, choice?: string |
 
 export function connectionEdit(id: number): string {
   return "/routing/channels/" + id + "/edit"
+}
+
+const transportNames: Record<string, string> = { websocket: "WebSocket", http: "HTTP", xhttp: "XHTTP", quic: "QUIC" }
+
+export function proxyAddress(proxy: DiscoveredProxy) {
+  const host = proxy.host.includes(":") ? `[${proxy.host}]` : proxy.host
+  return `${host}:${proxy.port} ${transportNames[proxy.transport] ?? proxy.transport}`
+}
+
+export function proxyLabel(proxy: DiscoveredProxy) {
+  return `${proxy.name} · ${proxyAddress(proxy)}`
 }

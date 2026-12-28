@@ -64,26 +64,93 @@ public sealed class ProxyOffer : IHelloFeature
 
         var feature = (ProxiesFeatureV2)await BuildAsync(services, endpoint, client, template, host, modernOffer: true,
             services.GetService<FrontOptions>()?.Enabled != false, ct).ConfigureAwait(false);
-        return feature.Proof is null ? null : Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(feature, Json));
+        return Encode(feature);
     }
 
-    private static async Task<object> BuildAsync(IServiceProvider services, ServerConfig endpoint, TunnelClient client,
-        ClientTemplate? template, string host, bool modernOffer, bool enabled, CancellationToken ct)
+    internal static async Task<Dictionary<long, string>> ConfigsAsync(
+        IServiceProvider services,
+        IReadOnlyList<ServerConfig> endpoints,
+        IReadOnlyList<TunnelClient> members,
+        IReadOnlyDictionary<long, ClientTemplate> templates,
+        string host,
+        CancellationToken ct)
+    {
+        var active = endpoints.Where(endpoint => endpoint.IsEnabled).ToDictionary(endpoint => endpoint.Id);
+        var profiles = members.Where(client => client.IsEnabled && client.PrivateKey.Length > 0 && active.ContainsKey(client.ConfigId))
+            .Select(client => (Client: client, Template: templates.GetValueOrDefault(client.TemplateId ?? 0)))
+            .Where(profile => Automatic(profile.Client, profile.Template)).ToArray();
+        var offers = new Dictionary<long, string>();
+        if (profiles.Length == 0)
+        {
+            return offers;
+        }
+
+        var ids = profiles.SelectMany(profile => ProxyIds(profile.Client, profile.Template)).Distinct().ToArray();
+        var enabled = services.GetService<FrontOptions>()?.Enabled != false;
+        var store = services.GetRequiredService<TransportProxyStore>();
+        var identity = await store.IdentityAsync(ct).ConfigureAwait(false);
+        var selected = enabled && ids.Length > 0
+            ? await store.SelectedAsync(ids, ct).ConfigureAwait(false) : Array.Empty<TransportProxyEntity>();
+        var naming = selected.Count == 0 ? string.Empty
+            : (await services.GetRequiredService<PanelStore>().ReadAsync(ct).ConfigureAwait(false)).ProxyNameTemplate;
+        var policies = await store.TargetsAsync(selected, ct).ConfigureAwait(false);
+        var byId = selected.ToDictionary(proxy => proxy.Id);
+        var catalog = new OfferCatalog(identity, byId, policies, naming);
+
+        foreach (var (client, template) in profiles)
+        {
+            var endpoint = active[client.ConfigId];
+            var feature = (ProxiesFeatureV2)await BuildAsync(services, endpoint, client, template, host,
+                modernOffer: true, enabled, ct, catalog).ConfigureAwait(false);
+            if (Encode(feature) is { } encoded)
+            {
+                offers.Add(client.Id, encoded);
+            }
+        }
+
+        return offers;
+    }
+
+    private static string? Encode(ProxiesFeatureV2 feature)
+    {
+        if (feature.Proof is null)
+        {
+            return null;
+        }
+
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(feature, Json);
+        return Convert.ToBase64String(bytes);
+    }
+
+    private static IReadOnlyList<long> ProxyIds(TunnelClient client, ClientTemplate? template) =>
+        client.ProxyIds ?? template?.ProxyIds ?? [];
+
+    private static async Task<object> BuildAsync(
+        IServiceProvider services,
+        ServerConfig endpoint,
+        TunnelClient client,
+        ClientTemplate? template,
+        string host,
+        bool modernOffer,
+        bool enabled,
+        CancellationToken ct,
+        OfferCatalog? catalog = null)
     {
         host = host.Trim('[', ']');
         var automatic = Automatic(client, template);
         var store = services.GetRequiredService<TransportProxyStore>();
-        var identity = await store.IdentityAsync(ct).ConfigureAwait(false);
-        var ids = client.ProxyIds ?? template?.ProxyIds ?? [];
-        var selected = enabled
-            ? await store.SelectedAsync(ids, ct).ConfigureAwait(false) : [];
+        var identity = catalog?.Identity ?? await store.IdentityAsync(ct).ConfigureAwait(false);
+        var ids = ProxyIds(client, template);
+        var selected = catalog is not null ? catalog.Selected(ids)
+            : enabled ? await store.SelectedAsync(ids, ct).ConfigureAwait(false) : Array.Empty<TransportProxyEntity>();
         if (selected.Count == 0 && modernOffer)
         {
             return new ProxiesFeatureV2(2, identity.Source, [], Proof(identity, endpoint), automatic);
         }
 
         var panel = services.GetService<PanelSettings>() ?? new PanelSettings();
-        var naming = (await services.GetRequiredService<PanelStore>().ReadAsync(ct).ConfigureAwait(false)).ProxyNameTemplate;
+        var naming = catalog?.Naming
+            ?? (await services.GetRequiredService<PanelStore>().ReadAsync(ct).ConfigureAwait(false)).ProxyNameTemplate;
         var options = services.GetService<WebOptions>() ?? new WebOptions();
         var chain = Listening.Chain(options, panel);
         var key = Listening.Key(options, panel);
@@ -100,7 +167,12 @@ public sealed class ProxyOffer : IHelloFeature
             validated.Add((proxy, proxyHost, pin));
         }
 
-        var policies = await store.TargetsAsync(validated.Select(item => item.Proxy).ToArray(), ct).ConfigureAwait(false);
+        var policies = catalog?.Policies;
+        if (policies is null)
+        {
+            var validProxies = validated.Select(item => item.Proxy).ToArray();
+            policies = await store.TargetsAsync(validProxies, ct).ConfigureAwait(false);
+        }
         var named = validated.Where(item => !automatic || ProxyTargetRules.Allows(policies[item.Proxy.Id], endpoint.Host, endpoint.ListenPort)
             && (item.Proxy.Hosted || item.Proxy.AllowAnonymous || item.Proxy.UpstreamCredential.Length > 0));
         if (modernOffer)
@@ -137,6 +209,16 @@ public sealed class ProxyOffer : IHelloFeature
                 ProxyTargetRules.Mode(ProxyTargetRules.Read(proxy.TargetsJson)), proxy.AllowAnonymous);
         }).ToArray();
         return new ProxiesFeature(1, identity.Source, items, Proof(identity, endpoint));
+    }
+
+    private sealed record OfferCatalog(
+        ProxySourceEntity Identity,
+        IReadOnlyDictionary<long, TransportProxyEntity> Proxies,
+        IReadOnlyDictionary<long, ProxyTargets?> Policies,
+        string Naming)
+    {
+        public IReadOnlyList<TransportProxyEntity> Selected(IReadOnlyList<long> ids) =>
+            [.. ids.Distinct().Where(Proxies.ContainsKey).Select(id => Proxies[id])];
     }
 
     private static bool Automatic(TunnelClient client, ClientTemplate? template) => client.ProxyIds is not null || template?.ProxyFailover == true;

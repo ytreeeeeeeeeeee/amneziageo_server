@@ -1,5 +1,6 @@
+import { PresetRemove } from "@/pages/PresetRemove"
+import { RequestProblem } from "@/components/RequestProblem"
 import { Navigate, useNavigate, useParams } from "react-router-dom"
-import { complaint } from "@/api/auth"
 import { draftOf, freshPreset, useAddPreset, useChangePreset, usePresets } from "@/api/presets"
 import { PresetForm } from "@/components/PresetForm"
 import { HeadActions } from "@/components/Section"
@@ -61,7 +62,7 @@ export function PresetPage() {
         </button>
       </HeadActions>
 
-      {add.error !== null && <div className="mt-2 text-sm text-alarm">{t(complaint(add.error))}</div>}
+      {add.error !== null && <div className="mt-2 text-sm text-alarm"><RequestProblem error={add.error} /></div>}
 
       <PresetForm
         key={`${held.id}:${revision}`}
@@ -72,7 +73,7 @@ export function PresetPage() {
         onSave={(draft) => void change.mutateAsync({ id: held.id, draft }).then(restart).catch(() => undefined)}
         onCancel={() => { change.reset(); restart() }}
         onClose={() => navigate(back)}
-        onRemove={() => navigate(`/clients/presets/${held.id}/delete`)}
+        removal={(controls) => <PresetRemove {...controls} held={held} back={back} />}
       />
     </div>
   )

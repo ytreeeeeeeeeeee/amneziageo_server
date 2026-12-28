@@ -1,6 +1,7 @@
+import { RequestProblem } from "@/components/RequestProblem"
+import { CheckSpinner } from "@/components/CheckSpinner"
 import { useState } from "react"
 import { Link, useNavigate, useSearchParams } from "react-router-dom"
-import { complaint } from "@/api/auth"
 import { useClients } from "@/api/clients"
 import { failure, useConfigs, useSwitchConfig } from "@/api/configs"
 import { findingsOf, useDnsConflicts } from "@/api/dns"
@@ -9,9 +10,11 @@ import { useFailure } from "@/api/failure"
 import { useOpenPort, usePortState } from "@/api/firewall"
 import { scopes } from "@/api/scopes"
 import { DnsMark } from "@/components/DnsMark"
+import { Glyph } from "@/components/Glyph"
 import { RowActions } from "@/components/RowActions"
 import { Rows } from "@/components/Rows"
 import { Find, Knob } from "@/components/fields"
+import { AdminDetails } from "@/components/AdminDetails"
 import { useOpening } from "@/components/opening"
 import { alarmBar, alarmLine, card } from "@/components/styles"
 import { useText } from "@/i18n"
@@ -29,7 +32,7 @@ export function Configs() {
   const turn = useSwitchConfig()
   const [faults, setFaults] = useState<Record<number, string>>({})
   const may = holds(user, scopes.manageInterfaces)
-  const report = useDnsConflicts().data
+  const { data: report, isFetching: checkingDns } = useDnsConflicts()
   const find = params.get("find") ?? ""
   const all = configs.data ?? []
   const shown = all.filter((one) => matches(one, find))
@@ -63,7 +66,7 @@ export function Configs() {
         <div className="px-4 py-6 text-sm text-muted">{t("configs.loading")}</div>
       )}
       {failed !== null && (
-        <div className={all.length === 0 ? alarmLine : alarmBar}>{t(complaint(failed))}</div>
+        <div className={all.length === 0 ? alarmLine : alarmBar}><RequestProblem error={failed} /></div>
       )}
       {configs.isSuccess && all.length === 0 && (
         <div className="px-4 py-6 text-sm text-muted">{t("configs.empty")}</div>
@@ -101,20 +104,27 @@ export function Configs() {
               lead: true,
               body: "font-semibold text-ink",
               cell: (one) => (
-                <span className="flex min-w-0 items-center gap-2">
-                  {may ? (
-                    <Link to={`/interfaces/${one.id}/edit`} className="truncate hover:text-brand-ink">
-                      {one.name}
-                    </Link>
-                  ) : (
-                    <span className="truncate">{one.name}</span>
-                  )}
-                  {one.isDefault && (
-                    <span className="shrink-0 rounded-full bg-chip px-2 py-0.5 text-xs font-normal text-chip-ink">
-                      {t("configs.default").toLowerCase()}
-                    </span>
-                  )}
-                  <DnsMark findings={findingsOf(report, "config", one.id)} view="config" />
+                <span className="block wide:[container-type:inline-size]">
+                  <span className="flex min-w-0 items-center gap-1 @max-[64px]:flex-wrap">
+                    {may ? (
+                      <Link to={`/interfaces/${one.id}/edit`} title={one.name} className="min-w-0 truncate hover:text-brand-ink">
+                        {one.name}
+                      </Link>
+                    ) : (
+                      <span title={one.name} className="min-w-0 truncate">{one.name}</span>
+                    )}
+                    {one.isDefault && (
+                      <span
+                        role="img"
+                        aria-label={t("configs.default")}
+                        title={t("configs.default")}
+                        className="shrink-0 text-brand-ink"
+                      >
+                        <Glyph name="star" className="size-3.5" />
+                      </span>
+                    )}
+                    <DnsMark checking={checkingDns} findings={findingsOf(report, "config", one.id)} view="config" />
+                  </span>
                 </span>
               ),
             },
@@ -195,8 +205,10 @@ function Closed({ one }: { one: Config }) {
       <span>
         {closed.length === 2
           ? t("configs.closedBoth", { udp: closed[0], tcp: closed[1] })
-          : t("configs.closedOne", { port: closed[0] })}
+          : t("configs.closedOne", { port: closed[0] })} {(udp.isFetching || tcp.isFetching) && <CheckSpinner />}
       </span>
+      {!able && <span>{t("admin.send")}
+        <AdminDetails text={t("configs.portClosed", { port: closed.join(", ") })} /></span>}
       {able && (
         <button
           type="button"
@@ -207,7 +219,7 @@ function Closed({ one }: { one: Config }) {
           {open.isPending ? t("ports.opening") : t("ports.open")}
         </button>
       )}
-      {open.isError && <span>{t(complaint(open.error))}</span>}
+      {open.isError && <span><RequestProblem error={open.error} /></span>}
     </span>
   )
 }

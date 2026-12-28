@@ -52,11 +52,12 @@ public static class AuthAnswers
     /// <summary>
     /// Describes a session as the interface reads it.
     /// </summary>
-    public static SessionResponse Session(LoginResult result, AccountView view, AuthOptions options) =>
-        new(
-            result.Access!,
-            result.Refresh,
-            (int)options.AccessLifetime.TotalSeconds,
-            result.MustChangePassword,
-            Account(view, result.Principal!.Scheme, result.Principal.Scopes));
+    public static SessionResponse Session(LoginResult result, AccountView view, AuthOptions options)
+    {
+        var lifetime = options.AccessDuration(result.MustChangePassword);
+        var seconds = (int)lifetime.TotalSeconds;
+        var account = Account(view, result.Principal!.Scheme, result.Principal.Scopes);
+
+        return new SessionResponse(result.Access!, result.Refresh, seconds, result.MustChangePassword, account);
+    }
 }

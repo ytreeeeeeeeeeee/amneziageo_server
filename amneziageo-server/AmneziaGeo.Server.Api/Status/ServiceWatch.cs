@@ -1,6 +1,8 @@
 using System.ComponentModel;
 using System.Net.NetworkInformation;
 using AmneziaGeo.Server.Api.ClientUpdates;
+using AmneziaGeo.Server.Api.Components;
+using AmneziaGeo.Server.Api.Dns;
 using AmneziaGeo.Server.Api.Rules;
 using AmneziaGeo.Server.Api.Services;
 using AmneziaGeo.Server.Api.Subscriptions;
@@ -27,10 +29,7 @@ public sealed class ServiceWatch : BackgroundService
     /// </summary>
     public const string FileName = "services";
 
-    /// <summary>
-    /// How often the services are checked.
-    /// </summary>
-    public static readonly TimeSpan Period = TimeSpan.FromSeconds(30);
+    internal ServiceChanges Changes { get; } = new();
 
     private static readonly TimeSpan First = TimeSpan.FromSeconds(5);
 
@@ -53,6 +52,8 @@ public sealed class ServiceWatch : BackgroundService
     private readonly DnsState _resolver;
 
     private readonly EndpointRuntime? _runtime;
+
+    private readonly LocalComponents? _components;
 
     private readonly PanelSettings _panel;
 
@@ -95,7 +96,8 @@ public sealed class ServiceWatch : BackgroundService
         ILogger<ServiceWatch> logger,
         ClientUpdateState? updates = null,
         SubscriptionCertificates? certificates = null,
-        EndpointRuntime? runtime = null)
+        EndpointRuntime? runtime = null,
+        LocalComponents? components = null)
     {
         ArgumentNullException.ThrowIfNull(health);
 
@@ -108,35 +110,78 @@ public sealed class ServiceWatch : BackgroundService
         _firewall = firewall;
         _resolver = resolver;
         _runtime = runtime;
+        _components = components;
         _panel = panel;
         _options = options;
         _time = time;
         _logger = logger;
+        _resolver.Changed += ResolverChanged;
+        _resolver.FailuresChanged += FailuresChanged;
+        _updates.AddressChanged += UpdatesChanged;
+        _subscriptions.FaultChanged += SubscriptionChanged;
         _file = Path.Combine(Path.GetDirectoryName(health.File) ?? ".", FileName);
     }
 
     /// <summary>
     /// The services as the last check found them.
     /// </summary>
-    public ServicesReport Report => _report;
+    public ServicesReport Report
+    {
+        get
+        {
+            var roles = _components?.Roles;
+            var checking = Array.FindAll(Changes.Checking, kind => Applies(roles, kind));
+            var report = _report;
+            if (!ReferenceEquals(report.Installation, roles))
+            {
+                return ServicesReport.None with { Checking = checking, PanelPort = _panel.Port };
+            }
+
+            var failures = roles?.Amnezia == false ? [] : _resolver.DnsFailures;
+            return failures.Count == 0 && checking.Length == 0
+                ? report
+                : report with { DnsFailures = failures, Checking = checking };
+        }
+    }
 
     /// <summary>
     /// Checks the services now and returns what it found.
     /// </summary>
-    public async Task<ServicesReport> CheckAsync(CancellationToken ct)
+    public async Task<ServicesReport> CheckAsync(CancellationToken ct, bool fresh = false)
     {
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
+            var roles = _components?.Roles;
+            var sameInstallation = ReferenceEquals(_report.Installation, roles);
+            if (fresh || !sameInstallation)
+            {
+                _wallsAt = DateTimeOffset.MinValue;
+            }
+
             var now = _time.GetUtcNow();
-            var found = ServiceChecks.Of(await FactsAsync(now, ct).ConfigureAwait(false), now);
-            var before = _report;
-            var report = new ServicesReport(now, [.. found.Select(one => Carried(one, before))]) { PanelPort = _panel.Port };
+            var found = ServiceChecks.Of(await FactsAsync(roles, now, ct).ConfigureAwait(false), now);
+            var before = sameInstallation ? _report : ServicesReport.None;
+            var report = new ServicesReport(now, [.. found.Select(one => Carried(one, before))])
+            {
+                PanelPort = _panel.Port,
+                Installation = roles,
+            };
+            if (_components?.Watch(report) == false)
+            {
+                _ = Changes.Request(ServiceChanges.Installation);
+                return Report;
+            }
+
             Say(report, before);
             _report = report;
             Write(report);
+            if (!fresh)
+            {
+                Changes.Notify();
+            }
 
-            return report;
+            return Report;
         }
         finally
         {
@@ -149,33 +194,114 @@ public sealed class ServiceWatch : BackgroundService
     /// </summary>
     public override void Dispose()
     {
+        _resolver.Changed -= ResolverChanged;
+        _resolver.FailuresChanged -= FailuresChanged;
+        _updates.AddressChanged -= UpdatesChanged;
+        _subscriptions.FaultChanged -= SubscriptionChanged;
         _gate.Dispose();
         base.Dispose();
     }
 
+    private static bool Applies(LocalRoles? roles, string kind) => kind switch
+    {
+        ServiceChecks.Resolver or ServiceChecks.Endpoint or "routes" => roles?.Amnezia != false,
+        ServiceChecks.Proxy => roles?.ProxyActive != false,
+        ServiceChecks.Updates => roles?.Updates != false,
+        ServiceChecks.Subscription => roles?.Subscriptions != false,
+        _ => true,
+    };
+
+    private void FailuresChanged()
+    {
+        if (_components?.Roles.Amnezia != false)
+        {
+            Changes.Notify();
+        }
+    }
+
+    private void Request(string kind)
+    {
+        if (Applies(_components?.Roles, kind))
+        {
+            _ = Changes.Request(kind);
+        }
+    }
+
+    private void ResolverChanged() => Request(ServiceChecks.Resolver);
+
+    private void SubscriptionChanged() => Request(ServiceChecks.Subscription);
+
+    private void UpdatesChanged() => Request(ServiceChecks.Updates);
+
     /// <inheritdoc/>
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        try
+        using var initial = _time.CreateTimer(_ => Changes.Request("all"), null, First, Timeout.InfiniteTimeSpan);
+        using var due = _time.CreateTimer(_ => Changes.Request("all"), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        while (!stoppingToken.IsCancellationRequested)
         {
-            await Task.Delay(First, _time, stoppingToken).ConfigureAwait(false);
-            using var timer = new PeriodicTimer(Period, _time);
-            do
+            var (kinds, completion) = await Changes.NextAsync(stoppingToken).ConfigureAwait(false);
+            var success = false;
+            try
             {
-                try
+                using var scope = _scopes.CreateScope();
+                var services = scope.ServiceProvider;
+                var manual = kinds.Contains("manual");
+                var roles = _components?.Roles;
+                if (manual && roles?.Amnezia != false)
                 {
-                    await CheckAsync(stoppingToken).ConfigureAwait(false);
+                    services.GetService<ResolverDoors>()?.Invalidate();
                 }
-                catch (Exception ex) when (ex is InvalidOperationException or IOException)
-                {
-                    _logger.LogWarning(ex, "the services were not checked");
-                }
+
+                var routes = roles?.Amnezia != false && (manual || kinds.Contains("routes"))
+                    && services.GetService<DnsHost>() is { } dns
+                    ? dns.RecheckAsync(manual, stoppingToken)
+                    : Task.CompletedTask;
+                var updates = manual && roles?.Updates != false && services.GetService<ClientUpdateServer>() is { } remote
+                    ? remote.CheckAsync(stoppingToken)
+                    : Task.CompletedTask;
+                var local = CheckAsync(stoppingToken, fresh: true);
+                await Task.WhenAll(local, routes, updates).ConfigureAwait(false);
+                due.Change(NextDeadline(Report, _time.GetUtcNow()), Timeout.InfiniteTimeSpan);
+                success = true;
             }
-            while (await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false));
+            catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
+            {
+                _logger.LogWarning(ex, "the services were not checked");
+            }
+            finally
+            {
+                Changes.Complete();
+                completion.TrySetResult(success);
+            }
         }
-        catch (OperationCanceledException)
+    }
+
+    internal static TimeSpan NextDeadline(ServicesReport report, DateTimeOffset now)
+    {
+        var next = Timeout.InfiniteTimeSpan;
+        foreach (var service in report.Services)
         {
+            if (service.Faults.Any(fault => fault.Code == ServiceChecks.FrontFell))
+            {
+                return First;
+            }
+
+            if (service.Until is not { } until || until <= report.Checked)
+            {
+                continue;
+            }
+
+            var days = Math.Clamp((int)(until - now).TotalDays, 0, ServiceChecks.ExpiringDays);
+            var delay = until.AddDays(-days) - now + TimeSpan.FromSeconds(1);
+            delay = TimeSpan.FromSeconds(Math.Clamp(delay.TotalSeconds, 1, TimeSpan.FromDays(45).TotalSeconds));
+            if (next == Timeout.InfiniteTimeSpan || delay < next)
+            {
+                next = delay;
+            }
         }
+
+        return next;
     }
 
     // Keeps the moment a service began or stopped working while it goes on as it was.
@@ -218,18 +344,30 @@ public sealed class ServiceWatch : BackgroundService
         }
     }
 
-    private async Task<ServiceFacts> FactsAsync(DateTimeOffset now, CancellationToken ct)
+    private async Task<ServiceFacts> FactsAsync(LocalRoles? roles, DateTimeOffset now, CancellationToken ct)
     {
         using var scope = _scopes.CreateScope();
-        var configs = await scope.ServiceProvider.GetRequiredService<ConfigStore>().ListAsync(ct).ConfigureAwait(false);
-        var subscription = _subscriptions.Current;
-        var settings = _resolver.Settings;
+        var vpn = roles?.Amnezia != false;
+        var configs = vpn
+            ? await scope.ServiceProvider.GetRequiredService<ConfigStore>().ListAsync(ct).ConfigureAwait(false)
+            : [];
+        var subscription = roles?.Subscriptions == false ? _subscriptions.Current with { IsEnabled = false } : _subscriptions.Current;
+        var updates = roles?.Updates == false ? null : Updates();
+        var updatePort = updates is { IsEnabled: true, Own: true, Fault.Length: 0 } ? updates.Port : 0;
+        var checks = (IReadOnlyList<TunnelFirewallCheck>)Array.Empty<TunnelFirewallCheck>();
+        if (vpn && scope.ServiceProvider.GetService<TunnelFirewall>() is { } firewall)
+        {
+            var plan = scope.ServiceProvider.GetService<RoutePlans>()?.Held;
+            var status = await firewall.ReadAsync(configs, _resolver, ct, plan, updatePort).ConfigureAwait(false);
+            checks = status.Checks;
+        }
+
+        var settings = vpn ? _resolver.Settings : null;
         var resolver = new ResolverFacts(
             settings?.IsEnabled == true,
             _resolver.IsRunning,
             settings?.Port ?? 0,
-            _resolver.Fault ?? string.Empty,
-            _resolver.Way ?? string.Empty);
+            _resolver.Fault ?? string.Empty);
 
         return new ServiceFacts(
             configs,
@@ -238,19 +376,19 @@ public sealed class ServiceWatch : BackgroundService
             _subscriptions.Fault,
             _services.Refused,
             await FrontsAsync(configs, ct).ConfigureAwait(false),
-            _probe.Tunnel().Loaded,
-            Links(),
-            await WallsAsync(ServiceChecks.Exposed(configs, subscription, Updates()), now, ct).ConfigureAwait(false),
+            vpn && _probe.Tunnel().Loaded,
+            vpn ? Links() : null,
+            await WallsAsync(ServiceChecks.Exposed(configs, subscription, updates), now, ct).ConfigureAwait(false),
             resolver,
             Certificates(subscription),
-            Updates(),
-            _certificates?.Served(configs))
+            updates,
+            subscription.IsEnabled ? _certificates?.Served(configs) : null)
         {
-            Proxies = await ProxiesAsync(scope.ServiceProvider.GetRequiredService<TransportProxyStore>(), ct).ConfigureAwait(false),
-            TunnelRunning = _runtime?.Running != false,
-            TunnelFirewall = scope.ServiceProvider.GetService<TunnelFirewall>() is { } firewall
-                ? (await firewall.ReadAsync(configs, _resolver, ct, scope.ServiceProvider.GetService<RoutePlans>()?.Held).ConfigureAwait(false)).Checks
-                : [],
+            Proxies = roles?.ProxyActive == false ? []
+                : await ProxiesAsync(scope.ServiceProvider.GetRequiredService<TransportProxyStore>(), ct).ConfigureAwait(false),
+            TunnelRunning = vpn && _runtime?.Running != false,
+            TunnelFirewall = checks,
+            PanelListeners = scope.ServiceProvider.GetService<ListenPlan>(),
         };
     }
 
@@ -355,7 +493,7 @@ public sealed class ServiceWatch : BackgroundService
         DateTimeOffset now,
         CancellationToken ct)
     {
-        if (now - _wallsAt < WallsFor && ports.All(_walls.ContainsKey))
+        if (ports.Count == 0 || now - _wallsAt < WallsFor && ports.All(_walls.ContainsKey))
         {
             return _walls;
         }

@@ -1,9 +1,12 @@
 using System.Net;
 using System.Net.Sockets;
 using AmneziaGeo.Server.Api.Clients;
+using AmneziaGeo.Server.Awg.Client;
 using AmneziaGeo.Server.Geo;
 using AmneziaGeo.Server.Routing.Dns;
 using AmneziaGeo.Server.Routing.Template;
+
+#pragma warning disable xUnit1030
 
 namespace AmneziaGeo.Server.Tests;
 
@@ -132,6 +135,153 @@ public class TemplateResolverTests
         Assert.Equal(["77.88.8.8/32"], preview.Parts[1].AllowedIps);
         Assert.Equal(["192.0.2.0/24"], preview.Parts[2].AllowedIps);
         Assert.Equal(["2001:db8::1/128"], preview.Parts[3].AllowedIps);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GeoSiteRefreshIsIndependentOfTheLastQuery(bool failureFirst)
+    {
+        var entries = new[] { "geosite:yandex", "10.0.0.0/8" };
+        var book = new NameBook(new() { ["ya.ru"] = ["192.0.2.10"], ["yandex.ru"] = ["192.0.2.11"] });
+        var ct = CancellationToken.None;
+        var before = await new TemplateResolver(book).ResolveAsync(entries, Index(), ct).ConfigureAwait(false);
+        var held = new ClientTemplate { Name = "geo", Entries = entries, AllowedIps = before.AllowedIps, DnsSnapshot = before.Snapshot };
+        var ordered = new OrderedAnswers(failureFirst);
+        var result = await new TemplateResolver(ordered).ResolveAsync(entries, Index(), false, ct, held).ConfigureAwait(false);
+
+        Assert.Equal(["10.0.0.0/8", "192.0.2.11/32", "192.0.2.20/32"], result.AllowedIps);
+        Assert.Equal(["192.0.2.11/32", "192.0.2.20/32"], result.Parts[0].AllowedIps);
+        Assert.Empty(result.Missed);
+        Assert.Equal(4, result.DnsQueries);
+        Assert.Equal(2, result.DnsFailures);
+        Assert.Equal(4, ordered.Failures);
+        Assert.Equal(2, ordered.Successes);
+    }
+
+    [Fact]
+    public async Task RetryKeepsTheSuccessfulFamilyAndReplacesOnlyTheFailedOne()
+    {
+        var entries = new[] { "domain:example.org" };
+        var book = new NameBook(new() { ["example.org"] = ["192.0.2.1", "2001:db8::1"] });
+        var ct = CancellationToken.None;
+        var before = await new TemplateResolver(book).ResolveAsync(entries, Index(), ct).ConfigureAwait(false);
+        var held = new ClientTemplate { Name = "names", Entries = entries, DnsSnapshot = before.Snapshot };
+        var outage = new FamilyAnswers(2);
+        var partial = await new TemplateResolver(outage).ResolveAsync(entries, Index(), false, ct, held).ConfigureAwait(false);
+        Assert.Equal(["192.0.2.20/32", "2001:db8::1/128"], partial.AllowedIps);
+        Assert.Equal(1, partial.DnsFailures);
+        Assert.True(partial.Snapshot!.Retry);
+
+        var temporary = new FamilyAnswers(1);
+        var next = await new TemplateResolver(temporary).ResolveAsync(entries, Index(), false, ct, held).ConfigureAwait(false);
+        Assert.Equal(["192.0.2.20/32"], next.AllowedIps);
+        Assert.Equal(0, next.DnsFailures);
+        Assert.False(next.Snapshot!.Retry);
+        Assert.Equal(2, temporary.Attempts);
+    }
+
+    [Fact]
+    public async Task ARemovedEntryAndItsResolverDoNotContributeOldAnswers()
+    {
+        var manual = new NameBook(new() { ["yandex.ru"] = ["203.0.113.12"] });
+        var defaults = new NameBook(new() { ["yandex.ru"] = ["192.0.2.10"], ["ya.ru"] = ["192.0.2.30"] });
+        var entries = new[] { "geosite:yandex", "domain:yandex.ru" };
+        var held = new ClientTemplate
+        {
+            Name = "mixed",
+            Entries = entries,
+            RoutingDns = new TemplateRoutingDns(Overrides: new Dictionary<string, TemplateDnsChoice>
+            {
+                ["domain:yandex.ru"] = new("system"),
+            }),
+        };
+        var ct = CancellationToken.None;
+        var resolver = new TemplateResolver(defaults, entry => entry == "domain:yandex.ru" ? manual : defaults);
+        var first = await resolver.ResolveAsync(entries, Index(), false, ct, held).ConfigureAwait(false);
+        var changed = TemplateAnswers.Change(new TemplateRequest("mixed", [entries[0]], [], null, null),
+            held with { DnsSnapshot = first.Snapshot, AllowedIps = first.AllowedIps });
+        var partial = await new TemplateResolver(new NameBook(new() { ["ya.ru"] = ["192.0.2.40"] }))
+            .ResolveAsync(changed.Entries, Index(), false, ct, changed).ConfigureAwait(false);
+        Assert.Equal(["192.0.2.10/32", "192.0.2.40/32"], partial.AllowedIps);
+        Assert.DoesNotContain("203.0.113.12/32", partial.Snapshot!.Answers.Values.SelectMany(one => one));
+    }
+
+    [Fact]
+    public async Task ChangingTheDnsSourceDoesNotReuseAnUnrelatedAnswer()
+    {
+        var entries = new[] { "domain:example.org" };
+        var first = new ClientTemplate
+        {
+            Name = "custom",
+            Entries = entries,
+            RoutingDns = new TemplateRoutingDns(new TemplateDnsChoice("custom", Servers: ["192.0.2.1"])),
+        };
+        var ct = CancellationToken.None;
+        var ready = new TemplateResolver(new NameBook(new() { ["example.org"] = ["192.0.2.10"] }));
+        var found = await ready.ResolveAsync(entries, Index(), false, ct, first).ConfigureAwait(false);
+        var changed = first with
+        {
+            DnsSnapshot = found.Snapshot,
+            AllowedIps = found.AllowedIps,
+            RoutingDns = new TemplateRoutingDns(new TemplateDnsChoice("custom", Servers: ["192.0.2.2"])),
+        };
+        var failed = await new TemplateResolver(new NameBook(new())).ResolveAsync(entries, Index(), false, ct, changed)
+            .ConfigureAwait(false);
+        Assert.True(failed.DnsUnavailable);
+        Assert.Empty(failed.AllowedIps);
+        Assert.Empty(failed.Snapshot!.Answers);
+    }
+
+    [Fact]
+    public async Task CancellationDoesNotProduceAPartialResult()
+    {
+        using var stop = new CancellationTokenSource();
+        await stop.CancelAsync().ConfigureAwait(false);
+        var resolver = new TemplateResolver(new NameBook(new()));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            resolver.ResolveAsync(["example.org"], Index(), stop.Token)).ConfigureAwait(false);
+    }
+
+    private sealed class OrderedAnswers(bool failureFirst) : IDnsUpstream
+    {
+        private readonly TaskCompletionSource _first = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _failures;
+        private int _successes;
+
+        public int Failures => _failures;
+        public int Successes => _successes;
+
+        public async Task<byte[]?> AskAsync(ReadOnlyMemory<byte> question, bool stream, CancellationToken ct)
+        {
+            var asked = DnsMessage.Read(question.Span)!;
+            var failure = asked.Question == "yandex.ru";
+            if (failure != failureFirst)
+            {
+                await _first.Task.WaitAsync(TimeSpan.FromSeconds(5), ct).ConfigureAwait(false);
+            }
+
+            var count = failure ? Interlocked.Increment(ref _failures) : Interlocked.Increment(ref _successes);
+            if (failure == failureFirst && count == 2)
+            {
+                _first.TrySetResult();
+            }
+
+            return failure ? null : asked.Type == DnsRecordType.A
+                ? DnsMessage.Single(question.Span, IPAddress.Parse("192.0.2.20"), 60)
+                : DnsMessage.Empty(question.Span);
+        }
+    }
+
+    private sealed class FamilyAnswers(int failures) : IDnsUpstream
+    {
+        public int Attempts { get; private set; }
+
+        public Task<byte[]?> AskAsync(ReadOnlyMemory<byte> question, bool stream, CancellationToken ct) =>
+            Task.FromResult<byte[]?>(DnsMessage.Read(question.Span)!.Type == DnsRecordType.A
+                ? DnsMessage.Single(question.Span, IPAddress.Parse("192.0.2.20"), 60)
+                : ++Attempts <= failures ? DnsMessage.Refusal(question.Span, DnsMessage.ServerFailure)
+                : DnsMessage.Empty(question.Span));
     }
 
     private static GeoIndex Index()

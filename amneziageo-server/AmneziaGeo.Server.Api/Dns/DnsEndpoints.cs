@@ -1,4 +1,5 @@
 using AmneziaGeo.Server.Api.Auth;
+using AmneziaGeo.Server.Api.Status;
 using AmneziaGeo.Server.Api.Firewall;
 using AmneziaGeo.Server.Api.Names;
 using AmneziaGeo.Server.Api.Rules;
@@ -25,8 +26,8 @@ public static class DnsEndpoints
         reading.MapGet("/conflicts", DnsChecks.ConflictsAsync);
         reading.MapPost("/check", DnsChecks.CheckAsync);
 
-        var writing = routes.MapGroup("/api/dns").RequireScope(Scopes.ManageRouting);
-        writing.MapPut("/", SaveAsync);
+        var writing = routes.MapGroup("/api/dns").RequireScope(Scopes.ManageRouting).Recheck(ServiceChanges.Routing);
+        writing.MapPut("/", SaveAsync).NotifyPeers("amnezia", "subscriptions");
         writing.MapPost("/restart", RestartAsync);
 
         return routes;

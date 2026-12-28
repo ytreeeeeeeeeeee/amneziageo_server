@@ -12,7 +12,7 @@ public sealed partial class TemplateStore
     /// Returns the default client template.
     /// </summary>
     public async Task<ClientTemplate> DefaultAsync(CancellationToken ct) =>
-        await EffectiveAsync(null, ct).ConfigureAwait(false) ?? new ClientTemplate { Name = TemplateDefaults.Name, IsDefault = true };
+        await EffectiveAsync(null, ct).ConfigureAwait(false) ?? new ClientTemplate { Name = TemplateDefaults.Name, IsDefault = true, StandIns = TemplateDefaults.RouteByName };
 
     /// <summary>
     /// Returns the effective template of a client.
@@ -104,7 +104,13 @@ public sealed partial class TemplateStore
             return false;
         }
 
-        var next = held with { AllowedIps = renewed.AllowedIps, Missed = renewed.Missed, RefreshedUtc = renewed.RefreshedUtc };
+        var next = held with
+        {
+            AllowedIps = renewed.AllowedIps,
+            DnsSnapshot = renewed.DnsSnapshot,
+            Missed = renewed.Missed,
+            RefreshedUtc = renewed.RefreshedUtc,
+        };
         var entity = await _db.DefaultTemplates.SingleAsync(one => one.Id == 1, ct).ConfigureAwait(false);
         entity.Payload = JsonSerializer.Serialize(next, DefaultJson);
         await _db.SaveChangesAsync(ct).ConfigureAwait(false);

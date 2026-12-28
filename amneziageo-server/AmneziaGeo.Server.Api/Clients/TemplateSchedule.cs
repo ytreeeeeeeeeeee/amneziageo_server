@@ -15,7 +15,7 @@ public sealed class TemplateSchedule : BackgroundService
 
     private static readonly TimeSpan FirstRun = TimeSpan.FromMinutes(3);
 
-    private static readonly TimeSpan Between = TimeSpan.FromHours(1);
+    internal static readonly TimeSpan Between = TimeSpan.FromHours(1);
 
     private readonly Channel<bool> _bell = Channel.CreateBounded<bool>(
         new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropWrite });

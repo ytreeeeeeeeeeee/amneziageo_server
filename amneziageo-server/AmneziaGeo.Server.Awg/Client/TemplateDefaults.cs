@@ -29,6 +29,8 @@ public static class TemplateDefaults
     /// </summary>
     public const string StandIns = "198.19.0.0/16";
 
+    public const bool RouteByName = true;
+
     /// <summary>
     /// The packet size.
     /// </summary>
@@ -50,6 +52,7 @@ public static class TemplateDefaults
     public static ClientTemplate Fresh() => new()
     {
         Name = Name,
+        StandIns = RouteByName,
         AllowedIps = [AnyFour, AnySix],
         Dns = [.. Dns],
         DnsMode = DnsChoice.Own,

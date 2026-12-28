@@ -1,6 +1,6 @@
+import { RequestProblem } from "@/components/RequestProblem"
 import { useState } from "react"
 import { useNavigate } from "react-router-dom"
-import { complaint } from "@/api/auth"
 import { scopes } from "@/api/scopes"
 import { draftOf, useChangeDefaultTemplate, useDefaultTemplate, useRefreshDefaultTemplate, useResetDefaultTemplate } from "@/api/templates"
 import { Dialog } from "@/components/Dialog"
@@ -29,7 +29,7 @@ export function DefaultTemplate() {
   useTail([{ label: t("clients.noTemplate") }])
 
   if (held === undefined) {
-    return <div className="mt-4 text-sm text-muted">{defaults.error === null ? t("templates.loading") : t(complaint(defaults.error))}</div>
+    return <div className="mt-4 text-sm text-muted">{defaults.error === null ? t("templates.loading") : <RequestProblem error={defaults.error} />}</div>
   }
 
   return (
@@ -60,7 +60,7 @@ export function DefaultTemplate() {
             }} className={primary}>{t("templates.reset")}</button>
           </>}
         >
-          {reset.error !== null && <div className="text-alarm">{t(complaint(reset.error))}</div>}
+          {reset.error !== null && <div className="text-alarm"><RequestProblem error={reset.error} /></div>}
         </Dialog>
       )}
     </div>

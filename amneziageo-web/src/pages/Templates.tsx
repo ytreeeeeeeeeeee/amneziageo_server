@@ -1,5 +1,5 @@
+import { RequestProblem } from "@/components/RequestProblem"
 import { Link, useNavigate, useSearchParams } from "react-router-dom"
-import { complaint } from "@/api/auth"
 import { findingsOf, useDnsConflicts } from "@/api/dns"
 import { useFailure } from "@/api/failure"
 import { usePresets } from "@/api/presets"
@@ -27,7 +27,7 @@ export function Templates() {
   const failed = useFailure(templates)
   const defaults = useTemplateDefaults().data
   const may = holds(user, scopes.manageClients)
-  const report = useDnsConflicts().data
+  const { data: report, isFetching: checkingDns } = useDnsConflicts()
   const presets = usePresets().data ?? []
   const find = params.get("find") ?? ""
   const preset = params.get("preset") ?? ""
@@ -77,7 +77,7 @@ export function Templates() {
           <div className="px-4 py-6 text-sm text-muted">{t("templates.loading")}</div>
         )}
         {failed !== null && (
-          <div className={all.length === 0 ? alarmLine : alarmBar}>{t(complaint(failed))}</div>
+          <div className={all.length === 0 ? alarmLine : alarmBar}><RequestProblem error={failed} /></div>
         )}
         {templates.isSuccess && all.length === 0 && plain === null && (
           <div className="px-4 py-6 text-sm text-muted">{t("templates.empty")}</div>
@@ -129,7 +129,7 @@ export function Templates() {
                       <span className="truncate">{one.name}</span>
                     )}
                     {one.id >= 0 && (
-                      <DnsMark findings={findingsOf(report, "template", one.id)} view="template" members={one.clientIds} />
+                      <DnsMark checking={checkingDns} findings={findingsOf(report, "template", one.id)} view="template" members={one.clientIds} />
                     )}
                   </span>
                 ),

@@ -1,6 +1,10 @@
+import { useIsMutating } from "@tanstack/react-query"
+import { ValidationMessage } from "@/components/FormValidation"
+import { FormFooter } from "@/components/FormFooter"
+import { RequestProblem } from "@/components/RequestProblem"
+import { CheckSpinner } from "@/components/CheckSpinner"
 import { useState } from "react"
-import { useNavigate } from "react-router-dom"
-import { EditorClose, useEditorExit } from "@/components/EditorExit"
+import { useEditorExit } from "@/components/EditorExit"
 import { complaint, reason } from "@/api/auth"
 import {
   address,
@@ -11,14 +15,20 @@ import {
   useClientUpdates,
   useSaveClientUpdates,
 } from "@/api/clientUpdates"
-import type { ClientUpdateDraft, ClientUpdates as Settings } from "@/api/clientUpdates"
+import type { ClientUpdateDraft, ClientUpdateSource, ClientUpdates as Settings } from "@/api/clientUpdates"
+import { useEmbedded } from "@/api/components"
 import { useConfigs } from "@/api/configs"
 import { useFailure } from "@/api/failure"
 import { scopes } from "@/api/scopes"
+import { AdminDetails } from "@/components/AdminDetails"
+import { ReleaseStorage } from "@/components/ReleaseStorage"
 import { ReleaseList } from "@/components/ReleaseList"
-import { Count, Flag, Line, Part, Regenerate, Shown, Switch } from "@/components/fields"
+import { useReleaseSync } from "@/api/releaseSync"
+import { SyncSettings } from "@/components/ReleaseSync"
+import { DownloadToken } from "@/components/ReleaseToken"
+import { Count, Flag, Line, Part, Regenerate, Shown } from "@/components/fields"
 import { socketFault } from "@/components/ports"
-import { footer, label, note, primary, secondary } from "@/components/styles"
+import { label, primary, secondary, tool } from "@/components/styles"
 import { bytes } from "@/format"
 import { useText } from "@/i18n"
 import type { TextKey } from "@/i18n"
@@ -37,7 +47,7 @@ export function ClientUpdates() {
 
   if (updates.data === undefined) {
     return failed !== null ? (
-      <div className="mt-4 text-sm text-alarm">{t(complaint(failed))}</div>
+      <div className="mt-4 text-sm text-alarm"><RequestProblem error={failed} /></div>
     ) : (
       <div className="mt-4 text-sm text-muted">{t("page.loading")}</div>
     )
@@ -48,28 +58,39 @@ export function ClientUpdates() {
 
 function Editor({ settings, may }: { settings: Settings; may: boolean }) {
   const t = useText()
+  const user = useAppSelector((s) => s.auth.user)
   const dispatch = useAppDispatch()
-  const navigate = useNavigate()
   const kept = useAppSelector((s) => s.drafts.clientUpdates)
   const [fault, setFault] = useState<TextKey | null>(null)
   const [copied, setCopied] = useState(false)
   const save = useSaveClientUpdates()
   const check = useCheckClientUpdates()
+  const sync = useReleaseSync()
+  const syncDisabled = !may || kept !== null || save.isPending
   const saved = draftOf(settings)
-  const draft = kept ?? saved
+  const switching = useIsMutating({ mutationKey: ["power", "updates"] }) > 0
+  const draft = kept ? { ...kept, isEnabled: saved.isEnabled } : saved
   const owned = draft.source === own
-  const configs = useConfigs().data ?? []
+  const vpn = useEmbedded()("amnezia") && holds(user, scopes.readState)
+  const configs = useConfigs(vpn).data ?? []
   const port = draft.port > 0 ? draft.port : settings.panelPort
   const socket =
-    draft.isEnabled && owned ? socketFault(t, configs, port === settings.panelPort ? null : port, draft.path) : ""
-  const tokenMissing = !owned && saved.source !== address && draft.token.length === 0
+    draft.isEnabled && owned ? socketFault(t, vpn ? configs : [], port === settings.panelPort ? null : port, draft.path) : ""
+  const sameService = saved.source === address && saved.address.replace(/\/+$/, "") === draft.address.replace(/\/+$/, "")
+  const tokenMissing = !owned && !sameService && draft.token.length === 0
   const refused = fault ?? (kept === null && settings.fault.length > 0 ? reason(settings.fault) : null)
   const live = kept === null && settings.isEnabled
+  const problem = refused === "error.updatesDirectory" ? "clientUpdates.storageAdmin"
+    : refused === "error.updatesFailed" ? "clientUpdates.startAdmin" : null
 
   function set(change: Partial<ClientUpdateDraft>) {
     const next = { ...draft, ...change }
     dispatch(clientUpdatesDrafted(same(next, saved) ? null : next))
     setCopied(false)
+  }
+
+  function updateSource(index: number, change: Partial<ClientUpdateSource>) {
+    set({ additionalSources: draft.additionalSources.map((source, i) => i === index ? { ...source, ...change } : source) })
   }
 
   // Takes the source and the token that goes with it: the token of a store of the panel is not handed to a service.
@@ -105,18 +126,8 @@ function Editor({ settings, may }: { settings: Settings; may: boolean }) {
 
   return (
     <div className="mt-4 flex flex-col gap-4">
-      <EditorClose onClose={() => navigate("/settings")} pending={save.isPending} />
       {prompt}
       <Part title={t("clientUpdates.partServing")}>
-        <div className="sm:col-span-2">
-          <Switch
-            id="client-updates-enabled"
-            caption={t("clientUpdates.enabled")}
-            value={draft.isEnabled}
-            onChange={(isEnabled) => set({ isEnabled })}
-          />
-        </div>
-
         <div className="sm:col-span-2">
           <div className={label}>{t("clientUpdates.source")}</div>
           <div className="mt-1.5 flex flex-wrap gap-5">
@@ -147,7 +158,7 @@ function Editor({ settings, may }: { settings: Settings; may: boolean }) {
               placeholder={settings.defaultDirectory}
               onChange={(directory) => set({ directory })}
             />
-            {live && settings.source === own && <StoreLine settings={settings} />}
+            {live && settings.status && !problem && <ReleaseStorage status={settings.status} />}
           </div>
 
           <Count
@@ -185,13 +196,22 @@ function Editor({ settings, may }: { settings: Settings; may: boolean }) {
             </div>
           </div>
 
+          <DownloadToken sync={sync} disabled={syncDisabled} />
+
           {draft.path.length > 0 && (
-            <Shown id="client-updates-url" caption={t("clientUpdates.url")} value={urlOf(port, draft.path)} wide />
+            <Shown id="client-updates-url" caption={t("clientUpdates.url")} value={urlOf(port, draft.path)} disabled={draft.linkedOnly} wide />
           )}
 
-          <div className="sm:col-span-2">
+          <div className="flex flex-wrap gap-4 sm:col-span-2">
+            <Flag
+              id="client-updates-linked-only"
+              caption={t("clientUpdates.linkedOnly")}
+              value={draft.linkedOnly}
+              onChange={(linkedOnly) => set({ linkedOnly })}
+            />
             <Flag
               id="client-updates-default"
+              disabled={draft.linkedOnly}
               caption={t("clientUpdates.default")}
               value={draft.default}
               onChange={(value) => set({ default: value })}
@@ -205,7 +225,7 @@ function Editor({ settings, may }: { settings: Settings; may: boolean }) {
             caption={t("clientUpdates.serviceAddress")}
             value={draft.address}
             placeholder="https://updates.example.net/"
-            onChange={(value) => set({ address: value.trim() })}
+            onChange={(value) => set({ address: value.trim(), token: "" })}
             wide
           />
 
@@ -213,21 +233,24 @@ function Editor({ settings, may }: { settings: Settings; may: boolean }) {
             id="client-updates-service-token"
             caption={t("clientUpdates.token")}
             value={draft.token}
-            placeholder={saved.source === address ? "••••••••" : ""}
+            password
+            placeholder={sameService ? "••••••••" : ""}
             onChange={(token) => set({ token: token.trim() })}
-            fault={tokenMissing && draft.address.length > 0 ? t("clientUpdates.tokenNeeded") : ""}
+            fault={tokenMissing ? t("clientUpdates.tokenNeeded") : ""}
           />
 
           <div className="flex flex-wrap items-end gap-3 pb-0.5">
             <button
               type="button"
               className={secondary}
-              disabled={!live || settings.source !== address || check.isPending}
-              onClick={() => void check.mutateAsync()}
+              disabled={!may || !live || settings.source !== address || check.isPending}
+              onClick={() => check.mutate()}
             >
               {check.isPending ? t("clientUpdates.checking") : t("clientUpdates.check")}
             </button>
-            {live && settings.source === address && <ServiceLine settings={settings} />}
+            {live && settings.source === address && (check.isError
+              ? <div role="alert" className="text-sm text-alarm"><RequestProblem error={check.error} /></div>
+              : <ServiceLine settings={settings} checking={check.isPending || save.isPending} />)}
           </div>
 
           <div className="sm:col-span-2">
@@ -241,10 +264,50 @@ function Editor({ settings, may }: { settings: Settings; may: boolean }) {
         </Part>
       )}
 
+      <SyncSettings sync={sync} disabled={syncDisabled} />
+
+      <Part title={t("clientUpdates.additionalSources")}>
+        <fieldset disabled={owned && draft.linkedOnly} className="flex min-w-0 flex-col gap-3 sm:col-span-2">
+          {draft.additionalSources.map((source, index) => (
+            <div key={index} className="grid gap-3 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
+              <Line
+                id={`client-updates-extra-url-${index}`}
+                caption={t("clientUpdates.serviceAddress")}
+                placeholder="https://updates.example.net/"
+                value={source.url}
+                onChange={(url) => updateSource(index, { url })}
+              />
+              <Line
+                id={`client-updates-extra-pin-${index}`}
+                caption={t("clientUpdates.sourcePin")}
+                value={source.pin}
+                onChange={(pin) => updateSource(index, { pin })}
+              />
+              <button
+                type="button"
+                className={tool}
+                disabled={!may || save.isPending}
+                onClick={() => set({ additionalSources: draft.additionalSources.filter((_, i) => i !== index) })}
+              >
+                {t("clientUpdates.removeSource")}
+              </button>
+            </div>
+          ))}
+          <button
+            type="button"
+            className={`${tool} self-start`}
+            disabled={!may || save.isPending || draft.additionalSources.length >= 16}
+            onClick={() => set({ additionalSources: [...draft.additionalSources, { url: "", pin: "" }] })}
+          >
+            {t("clientUpdates.addSource")}
+          </button>
+        </fieldset>
+      </Part>
+
       {refused !== null && (
-        <div className="text-sm text-alarm">
-          {t(refused)}
-          {kept === null && settings.detail.length > 0 && <span className="text-muted"> ({settings.detail})</span>}
+        <div role="alert" className="text-sm text-alarm">
+          <ValidationMessage>{t(refused)}</ValidationMessage>
+          {problem && <AdminDetails text={t(problem)} />}
         </div>
       )}
 
@@ -254,53 +317,42 @@ function Editor({ settings, may }: { settings: Settings; may: boolean }) {
         </div>
       )}
 
-      <div className={footer}>
+      <FormFooter>
         <button type="button" className={secondary} disabled={kept === null || save.isPending} onClick={drop}>
           {t("settings.cancel")}
         </button>
         <button
           type="button"
           className={primary}
-          disabled={!may || kept === null || save.isPending || socket.length > 0 || tokenMissing}
+          disabled={!may || switching || kept === null || save.isPending || socket.length > 0 || tokenMissing}
           onClick={() => void keep()}
         >
           {t("settings.save")}
         </button>
-      </div>
-    </div>
-  )
-}
-
-// The room and the access of the directory of the store of the panel.
-function StoreLine({ settings }: { settings: Settings }) {
-  const t = useText()
-  const status = settings.status
-  if (status === null) {
-    return null
-  }
-
-  if (!status.writable) {
-    return <div className="mt-1 text-xs text-alarm">{`✗ ${status.fault}`}</div>
-  }
-
-  return (
-    <div className={note}>
-      {`${t("clientUpdates.free", { size: bytes(t, status.freeBytes) })} · `}
-      <span className="text-good">✓</span>
-      {` ${t("clientUpdates.writable")}`}
+      </FormFooter>
     </div>
   )
 }
 
 // Whether the service apart answered when it was last asked, and what it holds.
-function ServiceLine({ settings }: { settings: Settings }) {
+function ServiceLine({ settings, checking }: { settings: Settings; checking: boolean }) {
   const t = useText()
   if (settings.addressFault.length > 0) {
-    return <span className="pb-2 text-sm text-alarm">{`✗ ${t("clientUpdates.silent", { why: settings.addressFault })}`}</span>
+    const denied = settings.addressFault === "the service did not take the token"
+    return (
+      <div role="alert" className="min-w-0 pb-2 text-sm text-alarm">
+        <ValidationMessage>{t(denied ? "clientUpdates.denied" : "clientUpdates.silent")}</ValidationMessage> {checking && <CheckSpinner />}
+        {!denied && <AdminDetails text={t("clientUpdates.remoteAdmin")} />}
+      </div>
+    )
   }
 
   if (settings.status === null) {
     return null
+  }
+
+  if (!settings.status.writable) {
+    return <ReleaseStorage status={settings.status} />
   }
 
   return (

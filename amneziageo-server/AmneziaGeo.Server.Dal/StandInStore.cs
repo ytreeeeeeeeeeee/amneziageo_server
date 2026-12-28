@@ -44,6 +44,7 @@ public sealed class StandInStore
             Address = one.Address.ToString(),
             Real = one.Real?.ToString() ?? string.Empty,
             SeenUtc = one.Seen,
+            ExpiresUtc = one.Until,
         }));
         await _db.SaveChangesAsync(ct).ConfigureAwait(false);
     }
@@ -57,6 +58,6 @@ public sealed class StandInStore
 
         var real = IPAddress.TryParse(row.Real, out var found) ? found : null;
 
-        return new DnsStandIn(row.Name, address, real, row.SeenUtc, row.Scope);
+        return new DnsStandIn(row.Name, address, real, row.SeenUtc, row.Scope, row.ExpiresUtc);
     }
 }

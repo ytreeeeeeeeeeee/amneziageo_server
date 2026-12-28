@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
-# Builds the panel into a package a server takes as it is, whole or its web interface alone; beside a whole package
-# lie its files packed one by one and their list. With --updates it builds the client updates server with its web
-# interface into a package of its own. VERSION names the version of the build, RUNTIME the platform it runs on.
+# Packages the panel, its web interface, or a standalone service. VERSION and RUNTIME select the version and platform.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 version=${VERSION:-}
 runtime=${RUNTIME:-linux-x64}
+channel=${RELEASE_CHANNEL:-}
 kind=whole
 case ${1:-} in
   --ui)
@@ -21,12 +20,22 @@ case ${1:-} in
     kind=updates
     shift
     ;;
+  --subscriptions)
+    kind=subscriptions
+    shift
+    ;;
+  --configs)
+    kind=configs
+    shift
+    ;;
 esac
 
 case $kind in
   ui) out=${1:-$root/out/amneziageo-web} ;;
   proxy) out=${1:-$root/out/amneziageo-proxy} ;;
   updates) out=${1:-$root/out/amneziageo-updates} ;;
+  subscriptions) out=${1:-$root/out/amneziageo-subscriptions} ;;
+  configs) out=${1:-$root/out/amneziageo-configs} ;;
   *) out=${1:-$root/out/amneziageo-server} ;;
 esac
 
@@ -53,9 +62,14 @@ pack() {
   rm -f "$piece"
 }
 
-commit=$(git -C "$root" rev-parse --short HEAD 2>/dev/null || echo local)
-if [ -n "$(git -C "$root" status --porcelain 2>/dev/null || true)" ]; then
-  commit=$commit-dirty
+if [ -n "${SOURCE_COMMIT:-}" ]; then
+  [[ $SOURCE_COMMIT =~ ^[0-9a-f]{40}$ ]]
+  commit=${SOURCE_COMMIT:0:7}
+else
+  commit=$(git -C "$root" rev-parse --short HEAD 2>/dev/null || echo local)
+  if [ -n "$(git -C "$root" status --porcelain 2>/dev/null || true)" ]; then
+    commit=$commit-dirty
+  fi
 fi
 
 # Fingerprints the sources of the server, so a web interface knows the server it was built for.
@@ -84,7 +98,7 @@ if [ "$kind" = updates ]; then
     --runtime "$runtime" \
     --self-contained true \
     --nologo \
-    ${version:+-p:Version=$version} \
+    ${version:+-p:Version=$version} -p:ReleaseChannel="$channel" \
     --output "$out"
   printf '%s\n' "${version:-$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' "$root/Directory.Build.props")}" > "$out/version"
   install -m 755 "$root/deploy/updates-install.sh" "$out/install.sh"
@@ -95,9 +109,28 @@ if [ "$kind" = updates ]; then
   exit 0
 fi
 
+if [ "$kind" = subscriptions ] || [ "$kind" = configs ]; then
+  dotnet publish "$root/amneziageo-server/AmneziaGeo.Server.${kind^}.Host" \
+    --configuration Release \
+    --runtime "$runtime" \
+    --self-contained true \
+    --nologo \
+    ${version:+-p:Version=$version} -p:ReleaseChannel="$channel" \
+    --output "$out"
+  if [ "$kind" = subscriptions ]; then
+    npm --prefix "$root/amneziageo-web" run build:subscriptions -- --outDir "$(cd "$out" && pwd)/wwwroot"
+  fi
+  printf '%s\n' "${version:-$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' "$root/Directory.Build.props")}" > "$out/version"
+  install -m 755 "$root/deploy/components-native.sh" "$out/install.sh"
+  install -m 644 "$root/deploy/components-settings.sh" "$root/deploy/amneziageo-$kind.service" "$out/"
+  tar --owner=0 --group=0 --numeric-owner -czf "$out.tar.gz" -C "$(dirname "$out")" "$(basename "$out")"
+  echo "$(cat "$out/release") $(du -sh "$out.tar.gz" | cut -f1) $out.tar.gz"
+  exit 0
+fi
+
 if [ "$kind" = proxy ]; then
   dotnet publish "$root/amneziageo-server/AmneziaGeo.Server.Proxy.Host" --configuration Release --runtime "$runtime" \
-    --self-contained true --nologo -p:StaticWebAssetsEnabled=false ${version:+-p:Version=$version} --output "$out"
+    --self-contained true --nologo -p:StaticWebAssetsEnabled=false ${version:+-p:Version=$version} -p:ReleaseChannel="$channel" --output "$out"
   bash "$root/deploy/build-proxy-tools.sh" "$runtime" "$out"
   install -m 755 "$root/deploy/proxy-install.sh" "$out/install.sh"
   install -m 755 "$root/deploy/proxy-install.sh" "$out/proxy-install.sh"
@@ -118,13 +151,14 @@ chmod +x "$out/install.sh"
 if [ "$kind" = ui ]; then
   cp -a "$root/amneziageo-server/AmneziaGeo.Server.Api/wwwroot" "$out/wwwroot"
 else
+  printf '%s\n' "${version:-$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' "$root/Directory.Build.props")}" > "$out/version"
   for project in Api Cli Proxy.Host; do
     dotnet publish "$root/amneziageo-server/AmneziaGeo.Server.$project" \
       --configuration Release \
       --runtime "$runtime" \
       --self-contained true \
       --nologo \
-      ${version:+-p:Version=$version} \
+      ${version:+-p:Version=$version} -p:ReleaseChannel="$channel" \
       --output "$out/publish"
   done
 

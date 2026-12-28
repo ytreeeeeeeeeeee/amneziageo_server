@@ -58,7 +58,7 @@ public sealed class InterfaceReads : IAwgDevices
         if (device is not null && _udp is not null)
         {
             device = device with { Peers = device.Peers.Select(one => one.Endpoint is { } endpoint
-                ? one with { Endpoint = _udp.Resolve(endpoint) ?? endpoint } : one).ToArray() };
+                ? one with { Endpoint = _udp.Resolve(endpoint, name) ?? endpoint } : one).ToArray() };
         }
         lock (_sync)
         {

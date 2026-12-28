@@ -68,6 +68,7 @@ public sealed record ConfigResponse(
     bool UdpPrivate = false,
     bool HasPresharedKey = false,
     string Ipv6AutoAddress = "",
+    InboundAccessPolicy? InboundAccess = null,
     ConfigSubnetOverlap? SubnetOverlap = null);
 
 /// <summary>
@@ -104,7 +105,8 @@ public sealed record ConfigRequest(
     string? ExpectedRevision = null,
     string? ExpectedDraftRevision = null,
     string? ExpectedClientsRevision = null,
-    string? Ipv6AutoAddress = null);
+    string? Ipv6AutoAddress = null,
+    InboundAccessPolicy? InboundAccess = null);
 
 /// <summary>
 /// What a request to turn an endpoint on or off carries.
@@ -174,7 +176,8 @@ public static class ConfigAnswers
         config.RequireUpdate,
         config.UdpPrivate,
         config.PresharedKey.Length > 0,
-        config.Ipv6AutoAddress);
+        config.Ipv6AutoAddress,
+        config.InboundAccess);
 
     /// <summary>
     /// Describes the obfuscation of an endpoint as the interface reads it.
@@ -231,7 +234,8 @@ public static class ConfigAnswers
         RequireUpdate = request.RequireUpdate ?? held?.RequireUpdate ?? false,
         Nat = request.Nat ?? true,
         Opened = request.Opened ?? held?.Opened ?? false,
-        Inbound = InboundName.Read(request.Inbound, ClientInbound.Off),
+        Inbound = InboundName.Read(request.Inbound, held?.Inbound ?? ClientInbound.Off),
+        InboundAccess = request.InboundAccess ?? held?.InboundAccess,
         WebSocket = request.WebSocket ?? held?.WebSocket ?? false,
             ServicesPort = request.ServicesPort ?? held?.ServicesPort ?? 0,
         WebSocketPath = (request.WebSocketPath ?? held?.WebSocketPath ?? string.Empty).Trim().Trim('/'),
@@ -280,9 +284,9 @@ public static class ConfigAnswers
 
     internal static string? Profile(ObfuscationBody? body) => body?.CpsProfile switch
     {
-        QuicSignature.Profile when !string.IsNullOrWhiteSpace(body.I1)
+        string name when CpsProfiles.Matches(name, body.I1)
             && string.IsNullOrWhiteSpace(body.I2) && string.IsNullOrWhiteSpace(body.I3)
-            && string.IsNullOrWhiteSpace(body.I4) && string.IsNullOrWhiteSpace(body.I5) => QuicSignature.Profile,
+            && string.IsNullOrWhiteSpace(body.I4) && string.IsNullOrWhiteSpace(body.I5) => name,
         "custom" when !string.IsNullOrWhiteSpace(body.I1) || !string.IsNullOrWhiteSpace(body.I2)
             || !string.IsNullOrWhiteSpace(body.I3) || !string.IsNullOrWhiteSpace(body.I4)
             || !string.IsNullOrWhiteSpace(body.I5) => "custom",

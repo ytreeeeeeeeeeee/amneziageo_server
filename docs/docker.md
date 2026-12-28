@@ -3,12 +3,21 @@
 For a declarative installation from an image without the host installer, use [Docker Compose installation](compose.md)
 or the [Russian guide](ru/compose.md). The existing source-build workflow below remains supported.
 
+See [Checking the next boot](install.md#checking-the-next-boot) for kernel and AmneziaWG diagnostics, host commands and recovery.
+
 The panel goes on a server in one of two ways: as a package the host keeps under `/opt/amneziageo-server`, see
 [install.md](install.md), or as a container. Both do the same job. The container runs in the network of the
 host, so the interfaces of the endpoints, the rules of the firewall and the ports the panel opens are those of
 the host, as with the package. A guide in Russian that takes a bare Debian 12 to a panel in a container, step by
 step, is [ru/install-debian12-docker.md](ru/install-debian12-docker.md). The script `amneziageo-server` puts the
 container on a bare host as well, see [The menu](#the-menu).
+
+## Standalone components
+
+Use the [component installer](install.md#install-standalone-components) with `kind=docker` to run any
+combination of updates, subscriptions and configurations servers. Each role has its own Compose project in
+`/opt/amneziageo-<role>`, settings in `/etc/amneziageo-<role>` and data in `/var/lib/amneziageo-<role>`.
+These projects need Docker and Compose on the host. They can run without the panel or an AmneziaWG interface.
 
 ## What the host carries
 

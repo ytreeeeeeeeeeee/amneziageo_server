@@ -3,6 +3,9 @@ import type { ReactNode } from "react"
 import { Link, useLocation } from "react-router-dom"
 import { Held } from "@/components/crumbs"
 import type { Crumb } from "@/components/crumbs"
+import { scopes } from "@/api/scopes"
+import { holds } from "@/store/authSlice"
+import { useAppSelector } from "@/store/hooks"
 import { useText } from "@/i18n"
 import { useAbove, wideQuery } from "@/theme/width"
 
@@ -19,7 +22,8 @@ export function Crumbs() {
   const { head, tail } = useContext(Held)
   const { pathname } = useLocation()
   const wide = useAbove(wideQuery)
-  const home: Crumb[] = pathname === "/" ? [] : [{ label: t("nav.overview"), to: "/" }]
+  const overview = useAppSelector((s) => holds(s.auth.user, scopes.readState))
+  const home: Crumb[] = pathname === "/" || !overview ? [] : [{ label: t("nav.overview"), to: "/" }]
   const items = [...home, ...head, ...tail]
   const inSettings = head[0]?.to === "/settings"
   const shown = wide || items.length < 3 ? items : items.slice(inSettings ? 1 : -2)

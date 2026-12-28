@@ -13,7 +13,8 @@ file of a client takes, see [templates.md](templates.md).
 The part `Clients` of the settings starts with the clients of the endpoint, each a link to the client, and `New
 client` opens the form of a new client on the endpoint. They are not added or taken off there: the endpoint of a
 client does not change after it is added. The number of clients in the list leads to the list of those clients,
-and the page that removes an endpoint names the clients that go with it.
+and the removal prompt in the form footer lists the affected clients and rules. Review them before confirming.
+Cancel to keep the interface and return to the same form.
 
 The part `Routing` names the rules that match by the interface and, under `For any interface`, the rules that name
 none; a rule is added and taken off there the way the settings of a client do it, see [clients.md](clients.md).
@@ -57,7 +58,7 @@ export or its AmneziaGeo `vpn://` link. See [clients.md](clients.md).
 | `GET /api/configs/{id}` | `state:read` |
 | `GET /api/configs/draft?name=` | `interfaces:write` |
 | `POST /api/configs/keys` | `interfaces:write` |
-| `POST /api/configs/cps/quic` | `interfaces:write` |
+| `POST /api/configs/cps/{profile}` | `interfaces:write` |
 | `POST /api/configs/preshared` | `interfaces:write` |
 | `POST /api/configs/import` | `interfaces:write` |
 | `POST /api/configs` | `interfaces:write` |
@@ -110,12 +111,30 @@ setting leaves the kernel its own default, and the client takes the same lines t
 
 ## Signature packet profiles
 
-In **Obfuscation**, choose **Do not use** to clear the signature packets, **QUIC** to
-generate a QUIC Initial signature, or **Custom** to edit `I1` through `I5`.
-QUIC is selected by default for a fresh AmneziaWG interface. Existing and imported
+Open **Obfuscation → Signature packet profile** on an AmneziaWG interface or a linked
+AmneziaWG server. The selected profile controls the packets sent before a handshake.
+
+| Choice | Effect |
+|---|---|
+| **Do not use** | Clears `I1` through `I5`. |
+| **QUIC** | Generates a QUIC Initial signature. This is the default for new AmneziaWG interfaces. |
+| **STUN** | Uses a STUN Binding request signature. |
+| **SIP/UDP** | Uses a SIP OPTIONS signature with fresh transaction identifiers. |
+| **DNS** | Uses a DNS query signature. The DNS servers configured for the tunnel stay the same. |
+| **Custom** | Lets you edit `I1` through `I5` individually. |
+
+Each preset fills `I1` and clears `I2` through `I5`. DNS and STUN use a random-byte tag
+to generate a transaction ID each time the packet is sent. The packet goes to the VPN
+endpoint. No separate DNS, STUN or SIP service is required.
+
+If you switch from **Custom** to a preset and back before saving, the panel restores
+your manual entries. It also keeps the previous sequence if generation fails. Existing and imported
 configurations with packets and no saved profile open as **Custom** with their
-values. Choosing another profile does not change the remaining obfuscation
-settings, keys, or the tunnel MTU.
+values. Choosing a profile leaves the remaining obfuscation settings, keys and MTU
+unchanged.
+
+The API returns the `I1` description for `POST /api/configs/cps/{profile}`. Use
+`quic`, `stun`, `sip` or `dns` for `{profile}`. Save the interface to apply the choice.
 
 The QUIC profile emits a 1200-byte UDP datagram before the AmneziaWG handshake.
 It does not establish a QUIC session. Its size is separate from the MTU inside
@@ -129,7 +148,7 @@ carry the original `I1`–`I5` parameters.
 ## A fresh configuration
 
 `GET /api/configs/draft` answers with settings that already hold together: port 51820 or the first one
-above it that nothing listens on, `10.8.0.1/24`, MTU 1400, keepalive 25, DNS `1.1.1.1` and `1.0.0.1`,
+above it that nothing listens on, a suggested private IPv4 /24, MTU 1400, keepalive 25, DNS `1.1.1.1` and `1.0.0.1`,
 AllowedIPs `0.0.0.0/0` and `::/0`, a fresh pair of keys and an obfuscation with Jc 1,
 Jmin 50, Jmax 1000, S1 to S3 from 15 to 149, S4 from 12 to 20, H1 to H4 from 5 up, all four different,
 and a header protection key of 32 bytes in base64. The smaller MTU leaves room for the hidden header and
@@ -141,6 +160,7 @@ New AWG endpoints show the engine's baseline settings explicitly: content paddin
 `120` seconds, rekey timeout `5` seconds, reject after `180` seconds, keepalive timeout `10` seconds,
 and `18` handshake attempts. These timings match the
 [pinned kernel defaults](https://github.com/bor-project/amneziawg-linux-kernel-module/blob/4569c4c67f3a57414969260cafbbd04694fbaae0/src/messages.h).
+
 New AWG endpoints also generate a QUIC Initial CPS signature in `I1`, with fresh connection identifiers,
 ClientHello values and a `ya.ru` server name. Its static prefix carries the ClientHello; a random-byte
 tag fills the remainder of the 1200-byte signature packet. `I2`–`I5` stay empty. The name belongs to the
@@ -208,7 +228,10 @@ the code into a phrase of its own language.
 | `bad-header-key` | the header protection key is not 32 bytes in base64 |
 | `bad-header-junk` | a header protection key comes with S1, S2, S3 or S4 below 12, which the kernel refuses |
 | `name-taken` | the panel already carries an endpoint under this name |
-| `port-taken` | another endpoint already listens on this UDP port |
+| `port-busy` | another process holds the UDP port |
+| `udp-identity-taken` | enabled interfaces sharing a UDP port must use different server keys |
+| `config-subnet-overlap` | a new IPv4 range overlaps a range on another enabled interface |
+| `tunnel-address-conflict` | a linked VPN tunnel address conflicts with a local interface address or a client range |
 | `bad-services-port` | the port of the services is outside 1 to 65535 |
 | `bad-websocket-path` | the path of the websocket takes letters the rules do not, see [services.md](services.md) |
 | `websocket-path-taken` | the websocket comes under the very path the panel or the subscriptions answer under on its TCP port |
@@ -216,9 +239,28 @@ the code into a phrase of its own language.
 | `bad-import` | the interface file carries no private key, or nothing at all |
 | `firewall-refused` | the firewall of the host refused to hold the ports open, answered with 409 by `POST /api/configs/{id}/open`; the endpoint keeps the switch on |
 
-`S1 + 56 == S2` is refused because it makes an initiation and a response the same size. Nothing keeps
-two endpoints from carrying the same address range: they meet only on the host, and the ranges of one
-are its own business.
+`S1 + 56 == S2` is refused because it makes an initiation and a response the same size.
+
+## Choosing a tunnel address
+
+The draft checks all configured interfaces, including disabled ones. It tries `10.8.0.1/24`,
+`10.8.1.1/24` and the remaining /24s in `10.8.0.0/16`, then the rest of `10.0.0.0/8`,
+`172.16.0.0/12` and `192.168.0.0/16`. If none fits, the address list is empty.
+Check the suggestion against the host's LAN and any routes outside the panel.
+
+When you create or enable an interface, or add an IPv4 range to an enabled interface, the API rejects
+overlap with another enabled interface. For example, `10.8.0.129/25` overlaps `10.8.0.1/24` even though
+the two addresses differ. A completed handshake can still leave replies going to the wrong interface.
+Existing conflicts appear in `subnetOverlap`. An edit that leaves the conflicting address unchanged
+does not by itself introduce a new overlap.
+
+A linked VPN tunnel also needs its own address. Its local tunnel IP cannot equal the address of an
+enabled interface or fall within the range assigned to an enabled client on an enabled interface.
+Re-enabling an interface checks its enabled clients as well. Check both IPv4 and IPv6 assignments.
+
+For either conflict, the interface API returns HTTP 409 with `error`, `message` and a `conflict`
+object containing `name`, `range`, `otherName` and `otherRange`. Change the conflicting assignment,
+review any client addresses and DNS settings affected by the change, then save again.
 
 ## Adding IPv6 to existing clients
 

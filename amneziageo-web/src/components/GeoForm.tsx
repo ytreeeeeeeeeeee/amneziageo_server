@@ -1,12 +1,12 @@
+import { FormFooter } from "@/components/FormFooter"
+import type { Removal } from "@/components/FormFooter"
 import { useState } from "react"
 import { EditorClose, useEditorExit } from "@/components/EditorExit"
 import type { EditorNavigation } from "@/components/EditorExit"
-import { complaint } from "@/api/auth"
 import type { GeoKind, GeoSourceDraft } from "@/api/geo"
 import { Line, Part, Switch } from "@/components/fields"
-import { danger, field, footer, label, primary, secondary } from "@/components/styles"
+import { field, label, primary, secondary } from "@/components/styles"
 import { useText } from "@/i18n"
-import type { TextKey } from "@/i18n"
 import { same } from "@/store/draftSlice"
 
 export function GeoForm({
@@ -16,7 +16,7 @@ export function GeoForm({
   onSave,
   onCancel,
   onClose,
-  onRemove,
+  removal,
 }: {
   start: GeoSourceDraft
   pending: boolean
@@ -24,7 +24,7 @@ export function GeoForm({
   onSave: (draft: GeoSourceDraft, leave: EditorNavigation) => void
   onCancel: () => void
   onClose: () => void
-  onRemove?: () => void
+  removal?: Removal
 }) {
   const t = useText()
   const [draft, setDraft] = useState(start)
@@ -49,7 +49,7 @@ export function GeoForm({
           />
         </div>
 
-        <Line id="geo-name" caption={t("geo.name")} value={draft.name} onChange={(name) => put({ name })} />
+        <Line id="geo-name" fault={edited && !draft.name ? t("error.interfaceNameEmpty") : ""} caption={t("geo.name")} value={draft.name} onChange={(name) => put({ name })} />
 
         <div>
           <label className={label} htmlFor="geo-kind">
@@ -66,19 +66,10 @@ export function GeoForm({
           </select>
         </div>
 
-        <Line id="geo-url" caption={t("geo.url")} value={draft.url} onChange={(url) => put({ url })} wide />
+        <Line id="geo-url" fault={edited && !draft.url ? t("validation.geoUrl") : ""} caption={t("geo.url")} value={draft.url} onChange={(url) => put({ url })} wide />
       </Part>
 
-      {error !== null && error !== undefined && (
-        <div className="text-sm text-alarm">{t(complaint(error) as TextKey)}</div>
-      )}
-
-      <div className={footer}>
-        {onRemove !== undefined && (
-          <button type="button" onClick={onRemove} className={`mr-auto ${danger}`}>
-            {t("geo.remove")}
-          </button>
-        )}
+      <FormFooter removal={removal} leave={leave} busy={pending} error={error}>
         <button type="button" onClick={onCancel} disabled={!edited || pending} className={secondary}>
           {t("geo.cancel")}
         </button>
@@ -90,7 +81,7 @@ export function GeoForm({
         >
           {pending ? t("geo.busy") : t("geo.save")}
         </button>
-      </div>
+      </FormFooter>
     </div>
   )
 }

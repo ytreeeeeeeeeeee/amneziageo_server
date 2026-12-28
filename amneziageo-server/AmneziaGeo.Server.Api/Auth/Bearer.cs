@@ -34,7 +34,8 @@ public sealed class BearerMiddleware
         if (header.StartsWith(Prefix, StringComparison.Ordinal))
         {
             var principal = await ReadAsync(context, header[Prefix.Length..].Trim()).ConfigureAwait(false);
-            if (principal is not null)
+            if (principal is not null && (principal.PasswordChangeId is null
+                || context.GetEndpoint()?.Metadata.GetMetadata<TemporaryLogin>() is not null))
             {
                 context.Items[Bearer.Item] = principal;
             }
@@ -132,3 +133,5 @@ public sealed record Failure(string Error, string Message);
 /// The right a route asks of its caller, empty when any caller will do.
 /// </summary>
 public sealed record CallerRequirement(string Scope);
+
+internal sealed class TemporaryLogin;

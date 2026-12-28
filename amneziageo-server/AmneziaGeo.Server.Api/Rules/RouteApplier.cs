@@ -1,6 +1,7 @@
 using System.Net.Sockets;
 using AmneziaGeo.Server.Api.Configs;
 using AmneziaGeo.Server.Api.Dns;
+using AmneziaGeo.Server.Api.Clients;
 using AmneziaGeo.Server.Awg.Device;
 using AmneziaGeo.Server.Dal;
 using AmneziaGeo.Server.Geo;
@@ -101,6 +102,8 @@ public sealed class RouteApplier
 
     private readonly ILogger<RouteApplier> _logger;
 
+    private readonly ClientRoutingUpdates? _routing;
+
     /// <summary>
     /// ctor
     /// </summary>
@@ -123,10 +126,12 @@ public sealed class RouteApplier
         TemplateStore templates,
         StandInBook book,
         IHostNetwork network,
-        ILogger<RouteApplier> logger)
+        ILogger<RouteApplier> logger,
+        ClientRoutingUpdates? routing = null)
     {
         _network = network;
         _logger = logger;
+        _routing = routing;
         _names = names;
         _templates = templates;
         _book = book;
@@ -233,6 +238,8 @@ public sealed class RouteApplier
         {
             await SettleAsync(ct).ConfigureAwait(false);
         }
+
+        _routing?.Refresh();
     }
 
     /// <summary>
@@ -248,6 +255,8 @@ public sealed class RouteApplier
         {
             await SettleAsync(ct).ConfigureAwait(false);
         }
+
+        _routing?.Refresh();
     }
 
     /// <summary>
@@ -290,7 +299,7 @@ public sealed class RouteApplier
     // Tells whether the resolver answers some clients with stand-in addresses.
     private async Task<bool> StandInsAsync(DnsSettings resolver, CancellationToken ct) =>
         resolver.IsEnabled
-        && (await _templates.EffectiveListAsync(ct).ConfigureAwait(false)).Any(template => template.StandIns);
+        && (await _templates.EffectiveListAsync(ct).ConfigureAwait(false)).Any(template => template.RoutesByName());
 
     private async Task<RoutePlan> ApplyHeldAsync(bool settle, CancellationToken ct)
     {
@@ -324,6 +333,7 @@ public sealed class RouteApplier
         }
 
         await GuardAsync(laid, ct).ConfigureAwait(false);
+        _routing?.Applied(laid);
 
         return laid;
     }

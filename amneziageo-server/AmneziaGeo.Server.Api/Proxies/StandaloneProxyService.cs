@@ -85,6 +85,7 @@ public sealed class StandaloneProxyService : IAsyncDisposable
                 await ProxyCatalog.WriteAsync(Path.Combine(_state, "status.json"), new
                 {
                     version = 1, updated = DateTimeOffset.UtcNow,
+                    catalog = ProxyExchange.Publish(_catalog, faults),
                     proxies = _catalog.Proxies.Select(one => new { one.Id, running = !faults.ContainsKey(one.Id), fault = faults.GetValueOrDefault(one.Id) ?? "" })
                         .Concat(_blocked.Select(one => new { Id = one.Key, running = false, fault = one.Value })),
                 }, ct).ConfigureAwait(false);

@@ -112,7 +112,7 @@ public static class RoutingFile
             && entry.Protocol == RouteProtocol.Any && entry.Rules.Count == 1
             && entry.Clients.Count == 0 && entry.Inbounds.Count == 0 && entry.Ports.Count == 0 && entry.SourcePorts.Count == 0
             && doc.Rules.Any(one => one.Name == entry.Rules[0] && !HasTargets(one.Targets)
-                && one.Profile is null && one.DnsMode is TrafficDnsMode.Default or TrafficDnsMode.Custom);
+                && one.Profile is null && one.DnsMode is TrafficDnsMode.Default or TrafficDnsMode.Custom or TrafficDnsMode.System);
     }
 
     private static bool HasTargets(IReadOnlyList<string>? targets) =>

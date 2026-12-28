@@ -105,12 +105,20 @@ class ComposePackageTests(unittest.TestCase):
             shutil.copy(ROOT / '.github' / 'scripts' / name, script / name)
         deploy = self.root / 'deploy'
         (deploy / 'amneziageo-server').write_text('release menu fixture')
+        helpers = ['components-settings.sh', 'components-docker.sh']
+        for name in helpers:
+            shutil.copy(ROOT / 'deploy' / name, deploy / name)
         release = self.root / 'release'
         release.mkdir()
+        images = {
+            role: f'ghcr.io/bor-project/amneziageo-{role}@sha256:{str(digit) * 64}'
+            for digit, role in enumerate(['updates', 'subscriptions', 'configs'], start=2)
+        }
         for arch in ['x64', 'arm64']:
             for suffix in ['tar.gz', 'files', 'pack']:
                 (release / f'amneziageo-server-1.2.3.4-linux-{arch}.{suffix}').write_text(arch + suffix)
-            (release / f'amneziageo-updates-1.2.3.4-linux-{arch}.tar.gz').write_text(arch)
+            for role in images:
+                (release / f'amneziageo-{role}-1.2.3.4-linux-{arch}.tar.gz').write_text(role + arch)
         key = pathlib.Path(self.folder.name) / 'signing.pem'
         subprocess.run(['openssl', 'genrsa', '-out', str(key), '2048'], check=True, capture_output=True)
         fake = self.root / 'fake-bin'
@@ -120,10 +128,9 @@ class ComposePackageTests(unittest.TestCase):
         gh.chmod(0o755)
         capture = self.root / 'gh-arguments.json'
         env = dict(os.environ, VERSION='1.2.3.4', RELEASE_TAG='v1.2.3.4-beta.2', CHANNEL='beta', SOURCE_COMMIT=self.commit,
-                   IMAGE=self.image, UPDATES_IMAGE='ghcr.io/bor-project/amneziageo-updates', DIGEST='sha256:' + '1' * 64,
-                   UPDATES_DIGEST='sha256:' + '2' * 64, SIGNING_KEY=key.read_text(), RUNNER_TEMP=str(self.root),
+                   IMAGE=self.image, DIGEST='sha256:' + '1' * 64, SIGNING_KEY=key.read_text(), RUNNER_TEMP=str(self.root),
                    GITHUB_REPOSITORY='bor-project/amneziageo_server', PATH=str(fake) + os.pathsep + os.environ['PATH'],
-                   GHCAPTURE_FILE=str(capture))
+                   GHCAPTURE_FILE=str(capture), **{f'{role.upper()}_IMAGE': image for role, image in images.items()})
         lines = (ROOT / '.github' / 'workflows' / 'release.yml').read_text().splitlines()
 
         def step(name):
@@ -151,6 +158,20 @@ class ComposePackageTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         arguments = json.loads(capture.read_text())
         self.assertIn(archive.name, arguments)
+        for role, image in images.items():
+            entry = manifest[role]
+            self.assertEqual(entry['image'], image)
+            self.assertEqual({item['arch'] for item in entry['packages']}, {'x64', 'arm64'})
+            for item in entry['packages']:
+                self.assertIn(item['name'], arguments)
+                expected = hashlib.sha256((release / item['name']).read_bytes()).hexdigest()
+                self.assertEqual(item['sha256'], expected)
+        installer = manifest['componentsInstaller']
+        self.assertEqual(installer['name'], 'components-docker.sh')
+        self.assertIn(installer['name'], arguments)
+        launcher = (release / installer['name']).read_bytes()
+        self.assertEqual(launcher, b'\n'.join((deploy / name).read_bytes() for name in helpers))
+        self.assertEqual(installer['sha256'], hashlib.sha256(launcher).hexdigest())
         self.assertIn('--prerelease', arguments)
         self.assertNotIn('compose-asset.json', arguments)
         self.assertNotIn('bootstrap.json', arguments)

@@ -1,4 +1,5 @@
 using AmneziaGeo.Server.Api.Auth;
+using AmneziaGeo.Server.Api.Status;
 using AmneziaGeo.Server.Auth;
 using AmneziaGeo.Server.Dal;
 using AmneziaGeo.Server.Routing.Dns;
@@ -17,7 +18,7 @@ public static class TrafficRuleEndpoints
         reading.MapGet("/", ListAsync);
         reading.MapGet("/dns-defaults", DnsDefaultsAsync);
         reading.MapGet("/{id:long}", FindAsync);
-        var writing = routes.MapGroup("/api/traffic-rules").RequireScope(Scopes.ManageRouting);
+        var writing = routes.MapGroup("/api/traffic-rules").RequireScope(Scopes.ManageRouting).Recheck(ServiceChanges.Routing);
         writing.MapGet("/draft", () => Results.Ok(new TrafficRule { Name = "addresses", DnsMode = TrafficDnsMode.Default }));
         writing.MapPost("/", AddAsync);
         writing.MapPost("/defaults", RestoreAsync);

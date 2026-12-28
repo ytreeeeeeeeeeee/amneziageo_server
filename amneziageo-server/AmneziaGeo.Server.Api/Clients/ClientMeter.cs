@@ -22,6 +22,8 @@ public sealed class ClientMeter : BackgroundService
 
     private static readonly TimeSpan WriteEvery = TimeSpan.FromSeconds(30);
 
+    private static readonly TimeSpan CheckBandwidthEvery = TimeSpan.FromSeconds(30);
+
     private readonly IServiceScopeFactory _scopes;
 
     private readonly IAwgDevices _devices;
@@ -64,6 +66,8 @@ public sealed class ClientMeter : BackgroundService
     private IReadOnlyList<ServerConfig> _endpoints = [];
 
     private IReadOnlyList<TunnelClient> _clients = [];
+
+    private Dictionary<long, TunnelClient[]> _clientsByEndpoint = [];
 
     private long? _seen;
 
@@ -146,6 +150,8 @@ public sealed class ClientMeter : BackgroundService
         {
             _endpoints = await services.GetRequiredService<ConfigStore>().ListAsync(ct).ConfigureAwait(false);
             _clients = await services.GetRequiredService<ClientStore>().ListAsync(ct).ConfigureAwait(false);
+            _clientsByEndpoint = _clients.GroupBy(client => client.ConfigId)
+                .ToDictionary(group => group.Key, group => group.ToArray());
             _templates = await services.GetRequiredService<TemplateStore>().EffectiveListAsync(ct).ConfigureAwait(false);
             _ledger.SetLimits(_clients, _templates);
             _seen = version;
@@ -240,40 +246,48 @@ public sealed class ClientMeter : BackgroundService
     {
         lock (_ledger.CounterGate)
         {
-            var readings = Read(_endpoints, _clients);
+            var readings = Read();
             _ledger.Observe(_clients, readings, now, _generations);
         }
     }
 
-    private List<TrafficReading> Read(IReadOnlyList<ServerConfig> endpoints, IReadOnlyList<TunnelClient> clients)
+    private List<TrafficReading> Read()
     {
         var readings = new List<TrafficReading>();
         _indexes.Clear();
-        foreach (var endpoint in endpoints.Where(one => one.IsEnabled))
+        foreach (var endpoint in _endpoints)
         {
-            var mine = new Dictionary<string, TunnelClient>(StringComparer.Ordinal);
-            foreach (var client in clients.Where(one => one.ConfigId == endpoint.Id))
-            {
-                mine.TryAdd(client.PublicKey, client);
-            }
-
-            if (mine.Count == 0 || Find(endpoint.Name) is not { } device)
+            if (!endpoint.IsEnabled || !_clientsByEndpoint.TryGetValue(endpoint.Id, out var clients)
+                || Find(endpoint.Name) is not { } device)
             {
                 continue;
             }
 
             _indexes[endpoint.Name] = device.Index;
-            foreach (var client in mine.Values.Where(client => !device.Peers.Any(peer => peer.PublicKey == client.PublicKey)))
+            var mine = new Dictionary<string, TunnelClient>(clients.Length, StringComparer.Ordinal);
+            foreach (var client in clients)
             {
-                _ledger.ForgetCounters(client.Id);
+                mine.TryAdd(client.PublicKey, client);
             }
 
+            var capacity = Math.Min(device.Peers.Count, mine.Count);
+            var matched = new HashSet<string>(capacity, StringComparer.Ordinal);
             foreach (var peer in device.Peers)
             {
                 if (mine.TryGetValue(peer.PublicKey, out var client))
                 {
-                    readings.Add(new TrafficReading(client.Id, peer.RxBytes, peer.TxBytes));
+                    matched.Add(peer.PublicKey);
+                    var reading = new TrafficReading(client.Id, peer.RxBytes, peer.TxBytes);
+                    readings.Add(reading);
                     _generations[client.Id] = Generation(device.Index, client.PublicKey);
+                }
+            }
+
+            foreach (var client in mine.Values)
+            {
+                if (!matched.Contains(client.PublicKey))
+                {
+                    _ledger.ForgetCounters(client.Id);
                 }
             }
         }
@@ -308,8 +322,9 @@ public sealed class ClientMeter : BackgroundService
 
         foreach (var endpoint in _endpoints)
         {
-            var mine = _clients.Where(client => client.ConfigId == endpoint.Id).ToArray();
-            await ShapeOneAsync(endpoint, mine, _indexes.GetValueOrDefault(endpoint.Name), false, ct).ConfigureAwait(false);
+            var mine = _clientsByEndpoint.GetValueOrDefault(endpoint.Id) ?? [];
+            var index = _indexes.GetValueOrDefault(endpoint.Name);
+            await ShapeOneAsync(endpoint, mine, index, false, ct).ConfigureAwait(false);
         }
 
         foreach (var name in _shaped.Keys.Where(name => !_endpoints.Any(endpoint => endpoint.Name == name)))
@@ -335,9 +350,19 @@ public sealed class ClientMeter : BackgroundService
             {
                 var device = Find(endpoint.Name);
                 index = device?.Index ?? 0;
+                var capacity = mine.Count > 0 ? device?.Peers.Count ?? 0 : 0;
+                var peers = new Dictionary<string, AwgPeer>(capacity, StringComparer.Ordinal);
+                if (device is not null && mine.Count > 0)
+                {
+                    foreach (var peer in device.Peers)
+                    {
+                        peers.TryAdd(peer.PublicKey, peer);
+                    }
+                }
+
                 foreach (var client in mine)
                 {
-                    var peer = device?.Peers.FirstOrDefault(peer => peer.PublicKey == client.PublicKey);
+                    var peer = peers.GetValueOrDefault(client.PublicKey);
                     var seen = peer is null ? default : new ClientUsage(peer.RxBytes, peer.TxBytes);
                     _ledger.Prime(client, seen, Generation(index, client.PublicKey));
                     if (peer is null)
@@ -359,31 +384,41 @@ public sealed class ClientMeter : BackgroundService
     }
 
     private async Task<BandwidthSync> ShapeOneAsync(
-        ServerConfig endpoint, IReadOnlyList<TunnelClient> mine, uint index, bool force, CancellationToken ct)
+        ServerConfig endpoint,
+        IReadOnlyList<TunnelClient> mine,
+        uint index,
+        bool force,
+        CancellationToken ct)
     {
         var shaped = new List<ClientBandwidth>();
-        foreach (var client in mine.Where(client => endpoint.IsEnabled && client.IsEnabled))
+        if (endpoint.IsEnabled)
         {
-            if (_ledger.Of(client).Limits is { } limits
-                && (limits.UploadBitsPerSecond > 0 || limits.DownloadBitsPerSecond > 0))
+            foreach (var client in mine)
             {
-                shaped.Add(new ClientBandwidth(client.Id, client.Address,
-                    limits.UploadBitsPerSecond, limits.DownloadBitsPerSecond));
+                if (client.IsEnabled && _ledger.Of(client).Limits is { } limits
+                    && (limits.UploadBitsPerSecond > 0 || limits.DownloadBitsPerSecond > 0))
+                {
+                    var bandwidth = new ClientBandwidth(client.Id, client.Address,
+                        limits.UploadBitsPerSecond, limits.DownloadBitsPerSecond);
+                    shaped.Add(bandwidth);
+                }
             }
         }
 
-        var signature = System.Text.Json.JsonSerializer.Serialize(shaped) + ":" + index;
         var now = _time.GetUtcNow();
-        if (!force && _shaped.TryGetValue(endpoint.Name, out var stamp) && stamp.Signature == signature
-            && stamp.Result.IsDone && now - stamp.At < TimeSpan.FromSeconds(30))
+        if (!force && _shaped.TryGetValue(endpoint.Name, out var stamp)
+            && stamp.Result.IsDone && now - stamp.At < CheckBandwidthEvery && stamp.Matches(shaped, index))
         {
             _ledger.Applied(mine, true, string.Empty);
             return stamp.Result;
         }
 
+        var snapshot = shaped.Select(client => client.Addresses is null
+            ? client
+            : client with { Addresses = [.. client.Addresses] }).ToArray();
         var sync = _bandwidth is null ? new BandwidthSync(true, string.Empty)
-            : await _bandwidth.ApplyAsync(endpoint.Name, shaped, ct).ConfigureAwait(false);
-        _shaped[endpoint.Name] = new ShapeStamp(signature, now, sync);
+            : await _bandwidth.ApplyAsync(endpoint.Name, snapshot, ct).ConfigureAwait(false);
+        _shaped[endpoint.Name] = new ShapeStamp(snapshot, index, now, sync);
         _ledger.Applied(mine, sync.IsDone, sync.Message);
         return sync;
     }
@@ -391,7 +426,39 @@ public sealed class ClientMeter : BackgroundService
     private static string Generation(uint index, string key) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{Boot}:{index}:{key}")));
 
-    private sealed record ShapeStamp(string Signature, DateTimeOffset At, BandwidthSync Result);
+    private sealed record ShapeStamp(
+        ClientBandwidth[] Clients,
+        uint Index,
+        DateTimeOffset At,
+        BandwidthSync Result)
+    {
+        public bool Matches(IReadOnlyList<ClientBandwidth> clients, uint index)
+        {
+            if (Index != index || Clients.Length != clients.Count)
+            {
+                return false;
+            }
+
+            for (var i = 0; i < Clients.Length; i++)
+            {
+                var old = Clients[i];
+                var current = clients[i];
+                if (old.ClientId != current.ClientId
+                    || old.UploadBitsPerSecond != current.UploadBitsPerSecond
+                    || old.DownloadBitsPerSecond != current.DownloadBitsPerSecond
+                    || !SameAddresses(old.Addresses, current.Addresses))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private static bool SameAddresses(IReadOnlyList<string>? old, IReadOnlyList<string>? current) =>
+            ReferenceEquals(old, current)
+            || (old is not null && current is not null && old.SequenceEqual(current, StringComparer.Ordinal));
+    }
 
     private async Task SettleAsync(IReadOnlyList<ServerConfig> endpoints, IReadOnlyList<TunnelClient> clients, CancellationToken ct)
     {

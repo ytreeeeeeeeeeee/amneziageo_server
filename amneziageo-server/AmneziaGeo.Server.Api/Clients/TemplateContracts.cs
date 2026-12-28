@@ -177,7 +177,7 @@ public static class TemplateAnswers
             ProxyIds = [.. (request.ProxyIds ?? []).Distinct()],
             ProxyFailover = request.ProxyFailover ?? false,
             PresetsOnly = request.PresetsOnly ?? false,
-            StandIns = request.StandIns ?? false,
+            StandIns = request.StandIns ?? TemplateDefaults.RouteByName,
             Limits = request.Limits,
             RoutingDns = request.RoutingDns,
         };
@@ -193,9 +193,14 @@ public static class TemplateAnswers
         ArgumentNullException.ThrowIfNull(held);
 
         var asked = Draft(request);
+        var sameEntries = asked.Entries.ToHashSet(StringComparer.Ordinal).SetEquals(held.Entries);
 
         return asked with
         {
+            DnsSnapshot = sameEntries || held.DnsSnapshot is null
+                ? held.DnsSnapshot : held.DnsSnapshot with { LegacyRanges = [] },
+            AllowedIps = sameEntries ? held.AllowedIps : [],
+            RefreshedUtc = sameEntries ? held.RefreshedUtc : null,
             StandIns = request.StandIns ?? held.StandIns,
             Limits = request.Limits ?? held.Limits,
             RoutingDns = request.RoutingDns ?? held.RoutingDns,

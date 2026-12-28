@@ -5,6 +5,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="../AmneziaGeo.Server.Federation/AmneziaGeo.Server.Federation.csproj" />
     <ProjectReference Include="..\AmneziaGeo.Server.Core\AmneziaGeo.Server.Core.csproj" />
     <ProjectReference Include="..\AmneziaGeo.Server.Dal\AmneziaGeo.Server.Dal.csproj" />
     <ProjectReference Include="..\AmneziaGeo.Server.Awg\AmneziaGeo.Server.Awg.csproj" />
@@ -12,6 +13,7 @@
     <ProjectReference Include="..\AmneziaGeo.Server.Geo\AmneziaGeo.Server.Geo.csproj" />
     <ProjectReference Include="..\AmneziaGeo.Server.Routing\AmneziaGeo.Server.Routing.csproj" />
     <ProjectReference Include="..\AmneziaGeo.Server.Updates\AmneziaGeo.Server.Updates.csproj" />
+    <ProjectReference Include="..\AmneziaGeo.Server.Subscriptions\AmneziaGeo.Server.Subscriptions.csproj" />
   </ItemGroup>
 
   <ItemGroup>

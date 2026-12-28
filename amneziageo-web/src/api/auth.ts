@@ -22,6 +22,53 @@ export interface Session {
 }
 
 const complaints: Record<string, TextKey> = {
+  "bad-grouping": "error.badGrouping",
+  "bad-log-level": "error.badLogLevel",
+  "terms-version": "error.termsVersion",
+  "empty-check": "error.emptyCheck",
+  "bad-client-import": "error.badClientImport",
+  "bad-default-route": "error.badDefaultRoute",
+  "use-default-route": "error.useDefaultRoute",
+  "sources-gone": "error.sourceClients",
+  "bad-criterion": "error.badCriterion",
+  "routing-empty": "exchange.empty",
+  "routing-kind": "exchange.kind",
+  "routing-newer": "exchange.newer",
+  "routing-broken": "exchange.broken",
+  "routing-profile-exists": "error.profileExists",
+  "bad-outbound-connection": "error.badOutboundConnection",
+  "bad-probe": "error.badProbe",
+  "bad-proxy": "error.badProxy",
+  "port-invalid": "error.badPort",
+  "certificate-missing": "error.panelCertificateMissing",
+  "awg-state-required": "error.awgStateRequired",
+  "release-conflict": "error.releaseConflict",
+  "bad-release-channel": "error.badReleaseChannel",
+  "test-channel-unavailable": "error.testUnavailable",
+  "update-channel-save-failed": "error.channelSaveFailed",
+  "update-check-failed": "error.updateCheckFailed",
+  "update-no-key": "error.updateNoKey",
+  "raise-failed": "error.raiseFailed",
+  "websocket-down": "error.webSocketDown",
+  "config-change-pending": "error.configChangePending",
+  "config-change-stale": "error.configChangeStale",
+  "federation-invalid": "federation.badRequest",
+  "federation-invitation": "federation.badInvitation",
+  "federation-direction": "federation.badDirection",
+  "federation-busy": "federation.busy",
+  "federation-policy-invalid": "federation.policyInvalid",
+  "federation-policy-changed": "federation.policyChanged",
+  "federation-link-upgrade": "error.linkUpgrade",
+  "federation-replica-selection": "federation.replicaInvalidSelection",
+  "federation-replica-changed": "federation.replicaChanged",
+  "federation-replica-https": "federation.replicaHttps",
+  "federation-recovery-https": "federation.recoveryHttps",
+  "federation-recovery-invalid": "federation.recoveryInvalid",
+  "federation-recovery-unavailable": "federation.recoveryUnavailable",
+  "federation-exists": "federation.alreadyLinked",
+  "federation-peer-conflict": "federation.peerConflict",
+  "federation-role-unavailable": "federation.missingRole",
+  "federation-unreachable": "federation.unreachable",
   "awg-state-failed": "overview.awg.failed",
   "certificate-renewing": "certificate.renewing",
   "certificate-renewal-unavailable": "certificate.renewUnavailable",
@@ -62,12 +109,17 @@ const complaints: Record<string, TextKey> = {
   "proxy-certificate-untrusted": "error.proxyCertificateUntrusted",
   "bad-proxy-targets": "error.proxyTargets", "bad-proxy-host": "error.proxyHost", "bad-proxy-transport": "error.proxyTransport",
   "bad-proxy-port": "error.badPort", "bad-proxy-path": "error.badWebSocketPath",
-  "proxy-path-taken": "error.pathTaken", "bad-proxy-name": "error.proxyName",
+  "proxy-path-taken": "error.proxyPathTaken", "bad-proxy-name": "error.proxyName",
   "wrong-credentials": "error.wrongCredentials",
   "update-busy": "error.updateBusy",
+  "backup-not-found": "error.updateBackupMissing",
+  "backup-unavailable": "error.updateBackupUnavailable",
+  "backup-delete-failed": "error.updateBackupDelete",
+  "backup-list-failed": "error.updateBackupList",
   "update-unknown": "error.updateUnknown",
   "update-blocked": "error.updateBlocked",
   "wrong-password": "error.wrongPassword",
+  "password-reused": "error.passwordReused",
   locked: "error.locked",
   disabled: "error.disabled",
   "no-password": "error.noPassword",
@@ -119,9 +171,17 @@ const complaints: Record<string, TextKey> = {
   "client-quota-unavailable": "error.trafficQuotaUnavailable",
   "client-limits-not-applied": "error.trafficNotApplied",
   "bad-client-inbound": "error.badClientInbound",
+  "bad-inbound-access": "inbound.badAccess",
+  "inbound-access-required": "inbound.required",
+  "inbound-access-not-applied": "inbound.notApplied",
+  "unknown-inbound-client": "inbound.unknownClient",
   "bad-client-dns": "error.badClientDns",
   "bad-inbound": "error.badInbound",
   "bad-host-key": "error.badHostKey",
+  "components-unavailable": "error.componentsUnavailable",
+  "component-change-failed": "error.componentChangeFailed",
+  "component-managed-by-panel": "error.componentManagedByPanel",
+  "component-missing": "error.componentMissing",
   "bad-subscription-path": "error.badSubscriptionPath",
   "subscription-path-taken": "error.subscriptionPathTaken",
   "bad-subscription-interval": "error.badSubscriptionInterval",
@@ -133,10 +193,17 @@ const complaints: Record<string, TextKey> = {
   "bad-updates-path": "error.badUpdatesPath",
   "updates-path-taken": "error.updatesPathTaken",
   "bad-updates-address": "error.badUpdatesAddress",
+  "bad-additional-update-sources": "error.badAdditionalUpdateSources",
   "bad-updates-token": "error.badUpdatesToken",
   "updates-directory": "error.updatesDirectory",
   "updates-port-busy": "error.updatesPortBusy",
   "updates-failed": "error.updatesFailed",
+  "updates-github-source": "error.githubSource",
+  "updates-sync-busy": "error.syncBusy",
+  "updates-sync-inactive": "error.syncInactive",
+  "updates-preset-changed": "error.presetChanged",
+  "updates-download-token": "error.downloadToken",
+  "updates-no-restore": "error.noRestore",
   "updates-off": "error.updatesOff",
   "updates-address": "error.updatesAddress",
   "updates-token": "error.updatesToken",
@@ -181,8 +248,8 @@ const complaints: Record<string, TextKey> = {
   "template-refresh-conflict": "error.templateRefreshConflict",
   "bad-dns-mode": "error.badDnsMode",
   "bad-dns-selection": "error.badDnsMode",
-  "no-dns-outbound": "rules.pick",
-  "no-outbound-dns": "dns.noDirectionServers",
+  "no-dns-outbound": "error.noDnsOutbound",
+  "no-outbound-dns": "error.noOutboundDns",
   "bad-mtu": "error.badMtu",
   "bad-ipv6-mtu": "error.badIpv6Mtu",
   "bad-keepalive": "error.badKeepalive",
@@ -301,6 +368,7 @@ const complaints: Record<string, TextKey> = {
   "backup-newer": "error.backupNewer",
   "backup-elsewhere": "error.backupElsewhere",
   "backup-large": "error.backupLarge",
+  "tunnel-access-unconfirmed": "error.tunnelAccessUnconfirmed",
   "firewall-refused": "error.firewallRefused",
 }
 
@@ -311,8 +379,9 @@ export async function signIn(user: string, password: string): Promise<Session> {
   return session
 }
 
-export async function changePassword(current: string, next: string): Promise<Session> {
-  const session = (await client.post<Session>("/auth/password", { current, next })).data
+export async function changePassword(current: string | null, next: string): Promise<Session> {
+  const data = current === null ? { next } : { current, next }
+  const session = (await client.post<Session>("/auth/password", data)).data
   keep(session)
 
   return session
@@ -330,19 +399,34 @@ export async function signOut(): Promise<void> {
   }
 }
 
+function knownCode(code: unknown): code is string {
+  return typeof code === "string" && Object.hasOwn(complaints, code)
+}
+
 export function reason(code: string): TextKey {
-  return complaints[code] ?? "error.failed"
+  return knownCode(code) ? complaints[code] : "error.failed"
+}
+
+export function complaintCode(error: unknown): string | null {
+  const code: unknown = axios.isAxiosError(error) ? error.response?.data?.error : null
+
+  return knownCode(code) ? code : null
 }
 
 export function complaint(error: unknown): TextKey {
-  if (axios.isAxiosError(error)) {
-    const code = (error.response?.data as { error?: string } | undefined)?.error
-    if (code && complaints[code]) {
-      return complaints[code]
-    }
+  const code = complaintCode(error)
+  if (code !== null) {
+    return complaints[code]
+  }
 
-    if (!error.response) {
-      return "error.silent"
+  if (axios.isAxiosError(error)) {
+    const status = error.response?.status
+    switch (status) {
+      case undefined: return "error.silent"
+      case 401: return "error.sessionEnded"
+      case 403: return "error.forbidden"
+      case 429: return "error.tooManyRequests"
+      default: return status >= 500 ? "error.serverFailure" : "error.failed"
     }
   }
 

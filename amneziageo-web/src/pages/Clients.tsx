@@ -1,6 +1,8 @@
+import { RequestProblem } from "@/components/RequestProblem"
 import { useState } from "react"
 import { Link, useNavigate, useSearchParams } from "react-router-dom"
 import { complaint } from "@/api/auth"
+import { tunnelFault } from "@/api/tunnelAddressConflict"
 import { useClients, useSwitchClient, useSwitchClients } from "@/api/clients"
 import type { Client } from "@/api/clients"
 import { useConfigs } from "@/api/configs"
@@ -38,7 +40,7 @@ export function Clients() {
   const turn = useSwitchClient()
   const turnMany = useSwitchClients()
   const may = holds(user, scopes.manageClients)
-  const report = useDnsConflicts().data
+  const { data: report, isFetching: checkingDns } = useDnsConflicts()
   const picked = Number(params.get("config") ?? 0)
   const kind = params.get("template") ?? ""
   const mayInterfaces = holds(user, scopes.manageInterfaces)
@@ -91,6 +93,15 @@ export function Clients() {
     ]
   }
 
+  async function turnOne(one: Client, on: boolean) {
+    setNote({ view, told: quiet })
+    try {
+      await turn.mutateAsync({ id: one.id, on })
+    } catch (error) {
+      setNote({ view, told: { text: tunnelFault(t, error), title: "" } })
+    }
+  }
+
   async function turnAll(on: boolean) {
     setNote({ view, told: quiet })
     try {
@@ -108,7 +119,7 @@ export function Clients() {
         <div className="px-4 py-6 text-sm text-muted">{t("clients.loading")}</div>
       )}
       {failed !== null && (
-        <div className={all.length === 0 ? alarmLine : alarmBar}>{t(complaint(failed))}</div>
+        <div className={all.length === 0 ? alarmLine : alarmBar}><RequestProblem error={failed} /></div>
       )}
       {clients.isSuccess && all.length === 0 && (
         <div className="px-4 py-6 text-sm text-muted">{t("clients.empty")}</div>
@@ -217,7 +228,7 @@ export function Clients() {
                   value={one.isEnabled}
                   title={one.isEnabled ? t("action.turnOff") : t("action.turnOn")}
                   disabled={!may || turn.isPending}
-                  onChange={(on) => void turn.mutateAsync({ id: one.id, on })}
+                  onChange={(on) => void turnOne(one, on)}
                 />
               ),
             },
@@ -236,7 +247,7 @@ export function Clients() {
                   >
                     {one.name}
                   </Link>
-                  <DnsMark findings={findingsAbout(report, one.id)} view="client" />
+                  <DnsMark checking={checkingDns} findings={findingsAbout(report, one.id)} view="client" />
                   {one.state.isOnline && <span className="min-w-0 truncate text-xs text-good">{t("clients.online")}</span>}
                   {!one.isEnabled && <span className="min-w-0 truncate text-xs text-muted">{t("clients.off")}</span>}
                 </span>

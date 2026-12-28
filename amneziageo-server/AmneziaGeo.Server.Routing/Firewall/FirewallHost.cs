@@ -336,6 +336,56 @@ public sealed class FirewallHost
         return (input.Output, (before.IsOk ? before.Output + "\n" : string.Empty) + rules.Output);
     }
 
+    internal async Task<FirewallSync> AllowTunnelAsync(long id, TunnelFirewallCheck[] checks, CancellationToken ct)
+    {
+        var rules = checks.Select(check => TunnelAccess.Rule(id, check)).OfType<FirewallRule>().ToArray();
+        if (Engine != Ufw || rules.Length != checks.Length || rules.Length == 0)
+        {
+            return new FirewallSync(Engine, false, "no applicable UFW rule");
+        }
+
+        var status = await RunAsync(["status"], ct).ConfigureAwait(false);
+        if (!status.IsOk || !status.Output.StartsWith("Status: active", StringComparison.Ordinal))
+        {
+            return new FirewallSync(Engine, false, "UFW is not active in the panel environment");
+        }
+
+        var closed = checks[0].State == PortState.Closed;
+        var existing = await RunAsync(["show", "added"], ct).ConfigureAwait(false);
+        if (!existing.IsOk)
+        {
+            return new FirewallSync(Engine, false, existing.Complaint);
+        }
+
+        var held = UfwRules.Others(existing.Output).Concat(UfwRules.Read(existing.Output)).ToArray();
+        foreach (var rule in rules)
+        {
+            var args = UfwRules.Add(rule).ToList();
+            var index = rule.IsRoute ? 1 : 0;
+            var exactBlock = held.Any(other => other.Arguments.Count == rule.Arguments.Count
+                && other.Arguments[index] is "deny" or "reject"
+                && other.Arguments.Take(index).SequenceEqual(args.Take(index))
+                && other.Arguments.Skip(index + 1).SequenceEqual(rule.Arguments.Skip(index + 1)));
+            if (exactBlock && !closed)
+            {
+                return new FirewallSync(Engine, false, "a matching deny rule was not confirmed");
+            }
+
+            if (closed && !exactBlock)
+            {
+                args.Insert(index, "prepend");
+            }
+
+            var result = await RunAsync(args, ct).ConfigureAwait(false);
+            if (!result.IsOk)
+            {
+                return new FirewallSync(Engine, false, result.Complaint);
+            }
+        }
+
+        return FirewallSync.Done(Engine);
+    }
+
     private async Task<FirewallSync> UfwAsync(FirewallPlan plan, CancellationToken ct)
     {
         var shown = await RunAsync(["show", "added"], ct).ConfigureAwait(false);
@@ -344,9 +394,10 @@ public sealed class FirewallHost
             return new FirewallSync(Ufw, false, shown.Complaint);
         }
 
+        var held = UfwRules.Read(shown.Output);
         var (put, take) = UfwRules.Difference(
-            UfwRules.Wanted(plan),
-            UfwRules.Read(shown.Output),
+            [.. UfwRules.Wanted(plan), .. held.Where(rule => plan.TunnelScopes.Any(scope => scope.Keeps(rule)))],
+            held,
             UfwRules.Others(shown.Output));
         foreach (var rule in put)
         {

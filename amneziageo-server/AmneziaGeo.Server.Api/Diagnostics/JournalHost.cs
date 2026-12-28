@@ -11,6 +11,8 @@ public sealed class JournalHost : BackgroundService
 {
     private static readonly TimeSpan Complaining = TimeSpan.FromMinutes(1);
 
+    private readonly Lock _settings = new();
+
     private readonly PanelJournal _journal;
 
     private readonly JournalRecords _records;
@@ -53,6 +55,15 @@ public sealed class JournalHost : BackgroundService
     /// How many records never reached the file.
     /// </summary>
     public long Lost => _journal.Dropped + Interlocked.Read(ref _failed);
+
+    internal void SetMinimumLevel(LogLevel level)
+    {
+        lock (_settings)
+        {
+            _records.SaveMinimumLevel(level.ToString());
+            _journal.MinimumLevel = level;
+        }
+    }
 
     /// <inheritdoc/>
     protected override async Task ExecuteAsync(CancellationToken stopping)
@@ -152,7 +163,7 @@ public sealed class JournalHost : BackgroundService
             var removed = _records.Trim(_limits.MostRecords, _limits.MostBytes);
             if (removed > 0)
             {
-                _logger.LogInformation("the journal of the panel let {Count} old records go", removed);
+                _logger.LogTrace("the journal of the panel let {Count} old records go", removed);
             }
         }
         catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException)

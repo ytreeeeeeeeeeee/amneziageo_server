@@ -1,3 +1,6 @@
+using AmneziaGeo.Server.Api.Federation;
+using AmneziaGeo.Server.Subscriptions;
+
 namespace AmneziaGeo.Server.Api.Web;
 
 /// <summary>
@@ -34,7 +37,7 @@ public sealed class AnswerSlots : IDisposable
     /// <summary>
     /// Answers a request once a slot is free.
     /// </summary>
-    public async Task AnswerAsync(Func<Task> answer, CancellationToken ct)
+    public async Task AnswerAsync(Func<Task> answer, CancellationToken ct, HttpResponse? events = null)
     {
         ArgumentNullException.ThrowIfNull(answer);
 
@@ -46,13 +49,32 @@ public sealed class AnswerSlots : IDisposable
         }
 
         await _free.WaitAsync(ct).ConfigureAwait(false);
+        var released = 0;
         try
         {
+            events?.HttpContext.Features.Set<ReleaseProfileSlot>(Release);
+            events?.OnStarting(() =>
+            {
+                if (events.ContentType?.StartsWith("text/event-stream", StringComparison.OrdinalIgnoreCase) == true)
+                {
+                    Release();
+                }
+
+                return Task.CompletedTask;
+            });
             await answer().ConfigureAwait(false);
         }
         finally
         {
-            _free.Release();
+            Release();
+        }
+
+        void Release()
+        {
+            if (Interlocked.Exchange(ref released, 1) == 0)
+            {
+                _free.Release();
+            }
         }
     }
 
@@ -77,7 +99,17 @@ public static class AnswerGate
         var slots = app.Services.GetRequiredService<AnswerSlots>();
         app.Use((context, next) => PanelServices.AsksHealth(context.Request.Path, context.Connection.RemoteIpAddress)
             ? next(context)
-            : slots.AnswerAsync(() => next(context), context.RequestAborted));
+            : AnswerAsync(context, next));
+
+        Task AnswerAsync(HttpContext context, RequestDelegate next)
+        {
+            var path = context.Request.Path.Value?.TrimEnd('/');
+            var release = HttpMethods.IsHead(context.Request.Method)
+                || path?.EndsWith("/api/overview/services/events", StringComparison.OrdinalIgnoreCase) == true
+                || path?.EndsWith(LinkedProfileAccess.ChangesPath, StringComparison.OrdinalIgnoreCase) == true;
+            var events = release ? context.Response : null;
+            return slots.AnswerAsync(() => next(context), context.RequestAborted, events);
+        }
 
         return app;
     }

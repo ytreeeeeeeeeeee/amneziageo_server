@@ -102,7 +102,10 @@ public sealed record SubscriptionFeature(string Url, string Revision, string Pin
 /// <param name="Name">The name the source is known by.</param>
 /// <param name="Kind">Whether the source holds address lists or site lists.</param>
 /// <param name="Url">The address the file of the source is fetched from.</param>
-public sealed record SourceItem(string Name, string Kind, string Url);
+/// <param name="Mirror">The server address of an AmneziaGeo database.</param>
+/// <param name="Pin">The certificate SHA-256 on the server address.</param>
+/// <param name="Digest">The file SHA-256 for an address inside the tunnel.</param>
+public sealed record SourceItem(string Name, string Kind, string Url, string? Mirror = null, string? Pin = null, string? Digest = null);
 
 /// <summary>
 /// Arguments of the sources feature.
@@ -154,7 +157,12 @@ public sealed record DnsFeature(string Mode, IReadOnlyList<string> Servers, IRea
 /// <param name="Url">The address the manifests of the channels and the files lie under.</param>
 /// <param name="Default">Whether the client takes this server for its updates before it picks one itself.</param>
 /// <param name="Pin">The SHA-256 of the certificate the address answers under, empty when it is not known.</param>
-public sealed record UpdatesFeature(string Url, bool Default, string Pin);
+public sealed record UpdateSourceFeature(string Url, bool Default, string Pin);
+
+/// <summary>
+/// The ordered release sources and primary fields for clients using the previous format.
+/// </summary>
+public sealed record UpdatesFeature(string Url, bool Default, string Pin, IReadOnlyList<UpdateSourceFeature> Sources);
 
 /// <summary>
 /// One configuration a subscription publishes.
@@ -247,6 +255,8 @@ public static class FeatureNames
     /// The signal that takes the tunnel of the client down.
     /// </summary>
     public const string Disconnect = "disconnect";
+
+    public const string Routing = "routing";
 
     /// <summary>
     /// The measurement of the speed against the server.

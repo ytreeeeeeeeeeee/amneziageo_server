@@ -1,17 +1,22 @@
+import { FieldError, ValidationMessage } from "@/components/FormValidation"
+import { FormFooter } from "@/components/FormFooter"
+import type { Removal } from "@/components/FormFooter"
+import { RequestDetails } from "@/components/RequestProblem"
 import { useLayoutEffect, useRef, useState } from "react"
 import { TunnelFirewallAccess } from "@/components/TunnelFirewallAccess"
 import { EditorClose, useEditorExit } from "@/components/EditorExit"
 import type { EditorNavigation } from "@/components/EditorExit"
+import { InboundAccessFields } from "@/components/InboundAccessFields"
 import { Link } from "react-router-dom"
 import { span } from "@/address"
 import { complaint } from "@/api/auth"
+import { tunnelFault } from "@/api/tunnelAddressConflict"
 import { isPlainObfuscation, plainObfuscation } from "@/api/plainWireGuard"
-import { downedOf, failure, useConfigIpv6, useConfigs, useFreshConfig, useImportConfig, useKeyPair, usePresharedKey, useQuicProfile } from "@/api/configs"
+import { downedOf, failure, useConfigIpv6, useConfigs, useFreshConfig, useImportConfig, useKeyPair, usePresharedKey, useCpsProfile } from "@/api/configs"
 import type { ConfigDraft, ConfigIpv6, Obfuscation } from "@/api/configs"
 import { useClients } from "@/api/clients"
 import { useOutbounds } from "@/api/outbounds"
 import { interfaceNameFault, interfaceNameValue } from "@/components/interfaceNames"
-import type { Inbound } from "@/api/clients"
 import { useDnsCheck, useResolver } from "@/api/dns"
 import { usePortState } from "@/api/firewall"
 import { useRoutingEntries } from "@/api/routingEntries"
@@ -22,11 +27,11 @@ import { DnsOutcome, DnsServerChoice } from "@/components/DnsField"
 import { ObfuscationFields } from "@/components/Obfuscation"
 import { headerProtectionChange, headerProtectionMtu } from "@/components/headerProtection"
 import { KeepQuestion, PortNote } from "@/components/PortNote"
-import { Count, Flag, Help, Hinted, Line, LinkLine, Links, ListLine, Part, Pick, Regenerate, Switch } from "@/components/fields"
+import { Count, Flag, Hinted, Line, LinkLine, Links, ListLine, Part, Regenerate, Switch } from "@/components/fields"
 import { clientItems, few, names, ruleItems } from "@/components/members"
 import { manual, useOpening } from "@/components/opening"
 import { pathFault, portFault, usePathHolders, useServicesHolders, useSocketHolders } from "@/components/ports"
-import { danger, field, footer, label, primary, secondary } from "@/components/styles"
+import { field, label, primary, secondary } from "@/components/styles"
 import { useText } from "@/i18n"
 import type { Text, TextKey } from "@/i18n"
 import { holds } from "@/store/authSlice"
@@ -44,7 +49,7 @@ export function ConfigForm({
   onSave,
   onCancel,
   onClose,
-  onRemove,
+  removal,
   importable = false,
 }: {
   start: ConfigDraft
@@ -57,7 +62,7 @@ export function ConfigForm({
   onSave: (draft: ConfigDraft, holding: Holding, leave: EditorNavigation) => void
   onCancel: () => void
   onClose: () => void
-  onRemove?: () => void
+  removal?: Removal
   importable?: boolean
 }) {
   const t = useText()
@@ -68,7 +73,8 @@ export function ConfigForm({
   const nameCustomized = useRef(self !== undefined)
   const nameChanges = useRef(0)
   const user = useAppSelector((s) => s.auth.user)
-  const members = clientItems((useClients().data ?? []).filter((one) => one.configId === self))
+  const allClients = useClients().data ?? []
+  const members = clientItems(allClients.filter((one) => one.configId === self))
   const rules = useRoutingEntries().data ?? []
   const mayRoute = holds(user, scopes.manageRouting)
   const naming = start.name.length === 0 ? [] : rules.filter((one) => names(one, "inbounds", start.name))
@@ -88,7 +94,7 @@ export function ConfigForm({
   const claimed = [...usePathHolders({ config: self }), ...useSocketHolders({ config: self })]
   const [draft, setDraft] = useState(start)
   const [obfuscationRevision, setObfuscationRevision] = useState(0)
-  const profile = useQuicProfile("configs")
+  const profile = useCpsProfile("configs")
   const [amnezia, setAmnezia] = useState(!isPlainObfuscation(start.obfuscation))
   const fresh = useFreshConfig(!amnezia && isPlainObfuscation(draft.obfuscation), start.name)
   const applied = amnezia ? draft : {
@@ -140,17 +146,19 @@ export function ConfigForm({
   const name = interfaceNameFault(t, draft.name, [...others.map((one) => one.name), ...(self !== undefined && interfaceNameValue(draft.name) === start.name ? [] : outbounds.map((one) => one.name))])
   const address = addressFault(t, draft.address)
   const host = hostFault(t, draft)
+  const retry = faultOf === "inbound-access-not-applied" || failed && complaint(error) === "inbound.notApplied"
   const changed = !same(draft, start) || amnezia === isPlainObfuscation(start.obfuscation)
   const owner: PortOwner | null = saved?.isEnabled === true && !changed ? { kind: "endpoint", id: saved.id } : null
   const staged = opening && applied.isEnabled
-  const edited = !same(applied, start) || staged
+  const edited = retry || !same(applied, start) || staged
   const { leave, prompt } = useEditorExit(edited || text.length > 0, pending || read.isPending || profile.isPending)
   const check = useDnsCheck({ id: self, config: applied })
   const files = useResolver(false).data?.filesMode
   const ready =
-    edited &&
+    (self === undefined || edited) &&
     !pending &&
     !ipv6.isPending &&
+    !read.isPending &&
     !profile.isPending &&
     (!amnezia || !isPlainObfuscation(draft.obfuscation)) &&
     draft.name.length > 0 &&
@@ -320,6 +328,7 @@ export function ConfigForm({
               <PortNote
                 port={udpLabel}
                 state={udp.data?.state}
+                checking={udp.isFetching}
                 ahead={udpAhead}
                 able={able}
                 manual={manual(t, reach, udpLabel, "configs.portClosed")}
@@ -361,22 +370,9 @@ export function ConfigForm({
           value={draft.nat}
           onChange={(value) => put({ nat: value })}
         />
-        <Pick
-          id="config-inbound"
-          caption={
-            <span className="flex items-center gap-1">
-              {t("configs.inbound")}
-              <Help text={t("configs.inboundHint")} />
-            </span>
-          }
-          value={draft.inbound}
-          onChange={(value) => put({ inbound: value as Inbound })}
-          wide
-        >
-          <option value="off">{t("clients.inboundOff")}</option>
-          <option value="server">{t("clients.inboundServer")}</option>
-          <option value="network">{t("clients.inboundNetwork")}</option>
-        </Pick>
+        <InboundAccessFields id="config-inbound" value={draft.inboundAccess} legacy={draft.inbound}
+          clients={allClients}
+          onChange={(inboundAccess) => put({ inboundAccess })} />
         <Count
           id="config-services-port"
           caption={<AppCaption caption={t("configs.servicesPort")} what="services" />}
@@ -389,6 +385,7 @@ export function ConfigForm({
               <PortNote
                 port={tcpLabel}
                 state={tcp.data?.state}
+                checking={tcp.isFetching}
                 ahead={tcpAhead}
                 able={able}
                 manual={manual(t, reach, tcpLabel, "configs.portClosed")}
@@ -399,12 +396,13 @@ export function ConfigForm({
             )
           }
         />
+        {socket && <FieldError>{socket}</FieldError>}
         {draft.isEnabled && (
-          <TunnelFirewallAccess id={self} owner={owner} available={able} managed={opened} staged={staged} onStage={setOpening} />
+          <TunnelFirewallAccess ufw={ufw} id={self} owner={owner} available={able} managed={opened} staged={staged} onStage={setOpening} />
         )}
       </Part>
 
-      {proxy.length > 0 && <div className="text-sm text-alarm">{proxy}</div>}
+      {proxy.length > 0 && <div className="text-sm text-alarm">{proxy}<RequestDetails error={error} code={faultOf} /></div>}
 
       <Part title={t("configs.clients")}>
         {self !== undefined && (
@@ -436,7 +434,7 @@ export function ConfigForm({
         />
         <ListLine id="config-dns" caption={t("dnsPick.endpoint")} value={draft.dns} onChange={(dns) => put({ dns })} />
         <div className="hidden sm:block" />
-        <DnsOutcome check={check.data} caption="dnsCheck.lineConfig" view="config">
+        <DnsOutcome check={check.data} checking={check.isFetching} caption="dnsCheck.lineConfig" view="config">
           <DnsServerChoice mode={files} />
         </DnsOutcome>
         <Count id="config-mtu" caption={t("configs.mtu")} value={draft.mtu} onChange={(value) => put({ mtu: value })} />
@@ -526,7 +524,7 @@ export function ConfigForm({
         </div>
         {amnezia && <ObfuscationFields key={obfuscationRevision} id="config" cover={draft.obfuscation} onChange={twist} profile={profile} />}
         {!amnezia && isPlainObfuscation(draft.obfuscation) && fresh.error !== null && fresh.error !== undefined && (
-          <div className="text-sm text-alarm sm:col-span-2">{failure(t, fresh.error)}</div>
+          <div className="text-sm text-alarm sm:col-span-2"><ValidationMessage>{failure(t, fresh.error)}</ValidationMessage></div>
         )}
         {self !== undefined && twisted && (
           <div className="text-xs text-alarm sm:col-span-2">{t("configs.obfuscationWarning")}</div>
@@ -558,26 +556,19 @@ export function ConfigForm({
             </button>
           </div>
           {read.error !== null && read.error !== undefined && (
-            <div className="text-sm text-alarm sm:col-span-2">{t(complaint(read.error) as TextKey)}</div>
+            <div className="text-sm text-alarm sm:col-span-2"><ValidationMessage>{tunnelFault(t, read.error)}</ValidationMessage></div>
           )}
         </Part>
       )}
 
-      {said.length > 0 && proxy.length === 0 && <div className="text-sm text-alarm">{said}</div>}
-
-      <div className={footer}>
-        {onRemove !== undefined && (
-          <button type="button" onClick={onRemove} className={`mr-auto ${danger}`}>
-            {t("configs.remove")}
-          </button>
-        )}
+      <FormFooter removal={removal} leave={leave} busy={pending || read.isPending || profile.isPending} message={said} details={<RequestDetails error={error} code={faultOf} />}>
         <button type="button" onClick={onCancel} disabled={(!edited && text.length === 0) || pending || read.isPending} className={secondary}>
           {t("configs.cancel")}
         </button>
         <button type="button" onClick={save} disabled={!ready} className={primary}>
           {pending ? t("configs.busy") : t("configs.save")}
         </button>
-      </div>
+      </FormFooter>
 
       {asking && (
         <KeepQuestion

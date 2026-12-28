@@ -140,7 +140,7 @@ public class MenuQuestionsTests
     // The panel and its utility stood in for: one account of the host, and every call of the utility printed.
     private const string Panel =
         "need_panel() { :; }; kind() { printf package; }; " +
-        "cli() { printf 'name kind role state rights\\nroot host admin enabled x\\n'; }; " +
+        "cli() { printf 'name kind role state rights\\nfixture-admin host admin enabled x\\n'; }; " +
         "cli_in() { echo \"utility: $*\"; }; ";
 
     // Runs words of the menu with its functions read in and the lines given on its input.

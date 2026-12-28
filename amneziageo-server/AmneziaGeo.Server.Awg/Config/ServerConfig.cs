@@ -231,6 +231,9 @@ public sealed record ServerConfig
     /// </summary>
     public ClientInbound Inbound { get; init; }
 
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public InboundAccessPolicy? InboundAccess { get; init; }
+
     /// <summary>
     /// Whether the clients may carry the tunnel inside a websocket on the port of the services.
     /// </summary>

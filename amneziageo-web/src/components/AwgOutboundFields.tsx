@@ -2,7 +2,7 @@ import { useState } from "react"
 import { complaint } from "@/api/auth"
 import type { Obfuscation } from "@/api/configs"
 import { useOutboundKeys } from "@/api/awgOutbounds"
-import { useQuicProfile } from "@/api/configs"
+import { useCpsProfile } from "@/api/configs"
 import { useOutboundProxies } from "@/api/outbounds"
 import { headerProtectionMtu } from "@/components/headerProtection"
 import type { AwgOutboundDraft } from "@/api/awgOutbounds"
@@ -22,7 +22,7 @@ export function AwgOutboundFields({ draft, setDraft, publicKey, setPublicKey, ke
 }) {
   const t = useText()
   const keys = useOutboundKeys()
-  const profile = useQuicProfile("outbounds")
+  const profile = useCpsProfile("outbounds")
   const [catalog, setCatalog] = useState(draft.proxyId != null)
   const proxies = useOutboundProxies(draft.host, draft.port, catalog && draft.kind === "ws")
   const proxy = proxies.data?.find((one) => one.id === draft.proxyId)

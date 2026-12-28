@@ -83,6 +83,10 @@ export function useUpdateGeo() {
   return useRefreshing(() => client.post("/geo/update"))
 }
 
+export function useRestoreGeoDefaults() {
+  return useRefreshing(() => client.post("/geo/restore-defaults"))
+}
+
 export function draftOf(source: GeoSource): GeoSourceDraft {
   return {
     name: source.name,

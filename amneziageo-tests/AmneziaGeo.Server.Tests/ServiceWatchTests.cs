@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -39,6 +40,58 @@ public class ServiceWatchTests
         Assert.True(services[2].Shared);
         Assert.Empty(services[0].Ports);
         Assert.Equal("all 4 work", ServiceChecks.Line(services));
+    }
+
+    [Fact]
+    public void FirewallWarningsCarryTheCheckedPathWithoutFailingTheService()
+    {
+        var route = new TunnelFirewallCheck("forward", Awg1.Name, "fd63:118::/64", "eth0", 0, "", TunnelFirewall.MissingUserAllow);
+        var dns = new TunnelFirewallCheck("dns", Awg1.Name, "10.8.0.0/24", "10.8.0.1", 53, "udp", PortState.Closed);
+        var services = ServiceChecks.Of(Fine(Awg1) with { TunnelFirewall = [route, dns] }, Now);
+
+        Assert.All(services, one => Assert.True(one.Works));
+        var warning = Assert.Single(services[1].Notes);
+        Assert.Equal("ufw-forward-missing-allow", warning.Code);
+        Assert.Equal($"{Awg1.Name} → eth0, fd63:118::/64", warning.Detail);
+        Assert.Equal(route, warning.Firewall);
+        Assert.Equal(dns, Assert.Single(services[2].Notes).Firewall);
+    }
+
+    [Theory]
+    [InlineData(8443, true)]
+    [InlineData(17851, false)]
+    public void ReleaseAccessWarningsNameTheTunnelWithoutOfferingToOpenIt(int port, bool shared)
+    {
+        var config = Awg1 with { Address = ["10.217.85.1/24", "fd85::1/64"], Opened = false };
+        var rules = $":INPUT DROP [0:0]\n-A INPUT -j ufw-before-input\n"
+            + $"-A ufw-user-input -i eth0 -p tcp --dport {port} -j ACCEPT\n";
+        var four = new TunnelFirewallFamily(rules, "");
+        var dns = new DnsState();
+        var checks = TunnelFirewall.Check(config, dns, four, null, updatePort: port).ToArray();
+        var updates = new ClientUpdateFacts(true, true, port, shared, "", "");
+        var facts = Fine(config) with { TunnelFirewall = checks, Updates = updates };
+        var health = ServiceChecks.Of(facts, Now);
+        var service = Assert.Single(health, one => one.Kind == ServiceChecks.Updates);
+        Assert.True(service.Works);
+        Assert.Equal(2, service.Notes.Count);
+        Assert.Equal("updates-vpn-closed", service.Notes[0].Code);
+        Assert.Equal($"awg1 {port} 4", service.Notes[0].Detail);
+        Assert.Equal("updates-vpn-unknown", service.Notes[1].Code);
+        Assert.Equal($"awg1 {port} 6", service.Notes[1].Detail);
+        Assert.All(service.Notes, note => Assert.Null(note.Firewall));
+
+        var plan = new ListenPlan([], [], []);
+        var restricted = facts with { PanelListeners = plan };
+        var changed = ServiceChecks.Of(restricted, Now);
+        var result = Assert.Single(changed, one => one.Kind == ServiceChecks.Updates);
+        var expected = shared ? "updates-vpn-unbound" : "updates-vpn-closed";
+        Assert.Equal(expected, result.Notes[0].Code);
+
+        var opened = checks.Select(one => one with { State = PortState.Open }).ToArray();
+        var restored = facts with { TunnelFirewall = opened };
+        var healthy = ServiceChecks.Of(restored, Now);
+        var cleared = Assert.Single(healthy, one => one.Kind == ServiceChecks.Updates);
+        Assert.Empty(cleared.Notes);
     }
 
     [Fact]
@@ -188,14 +241,14 @@ public class ServiceWatchTests
     }
 
     [Fact]
-    public void TheResolverSaysWhyItDoesNotRunOrWhereItsWayBroke()
+    public void TheResolverSaysWhyItDoesNotRun()
     {
-        var down = ServiceChecks.Of(Fine() with { Resolver = new ResolverFacts(true, false, 53, "there is no address", string.Empty) }, Now);
-        var way = ServiceChecks.Of(Fine() with { Resolver = new ResolverFacts(true, true, 53, string.Empty, "the outbound is down") }, Now);
+        var down = ServiceChecks.Of(Fine() with { Resolver = new ResolverFacts(true, false, 53, "there is no address") }, Now);
+        var up = ServiceChecks.Of(Fine(), Now);
 
         Assert.Equal([new ServiceFault(ServiceChecks.ResolverDown, "there is no address")], down[^1].Faults);
-        Assert.Equal([new ServiceFault(ServiceChecks.ResolverWay, "the outbound is down")], way[^1].Faults);
-        Assert.Equal([new ServicePort("udp", 53)], way[^1].Ports);
+        Assert.True(up[^1].Works);
+        Assert.Equal([new ServicePort("udp", 53)], up[^1].Ports);
     }
 
     [Fact]
@@ -204,7 +257,7 @@ public class ServiceWatchTests
         var facts = Fine(Awg1 with { IsEnabled = false }) with
         {
             Subscription = SubscriptionDefaults.Settings with { IsEnabled = false },
-            Resolver = new ResolverFacts(false, false, 53, string.Empty, string.Empty),
+            Resolver = new ResolverFacts(false, false, 53, string.Empty),
         };
 
         Assert.Empty(ServiceChecks.Of(facts, Now));
@@ -232,7 +285,7 @@ public class ServiceWatchTests
         var facts = Fine(Awg1, Awg2) with
         {
             Fronts = Front(new FrontFacts(true, "wstunnel ended with code 1", 1, true)),
-            Resolver = new ResolverFacts(true, false, 53, "port 53 is taken", string.Empty),
+            Resolver = new ResolverFacts(true, false, 53, "port 53 is taken"),
         };
 
         var services = ServiceChecks.Of(facts, Now);
@@ -286,12 +339,47 @@ public class ServiceWatchTests
     }
 
     [Fact]
+    public async Task ConcurrentSavesCoalesceAndLaterSavesStayQueued()
+    {
+        var changes = new ServiceChanges();
+        var first = changes.Request(ServiceChecks.Resolver);
+        Assert.Same(first, changes.Request(ServiceChecks.Endpoint));
+        var batch = await changes.NextAsync(CancellationToken.None).ConfigureAwait(false);
+        Assert.Equal(["dns", "endpoint"], batch.Kinds);
+        var later = changes.Request(ServiceChecks.Resolver);
+        Assert.NotSame(first, later);
+        changes.Complete();
+        batch.Completion.SetResult(true);
+        Assert.True(await first.ConfigureAwait(false));
+        Assert.False(later.IsCompleted);
+        Assert.Equal(["dns"], changes.Checking);
+        var next = await changes.NextAsync(CancellationToken.None).ConfigureAwait(false);
+        changes.Complete();
+        next.Completion.SetResult(true);
+        Assert.True(await later.ConfigureAwait(false));
+        Assert.Empty(changes.Checking);
+    }
+
+    [Fact]
+    public void HealthyServicesWithoutDeadlinesStayIdle()
+    {
+        Assert.Equal(Timeout.InfiniteTimeSpan, ServiceWatch.NextDeadline(ServicesReport.None, Now));
+        var facts = Fine(Awg1) with { Certificates = [new CertificateFacts("test", Now.AddDays(15), string.Empty)] };
+        var report = new ServicesReport(Now, ServiceChecks.Of(facts, Now));
+        Assert.Equal(TimeSpan.FromDays(1) + TimeSpan.FromSeconds(1), ServiceWatch.NextDeadline(report, Now));
+    }
+
+    [Fact]
     public async Task TheWatchSaysWhenAFrontFallsOverAndWhenItWorksAgain()
     {
         using var bench = new Bench(now: Now);
         using var place = new Place();
+        var link = NetworkInterface.GetAllNetworkInterfaces()
+            .OrderByDescending(one => one.NetworkInterfaceType == NetworkInterfaceType.Loopback)
+            .Select(one => one.Name)
+            .First(name => ConfigRules.CheckName(name) is null);
         var endpoint = (await bench.Configs.AddAsync(
-            ConfigDefaults.Fresh("lo") with { Host = "vpn.example.org", Address = ["10.8.0.1/24"], WebSocket = true, ServicesPort = Free() },
+            ConfigDefaults.Fresh(link) with { Host = "vpn.example.org", Address = ["10.8.0.1/24"], WebSocket = true, ServicesPort = Free() },
             CancellationToken.None)).Record!;
         using var front = new TcpListener(IPAddress.Loopback, ConfigServices.Front(endpoint));
         front.Start();
@@ -344,17 +432,23 @@ public class ServiceWatchTests
             Assert.Equal([new ServiceFault(ServiceChecks.FrontFell, "wstunnel ended with code 1")], fallen.Services[1].Faults);
             Assert.Equal(Now.AddSeconds(30), fallen.Services[1].Since);
             Assert.Equal(Now, fallen.Services[0].Since);
-            Assert.Equal("1 of 2 down: endpoint lo (front-fell)\n", written);
+            Assert.Equal($"1 of 2 down: endpoint {link} (front-fell)\n", written);
             Assert.True(again.Services[1].Works);
             Assert.Equal(Now.AddSeconds(60), again.Services[1].Since);
             Assert.Same(again, watch.Report);
             Assert.Equal(
                 [
-                    "Warning the service endpoint lo is down: front-fell (wstunnel ended with code 1)",
-                    "Information the service endpoint lo works again",
+                    $"Warning the service endpoint {link} is down: front-fell (wstunnel ended with code 1)",
+                    $"Information the service endpoint {link} works again",
                 ],
                 heard.Lines);
             Assert.Equal(["ufw status verbose"], tools.Calls);
+            await watch.StartAsync(CancellationToken.None).ConfigureAwait(false);
+            var pending = watch.Changes.Request("manual");
+            Assert.True(await pending.WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false));
+            Assert.Empty(watch.Report.Checking);
+            Assert.Equal(["ufw status verbose", "ufw status verbose"], tools.Calls);
+            await watch.StopAsync(CancellationToken.None).ConfigureAwait(false);
         }
         finally
         {
@@ -536,7 +630,7 @@ public class ServiceWatchTests
         true,
         configs.Select(one => one.Name).ToHashSet(StringComparer.Ordinal),
         new Dictionary<ServicePort, string>(),
-        new ResolverFacts(true, true, 53, string.Empty, string.Empty),
+        new ResolverFacts(true, true, 53, string.Empty),
         []);
 
     // Writes a certificate made up for a name that runs out at the moment given and returns its file.

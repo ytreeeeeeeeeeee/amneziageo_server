@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Sockets;
 using AmneziaGeo.Server.Awg.Client;
 using AmneziaGeo.Server.Awg.Device;
@@ -34,6 +35,29 @@ public sealed record RouteLeg(
     /// The mark the traffic of the rule carries.
     /// </summary>
     public uint Mark => Exit.Mark;
+
+    internal IPNetwork[]? DnsSources4 { get; init; }
+    internal IPNetwork[]? DnsSources6 { get; init; }
+
+    internal bool AcceptsDnsSource(IPAddress address)
+    {
+        var networks = address.AddressFamily == AddressFamily.InterNetwork ? DnsSources4 : DnsSources6;
+        if (networks is null)
+        {
+            var sources = Sources4.Concat(Sources6);
+            return RouteProbe.Within(sources, address);
+        }
+
+        foreach (var network in networks)
+        {
+            if (network.Contains(address))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     public DomainMatcher? DnsMatcher { get; init; }
 
@@ -184,7 +208,20 @@ public sealed record RouteWays(
 /// <param name="Inbound">The interfaces the clients arrive on.</param>
 public sealed record RoutePlan(IReadOnlyList<RouteLeg> Legs, IReadOnlyList<string> Inbound)
 {
-    public IReadOnlyList<DnsOrigin> DnsOrigins { get; init; } = [];
+    private IReadOnlyList<DnsOrigin> _dnsOrigins = [];
+    private DnsOriginIndex _dnsOriginIndex = DnsOriginIndex.Empty;
+
+    public IReadOnlyList<DnsOrigin> DnsOrigins
+    {
+        get => _dnsOrigins;
+        init
+        {
+            _dnsOrigins = value;
+            _dnsOriginIndex = value.Count == 0 ? DnsOriginIndex.Empty : new DnsOriginIndex(value);
+        }
+    }
+
+    internal DnsOriginIndex DnsOriginLookup => _dnsOriginIndex;
 
     public IReadOnlyList<string> HostDns { get; init; } = [];
 
@@ -260,11 +297,15 @@ public sealed record RoutePlan(IReadOnlyList<RouteLeg> Legs, IReadOnlyList<strin
         var interfaces = inbound.Where(name => name.Length > 0).Distinct(StringComparer.Ordinal).ToArray();
         var known = new RouteKnown(clients ?? [], interfaces);
         var identities = rules.Select(rule => rule.Id).ToHashSet();
-        var legs = (basic ?? RouteBasic.Empty).Rules()
+        var ordered = (basic ?? RouteBasic.Empty).Rules()
             .Where(rule => !identities.Contains(rule.Id))
             .Concat(rules)
             .OrderBy(rule => rule.Position)
-            .Select(rule => Leg(rule, ways, index, known))
+            .ToArray();
+        var requested = ordered.SelectMany(Targets).Select(RouteRules.Target).OfType<GeoRule>();
+        index.Preload(requested);
+
+        var legs = ordered.Select(rule => Leg(rule, ways, index, known))
             .Select(leg => leg with { DnsMatcher = new DomainMatcher(leg.Domains) })
             .ToArray();
 
@@ -275,11 +316,13 @@ public sealed record RoutePlan(IReadOnlyList<RouteLeg> Legs, IReadOnlyList<strin
         };
     }
 
+    private static IEnumerable<string> Targets(RouteRule rule) =>
+        rule.Criteria.Count == 0 ? rule.Targets
+            : rule.Criteria.SelectMany(one => one.Targets).Distinct(StringComparer.OrdinalIgnoreCase);
+
     private static RouteLeg Leg(RouteRule rule, RouteWays ways, GeoIndex index, RouteKnown known)
     {
-        var selected = rule.Criteria.Count == 0 ? rule.Targets
-            : rule.Criteria.SelectMany(one => one.Targets).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        var targets = selected.Select(RouteRules.Target).OfType<GeoRule>().ToArray();
+        var targets = Targets(rule).Select(RouteRules.Target).OfType<GeoRule>().ToArray();
         var found = GeoMaterializer.Materialize(targets, index);
         var cidrs4 = found.Cidrs.Where(cidr => !cidr.Contains(':', StringComparison.Ordinal)).Distinct().ToArray();
         var cidrs6 = found.Cidrs.Where(cidr => cidr.Contains(':', StringComparison.Ordinal)).Distinct().ToArray();
@@ -298,8 +341,12 @@ public sealed record RoutePlan(IReadOnlyList<RouteLeg> Legs, IReadOnlyList<strin
             Fault(rule, way.Fault, cidrs4.Length + cidrs6.Length + found.Domains.Count,
                 known.Missing(rule)))
         {
-            DnsCriteria = rule.Criteria.ToDictionary(one => one.Id, one => new DomainMatcher(
-                GeoMaterializer.Materialize(one.Targets.Select(RouteRules.Target).OfType<GeoRule>().ToArray(), index).Domains)),
+            DnsSources4 = Networks(sources, AddressFamily.InterNetwork),
+            DnsSources6 = Networks(sources, AddressFamily.InterNetworkV6),
+            DnsCriteria = rule.Criteria.Select(one => (one.Id, GeoMaterializer.Materialize(
+                    one.Targets.Select(RouteRules.Target).OfType<GeoRule>().ToArray(), index).Domains))
+                .Where(one => one.Domains.Count > 0)
+                .ToDictionary(one => one.Id, one => new DomainMatcher(one.Domains)),
         };
     }
 
@@ -366,6 +413,14 @@ public sealed record RoutePlan(IReadOnlyList<RouteLeg> Legs, IReadOnlyList<strin
             Ipv6Marks = six.SequenceEqual(union) ? null : six,
         };
     }
+
+    private static IPNetwork[] Networks(IReadOnlyList<AwgAllowedIp> ranges, AddressFamily family) =>
+        [.. ranges.Where(range => range.Address.AddressFamily == family)
+            .Select(range =>
+            {
+                var network = range.Network();
+                return new IPNetwork(network.Address, range.Cidr);
+            }).Distinct()];
 
     private static IEnumerable<string> Family(IReadOnlyList<AwgAllowedIp> ranges, AddressFamily family) =>
         ranges.Where(range => range.Address.AddressFamily == family).Select(range => range.ToString()).Distinct();

@@ -111,7 +111,8 @@ public sealed class PackageUpdater
     /// <summary>
     /// Starts the installer of a release apart from the panel, which the installer stops and starts over.
     /// </summary>
-    public static async Task LaunchAsync(string installer, string log, string exit, string unit, CancellationToken ct)
+    public static async Task LaunchAsync(
+        string installer, string log, string exit, string unit, CancellationToken ct, IReadOnlyList<string>? arguments = null, string? fromVersion = null)
     {
         var launcher = Launcher() ?? throw new InvalidOperationException("the host carries no systemd-run");
         var start = new ProcessStartInfo(launcher)
@@ -121,7 +122,7 @@ public sealed class PackageUpdater
             UseShellExecute = false,
         };
 
-        foreach (var word in Words(installer, log, exit, unit))
+        foreach (var word in Words(installer, log, exit, unit, arguments, fromVersion))
         {
             start.ArgumentList.Add(word);
         }
@@ -140,18 +141,20 @@ public sealed class PackageUpdater
     /// <summary>
     /// Returns the words systemd-run is given to run an installer apart and write down how it ended.
     /// </summary>
-    public static IReadOnlyList<string> Words(string installer, string log, string exit, string unit) =>
+    public static IReadOnlyList<string> Words(string installer, string log, string exit, string unit, IReadOnlyList<string>? arguments = null, string? fromVersion = null) =>
     [
         "--unit=" + unit,
         "--collect",
         "--quiet",
+        .. fromVersion is null ? [] : new[] { "--setenv=AMNEZIAGEO_UPDATE_FROM=" + fromVersion },
         "--",
         "/bin/sh",
         "-c",
-        "bash \"$0\" >> \"$1\" 2>&1; echo $? > \"$2\"",
+        "log=$1; code=$2; shift 2; bash \"$0\" \"$@\" >> \"$log\" 2>&1; echo $? > \"$code\"",
         installer,
         log,
         exit,
+        .. arguments ?? [],
     ];
 
     private static string? Launcher() => Launchers.FirstOrDefault(File.Exists);
@@ -188,7 +191,7 @@ public sealed class PackageUpdater
         }
     }
 
-    private static void Room(string folder, long size)
+    internal static void Room(string folder, long size)
     {
         var wanted = Math.Max(size, 64L * 1024 * 1024) * 5;
         var free = FreeSpace(folder);
@@ -210,7 +213,7 @@ public sealed class PackageUpdater
         }
     }
 
-    private async Task DownloadAsync(Uri address, string path, UpdatePackage package, CancellationToken ct)
+    internal async Task DownloadAsync(Uri address, string path, UpdatePackage package, CancellationToken ct, long maxSize = MaxSize)
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
         limit.CancelAfter(StallLimit);
@@ -222,7 +225,7 @@ public sealed class PackageUpdater
             throw new HttpRequestException($"{address} answered {(int)response.StatusCode}");
         }
 
-        var ceiling = package.Size > 0 ? Math.Min(package.Size, MaxSize) : MaxSize;
+        var ceiling = package.Size > 0 ? Math.Min(package.Size, maxSize) : maxSize;
         if (response.Content.Headers.ContentLength > ceiling)
         {
             throw new InvalidDataException($"{address} is larger than the manifest says");

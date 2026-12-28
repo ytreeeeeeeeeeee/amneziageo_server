@@ -1,6 +1,11 @@
 namespace AmneziaGeo.Server.Core.Panel;
 
 /// <summary>
+/// A release source advertised to clients.
+/// </summary>
+public sealed record ClientUpdateSource(string Url, string Pin);
+
+/// <summary>
 /// Where the releases of the client are served from and how the clients learn of them.
 /// </summary>
 public sealed record ClientUpdateSettings
@@ -9,6 +14,17 @@ public sealed record ClientUpdateSettings
     /// Whether the panel offers the releases of the client at all.
     /// </summary>
     public bool IsEnabled { get; init; }
+
+    /// <summary>
+    /// Restricts downloads to linked servers.
+    /// </summary>
+    public bool LinkedOnly { get; init; }
+
+    /// <summary>
+    /// Verifies direct downloads.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? DownloadTokenHash { get; init; }
 
     /// <summary>
     /// Where the releases come from: a store of the panel or a service that stands apart.
@@ -47,6 +63,11 @@ public sealed record ClientUpdateSettings
     public bool Default { get; init; } = true;
 
     /// <summary>
+    /// Release sources advertised after the primary source.
+    /// </summary>
+    public IReadOnlyList<ClientUpdateSource> AdditionalSources { get; init; } = [];
+
+    /// <summary>
     /// Tells whether the releases come from a store of the panel.
     /// </summary>
     public bool Own => string.Equals(Source, ClientUpdateDefaults.Own, StringComparison.Ordinal);
@@ -69,6 +90,8 @@ public sealed record ClientUpdateSettings
         ArgumentNullException.ThrowIfNull(other);
 
         return IsEnabled != other.IsEnabled
+            || LinkedOnly != other.LinkedOnly
+            || DownloadTokenHash != other.DownloadTokenHash
             || !string.Equals(Source, other.Source, StringComparison.Ordinal)
             || !string.Equals(Address, other.Address, StringComparison.Ordinal)
             || !string.Equals(Token, other.Token, StringComparison.Ordinal)

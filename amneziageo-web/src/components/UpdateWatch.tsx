@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react"
+import { AdminDetails } from "@/components/AdminDetails"
 import { scopes } from "@/api/scopes"
 import { busy, useUpdate } from "@/api/update"
 import { card, secondary } from "@/components/styles"
@@ -14,6 +15,8 @@ const steps: TextKey[] = ["update.stepLoad", "update.stepInstall", "update.stepR
 
 const notes: TextKey[] = ["update.noteLoad", "update.noteInstall", "update.noteRestart"]
 
+const rollbackSteps: TextKey[] = ["update.rollbackStep", "update.stepRestart", "update.stepDone"]
+
 const tones: Record<Mark, string> = { done: "text-muted", now: "text-ink", wait: "text-faint", fail: "text-alarm" }
 
 // How long the panel may stay silent before the window lets itself be closed.
@@ -25,18 +28,30 @@ export function UpdateWatch() {
   const user = useAppSelector((s) => s.auth.user)
   const watch = useAppSelector((s) => s.ui.updateWatch)
   const hidden = useAppSelector((s) => s.ui.updateHidden)
-  const update = useUpdate(holds(user, scopes.readState))
+  const mayRead = holds(user, scopes.readState) || holds(user, scopes.manageUpdates)
+  const update = useUpdate(mayRead, watch !== null)
   const [now, setNow] = useState(() => Date.now())
   const state = update.data
-  const to = watch?.to ?? state?.run?.to ?? state?.latest?.version ?? ""
+  const run = state?.run
+  const to = watch?.to ?? run?.to ?? state?.latest?.version ?? ""
+  const rollback = watch?.rollback ?? run?.rollback ?? false
+  const labels = rollback ? rollbackSteps : steps
+  const matchingRun = run?.to === to &&
+    (watch?.runStarted === undefined || Date.parse(run.started) === Date.parse(watch.runStarted))
+    ? run
+    : undefined
   const lost = update.isError
-  const arrived = !lost && state !== undefined && to !== "" && state.current === to
-  const failed = !lost && state?.run?.state === "failed" && state.run.to === to
+  const arrived = !lost && state !== undefined && to !== "" && state.current === to &&
+    (!rollback || matchingRun?.state === "done" ||
+      (run === null && watch?.from !== undefined && watch.from !== to &&
+        update.dataUpdatedAt > watch.started && !busy(state)))
+  const failed = !lost && matchingRun?.state === "failed"
   const shown = to !== "" && hidden !== to && (watch !== null || busy(state))
   const silent = lost && now - update.dataUpdatedAt > patience
-  const installed = (state?.run?.log ?? []).some((line) => line.includes("starting ") || line.includes("handing "))
-  const at = arrived ? steps.length : lost ? 2 : state?.stage === "downloading" ? 0 : 1
-  const moving = !failed && !arrived && !silent
+  const stalled = rollback && !lost && watch !== null && now - watch.started > patience && !arrived && !failed
+  const installed = (run?.log ?? []).some((line) => line.includes("starting ") || line.includes("handing "))
+  const at = arrived ? labels.length : lost ? labels.length - 2 : rollback || state?.stage === "downloading" ? 0 : 1
+  const moving = !failed && !arrived && !silent && !stalled
 
   useEffect(() => {
     if (!shown) {
@@ -49,14 +64,14 @@ export function UpdateWatch() {
   }, [shown])
 
   useEffect(() => {
-    if (!shown || !arrived) {
+    if (!shown || !arrived || rollback) {
       return
     }
 
     const timer = window.setTimeout(() => window.location.reload(), 2000)
 
     return () => window.clearTimeout(timer)
-  }, [shown, arrived])
+  }, [shown, arrived, rollback])
 
   if (!shown) {
     return null
@@ -64,7 +79,7 @@ export function UpdateWatch() {
 
   function mark(step: number): Mark {
     if (failed) {
-      const broke = installed ? 1 : 0
+      const broke = !rollback && installed ? 1 : 0
 
       return step < broke ? "done" : step === broke ? "fail" : "wait"
     }
@@ -78,31 +93,36 @@ export function UpdateWatch() {
 
   function note(): string {
     if (failed) {
-      return t("update.noteFailed", { version: state?.current ?? "" })
+      return t(rollback ? "update.rollbackNoteFailed" : "update.noteFailed", { version: state?.current ?? "" })
     }
 
     if (arrived) {
-      return t("update.noteDone", { version: to })
+      return t(rollback ? "update.rollbackNoteDone" : "update.noteDone", { version: to })
     }
 
     if (silent) {
       return t("update.noteSilent", { minutes: Math.floor((now - update.dataUpdatedAt) / 60000) })
     }
 
-    const told = t(notes[at], { version: to })
+    if (stalled) {
+      return t("update.rollbackUnconfirmed", { version: state?.current ?? "" })
+    }
+
+    const tell = rollback ? (lost ? "update.noteRestart" : "update.rollbackNote") : notes[at]
+    const told = t(tell, { version: to })
 
     return watch === null ? told : `${told}, ${clock(now - watch.started)}`
   }
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4">
-      <div role="dialog" aria-modal="true" aria-labelledby="update-watch" className={`w-full max-w-[22rem] p-5 ${card}`}>
+      <div role="dialog" aria-modal="true" aria-labelledby="update-watch" className={`max-h-full w-full max-w-[22rem] overflow-auto p-5 wrap-anywhere ${card}`}>
         <div id="update-watch" className="text-[15px] font-semibold text-ink">
-          {t("update.watchTitle", { version: to })}
+          {t(rollback ? "update.rollbackTitle" : "update.watchTitle", { version: to })}
         </div>
 
         <ol className="mt-3 flex flex-col gap-2 text-sm">
-          {steps.map((step, i) => (
+          {labels.map((step, i) => (
             <li key={step} className={`flex items-center gap-2 ${tones[mark(i)]}`}>
               <Sign mark={mark(i)} />
               {t(step)}
@@ -114,18 +134,37 @@ export function UpdateWatch() {
           <span className="absolute inset-y-0 w-[35%] animate-slide rounded-full bg-brand" />
         </div>
 
-        <div className={`mt-3 text-[13px] ${failed ? "text-alarm" : arrived ? "text-good" : "text-muted"}`}>{note()}</div>
+        <div
+          role="status"
+          className={`mt-3 text-[13px] ${failed || stalled ? "text-alarm" : arrived ? "text-good" : "text-muted"}`}
+        >
+          {note()}
+          {(failed || silent || stalled) && (
+            <>
+              {" "}{t("update.contact")}
+              <AdminDetails text={t(failed ? "update.inspect" : "update.verifyStatus")} />
+            </>
+          )}
+        </div>
 
-        {failed && state?.run !== null && state?.run !== undefined && state.run.log.length > 0 && (
+        {failed && matchingRun.log.length > 0 && (
           <details className="mt-2 text-[13px]">
             <summary className="cursor-pointer text-muted">{t("update.log")}</summary>
             <pre className="mt-2 max-h-48 overflow-auto text-xs whitespace-pre-wrap text-muted">
-              {state.run.log.join("\n")}
+              {matchingRun.log.join("\n")}
             </pre>
           </details>
         )}
 
-        {(failed || silent) && (
+        {rollback && arrived && (
+          <div className="mt-4 flex justify-end">
+            <button type="button" onClick={() => window.location.reload()} className={secondary}>
+              {t("update.reloadPanel")}
+            </button>
+          </div>
+        )}
+
+        {(failed || silent || stalled) && (
           <div className="mt-4 flex justify-end">
             <button type="button" onClick={() => dispatch(updateClosed(to))} className={secondary}>
               {t("update.close")}

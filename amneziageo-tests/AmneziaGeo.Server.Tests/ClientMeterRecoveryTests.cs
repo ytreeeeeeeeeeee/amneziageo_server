@@ -120,6 +120,55 @@ public sealed class ClientMeterRecoveryTests
         }
     }
 
+    [Fact]
+    public async Task ReadingsOnlyCountPeersOnTheClientsOwnInterface()
+    {
+        using var bench = new Bench();
+        var draft = ConfigDefaults.Fresh("awg1") with { Address = ["10.8.0.1/24"], ListenPort = 51820 };
+        var otherDraft = ConfigDefaults.Fresh("awg2") with { Address = ["10.8.1.1/24"], ListenPort = 51821 };
+        var first = (await bench.Configs.AddAsync(draft, default).ConfigureAwait(false)).Record!;
+        var second = (await bench.Configs.AddAsync(otherDraft, default).ConfigureAwait(false)).Record!;
+        var firstProfile = ClientDefaults.Fresh(first.Id, "first") with { Address = ["10.8.0.2/32"] };
+        var secondProfile = ClientDefaults.Fresh(second.Id, "second") with { Address = ["10.8.1.2/32"] };
+        var firstClient = (await bench.Clients.AddAsync(firstProfile, default).ConfigureAwait(false)).Record!;
+        var secondClient = (await bench.Clients.AddAsync(secondProfile, default).ConfigureAwait(false)).Record!;
+        var kernel = new Kernel();
+        var ledger = new TrafficLedger(bench.Clock);
+        var file = new InterfaceFile(new InterfaceFileOptions { KeepFile = false });
+        var host = new ClientHost(new Ledger(), kernel, file, bench.Clock, ledger);
+        using var meter = new ClientMeter(bench.Scopes, kernel, host, ledger, bench.Clock,
+            NullLogger<ClientMeter>.Instance);
+
+        var firstPeer = new AwgPeer { PublicKey = firstClient.PublicKey };
+        var secondPeer = new AwgPeer { PublicKey = secondClient.PublicKey };
+        var firstDevice = new AwgDevice { Name = first.Name, Index = 1, Peers = [firstPeer] };
+        var secondDevice = new AwgDevice { Name = second.Name, Index = 2, Peers = [secondPeer] };
+        kernel.Hold(firstDevice);
+        kernel.Hold(secondDevice);
+        await meter.MeasureAsync(default).ConfigureAwait(false);
+
+        var updatedFirst = firstDevice with
+        {
+            Peers = [secondPeer with { RxBytes = 500, TxBytes = 600 }, firstPeer with { RxBytes = 1, TxBytes = 2 }],
+        };
+        var updatedSecond = secondDevice with
+        {
+            Peers = [secondPeer with { RxBytes = 3, TxBytes = 4 }, firstPeer with { RxBytes = 800, TxBytes = 900 }],
+        };
+        kernel.Hold(updatedFirst);
+        kernel.Hold(updatedSecond);
+        var tick = TimeSpan.FromSeconds(2);
+        bench.Clock.Pass(tick);
+        await meter.MeasureAsync(default).ConfigureAwait(false);
+
+        var firstUsage = ledger.Used(firstClient);
+        var secondUsage = ledger.Used(secondClient);
+        Assert.Equal(1UL, firstUsage.Rx);
+        Assert.Equal(2UL, firstUsage.Tx);
+        Assert.Equal(3UL, secondUsage.Rx);
+        Assert.Equal(4UL, secondUsage.Tx);
+    }
+
     private static AwgDevice Device(string key, ulong bytes) => new()
     {
         Name = "awg1",

@@ -148,6 +148,7 @@ public class RoutingExchangeTests
             .PlanAsync(doc, theirs.Rules, theirs.Presets, theirs.Geo, theirs.Outbounds, theirs.Clients, CancellationToken.None)
             .ConfigureAwait(false);
 
+        Assert.Equal(["tunnel"], plan.DetachedRules);
         Assert.Equal(["away"], plan.MissingOutbounds);
         Assert.Equal(["client-1"], plan.MissingClients);
         Assert.Equal(["rule 'tunnel': the outbound 'away' and the clients 'client-1' are not on this server"], plan.Detached);

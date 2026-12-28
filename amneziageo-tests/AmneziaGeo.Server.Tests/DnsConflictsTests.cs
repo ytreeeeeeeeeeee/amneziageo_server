@@ -22,7 +22,7 @@ public class DnsConflictsTests
         {
             Settings = Off,
             Configs = [Config(1, "awg1", "10.8.0.1/24")],
-            Templates = [new ClientTemplate { Id = 2, Name = "names", StandIns = true }],
+            Templates = [new ClientTemplate { Id = 2, Name = "names", Entries = ["domain:example.com"], StandIns = true }],
             Clients =
             [
                 Client(1, 1, "anna"),
@@ -115,7 +115,7 @@ public class DnsConflictsTests
         {
             Settings = On,
             Configs = [Config(1, "awg1", "10.8.0.1/24")],
-            Templates = [new ClientTemplate { Id = 2, Name = "names", StandIns = true }],
+            Templates = [new ClientTemplate { Id = 2, Name = "names", Entries = ["domain:example.com"], StandIns = true }],
             Clients =
             [
                 Client(1, 1, "anna") with { DnsMode = DnsChoice.Panel },
@@ -232,7 +232,7 @@ public class DnsConflictsTests
         {
             Settings = On,
             Configs = [Config(1, "awg1", "10.8.0.1/24"), Config(2, "awg2", "10.8.1.1/24"), Config(3, "awg3", "10.8.2.1/24")],
-            Templates = [new ClientTemplate { Id = 2, Name = "names", StandIns = true }],
+            Templates = [new ClientTemplate { Id = 2, Name = "names", Entries = ["domain:example.com"], StandIns = true }],
             Clients = [Client(1, 2, "guest") with { TemplateId = 2 }, Client(2, 1, "anna") with { TemplateId = 2 }],
         };
         var kept = open with { KeptOut = ["awg2"] };
@@ -257,7 +257,7 @@ public class DnsConflictsTests
         {
             Settings = On,
             Configs = [Config(1, "awg1", "10.8.0.1/24"), Config(2, "awg2", "10.8.1.1/24")],
-            Templates = [new ClientTemplate { Id = 2, Name = "names", StandIns = true }],
+            Templates = [new ClientTemplate { Id = 2, Name = "names", Entries = ["domain:example.com"], StandIns = true }],
             Clients = [Client(1, 2, "guest") with { TemplateId = 2 }, Client(2, 1, "anna")],
         };
         var draft = new TemplateRequest("names", ["youtube.com"], [], null, null, StandIns: true, Clients: [2]);

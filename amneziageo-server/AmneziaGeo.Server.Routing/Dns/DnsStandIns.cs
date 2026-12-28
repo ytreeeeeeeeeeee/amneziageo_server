@@ -15,7 +15,9 @@ namespace AmneziaGeo.Server.Routing.Dns;
 /// <param name="Address">The stand-in address the name is answered with.</param>
 /// <param name="Real">The address the stand-in leads to, or null when none is known.</param>
 /// <param name="Seen">When the name was asked about last.</param>
-public sealed record DnsStandIn(string Name, IPAddress Address, IPAddress? Real, DateTimeOffset Seen, string Scope = "");
+/// <param name="Scope">The DNS route.</param>
+/// <param name="Until">The last confirmed expiry of the real address.</param>
+public sealed record DnsStandIn(string Name, IPAddress Address, IPAddress? Real, DateTimeOffset Seen, string Scope = "", DateTimeOffset? Until = null);
 
 /// <summary>
 /// Hands out the stand-in addresses the resolver answers names with and writes for the host where they lead.
@@ -43,7 +45,7 @@ public sealed class DnsStandIns
 
     private readonly Dictionary<uint, string> _owners = [];
 
-    private readonly Dictionary<uint, IPAddress> _laid = [];
+    private readonly Dictionary<uint, Target> _laid = [];
 
     private readonly TimeProvider _time;
 
@@ -54,6 +56,9 @@ public sealed class DnsStandIns
     private long _stirs;
 
     private bool _spoiled;
+    private bool _changed;
+    private DateTimeOffset _checkedAt;
+    private DateTimeOffset _nextExpiry = DateTimeOffset.MaxValue;
 
     /// <summary>
     /// ctor
@@ -100,7 +105,7 @@ public sealed class DnsStandIns
     /// Returns the stand-in address of a name, taking one when the name has none, and leads it to one of the real
     /// addresses; tells whether the host has yet to learn where it leads.
     /// </summary>
-    public IPAddress Take(string name, IReadOnlyList<IPAddress> real, out bool waiting, string scope = "")
+    public IPAddress Take(string name, IReadOnlyList<IPAddress> real, out bool waiting, string scope = "", TimeSpan? lifetime = null)
     {
         ArgumentNullException.ThrowIfNull(name);
         ArgumentNullException.ThrowIfNull(real);
@@ -124,13 +129,21 @@ public sealed class DnsStandIns
             }
 
             held.Seen = now;
-            if (held.Real is null || !four.Contains(held.Real))
+            var until = now + (lifetime ?? Kept);
+            var changed = held.Real is null || !four.Contains(held.Real);
+            if (changed || held.Until <= now || (lifetime.HasValue && held.Until < until))
             {
-                held.Real = four[0];
+                held.Until = until;
+                _changed = true;
+                if (changed)
+                {
+                    held.Real = four[0];
+                }
+
                 Interlocked.Increment(ref _stirs);
             }
 
-            waiting = !_laid.TryGetValue(held.Slot, out var laid) || !laid.Equals(held.Real);
+            waiting = !_laid.TryGetValue(held.Slot, out var laid) || !laid.Address.Equals(held.Real) || laid.Until != held.Until;
 
             return Address(held.Slot);
         }
@@ -145,7 +158,7 @@ public sealed class DnsStandIns
 
         lock (_sync)
         {
-            return _owners.TryGetValue(Number(address), out var key) ? _names[key].Real : null;
+            return _owners.TryGetValue(Number(address), out var key) && _names[key].Until > _time.GetUtcNow() ? _names[key].Real : null;
         }
     }
 
@@ -156,7 +169,7 @@ public sealed class DnsStandIns
     {
         lock (_sync)
         {
-            return [.. _names.Select(pair => new DnsStandIn(pair.Value.Name, Address(pair.Value.Slot), pair.Value.Real, pair.Value.Seen, pair.Value.Scope))];
+            return [.. _names.Select(pair => new DnsStandIn(pair.Value.Name, Address(pair.Value.Slot), pair.Value.Real, pair.Value.Seen, pair.Value.Scope, pair.Value.Until))];
         }
     }
 
@@ -178,9 +191,11 @@ public sealed class DnsStandIns
                     continue;
                 }
 
-                var real = one.Real is { AddressFamily: AddressFamily.InterNetwork } ? one.Real : null;
-                _names[key] = new Stand(slot, real, one.Seen, Key(one.Name), one.Scope);
+                var real = one.Until > _time.GetUtcNow() && one.Real is { AddressFamily: AddressFamily.InterNetwork }
+                    ? one.Real : null;
+                _names[key] = new Stand(slot, real, one.Seen, Key(one.Name), one.Scope) { Until = one.Until ?? default };
                 _owners[slot] = key;
+                _changed = true;
             }
         }
     }
@@ -213,7 +228,11 @@ public sealed class DnsStandIns
             _laid.Clear();
             _spoiled = false;
 
-            return Adds(Wanted());
+            var now = _time.GetUtcNow();
+            var wanted = Wanted(now);
+            var text = Adds(wanted);
+            Checked(now);
+            return text;
         }
     }
 
@@ -226,6 +245,7 @@ public sealed class DnsStandIns
         {
             _laid.Clear();
             _spoiled = false;
+            _changed = true;
         }
     }
 
@@ -236,32 +256,45 @@ public sealed class DnsStandIns
     {
         lock (_sync)
         {
+            var now = _time.GetUtcNow();
             if (_spoiled)
             {
                 _laid.Clear();
                 _spoiled = false;
+                var restoredTargets = Wanted(now);
+                var restored = Adds(restoredTargets);
+                Checked(now);
 
-                return $"flush map inet {RouteRuleset.TableName} {MapName}\n" + Adds(Wanted());
+                return $"flush map inet {RouteRuleset.TableName} {MapName}\n" + restored;
             }
 
-            var wanted = Wanted();
+            if (!_changed && now >= _checkedAt && now < _nextExpiry)
+            {
+                return string.Empty;
+            }
+
+            var wanted = Wanted(now);
             var gone = _laid
-                .Where(pair => !wanted.TryGetValue(pair.Key, out var real) || !real.Equals(pair.Value))
-                .Select(pair => pair.Key)
-                .ToHashSet();
-            var added = wanted.Where(pair => !_laid.ContainsKey(pair.Key) || gone.Contains(pair.Key)).ToArray();
+                .Where(pair => !wanted.TryGetValue(pair.Key, out var target) || target != pair.Value)
+                .ToArray();
+            var added = wanted.Where(pair => !_laid.TryGetValue(pair.Key, out var target) || target != pair.Value).ToArray();
             var text = new StringBuilder();
             foreach (var batch in gone.Chunk(MaxBatch))
             {
+                AppendAdds(text, batch, now);
+                var addresses = batch.Select(pair => Address(pair.Key).ToString());
                 text.Append("delete element inet ").Append(RouteRuleset.TableName).Append(' ').Append(MapName);
-                text.Append(" { ").Append(string.Join(", ", batch.Select(slot => Address(slot).ToString()))).Append(" }\n");
-                foreach (var slot in batch)
+                text.Append(" { ").Append(string.Join(", ", addresses)).Append(" }\n");
+                foreach (var pair in batch)
                 {
-                    _laid.Remove(slot);
+                    _laid.Remove(pair.Key);
                 }
             }
 
-            return text.Append(Adds(added)).ToString();
+            var additions = Adds(added);
+            text.Append(additions);
+            Checked(now);
+            return text.ToString();
         }
     }
 
@@ -277,13 +310,13 @@ public sealed class DnsStandIns
     }
 
     // Writes the commands that add the elements and takes the host as holding them.
-    private string Adds(IEnumerable<KeyValuePair<uint, IPAddress>> elements)
+    private string Adds(IEnumerable<KeyValuePair<uint, Target>> elements)
     {
         var text = new StringBuilder();
+        var now = _time.GetUtcNow();
         foreach (var batch in elements.Chunk(MaxBatch))
         {
-            text.Append("add element inet ").Append(RouteRuleset.TableName).Append(' ').Append(MapName).Append(" { ");
-            text.Append(string.Join(", ", batch.Select(pair => $"{Address(pair.Key)} : {pair.Value}"))).Append(" }\n");
+            AppendAdds(text, batch, now);
             foreach (var pair in batch)
             {
                 _laid[pair.Key] = pair.Value;
@@ -293,8 +326,42 @@ public sealed class DnsStandIns
         return text.ToString();
     }
 
-    private Dictionary<uint, IPAddress> Wanted() =>
-        _names.Values.Where(held => held.Real is not null).ToDictionary(held => held.Slot, held => held.Real!);
+    private static void AppendAdds(
+        StringBuilder text,
+        IReadOnlyList<KeyValuePair<uint, Target>> batch,
+        DateTimeOffset now)
+    {
+        var elements = batch.Select(pair =>
+        {
+            var seconds = Math.Max(1, (int)Math.Ceiling((pair.Value.Until - now).TotalSeconds));
+            var address = Address(pair.Key);
+            return $"{address} timeout {seconds}s : {pair.Value.Address}";
+        });
+        text.Append("add element inet ").Append(RouteRuleset.TableName).Append(' ').Append(MapName);
+        text.Append(" { ").Append(string.Join(", ", elements)).Append(" }\n");
+    }
+
+    private readonly record struct Target(IPAddress Address, DateTimeOffset Until);
+
+    private Dictionary<uint, Target> Wanted(DateTimeOffset now) =>
+        _names.Values.Where(held => held.Real is not null && held.Until > now)
+            .ToDictionary(held => held.Slot, held => new Target(held.Real!, held.Until));
+
+    private void Checked(DateTimeOffset now)
+    {
+        var next = DateTimeOffset.MaxValue;
+        foreach (var target in _laid.Values)
+        {
+            if (target.Until < next)
+            {
+                next = target.Until;
+            }
+        }
+
+        _checkedAt = now;
+        _nextExpiry = next;
+        _changed = false;
+    }
 
     // Returns the slot a name lands on: the one its digest points at, or the next free one after it; a full range
     // lets the name asked about longest ago go first.
@@ -323,6 +390,7 @@ public sealed class DnsStandIns
         if (_names.Remove(key, out var held))
         {
             _owners.Remove(held.Slot);
+            _changed = true;
             Interlocked.Increment(ref _stirs);
         }
     }
@@ -353,6 +421,8 @@ public sealed class DnsStandIns
         public uint Slot { get; } = slot;
 
         public IPAddress? Real { get; set; } = real;
+
+        public DateTimeOffset Until { get; set; }
 
         public DateTimeOffset Seen { get; set; } = seen;
     }

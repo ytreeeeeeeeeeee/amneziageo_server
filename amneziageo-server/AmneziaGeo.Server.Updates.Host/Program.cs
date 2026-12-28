@@ -1,12 +1,32 @@
 using System.Net;
+using AmneziaGeo.Server.Api.Federation;
 using AmneziaGeo.Server.Updates;
 using AmneziaGeo.Server.Updates.Host;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.AspNetCore.Server.Kestrel.Https;
+using Microsoft.Data.Sqlite;
 
-var builder = WebApplication.CreateSlimBuilder(args);
+var federationCommand = args is ["federation", ..];
+var builder = WebApplication.CreateSlimBuilder(federationCommand ? [] : args);
 var options = new UpdatesOptions();
 builder.Configuration.GetSection(UpdatesOptions.Section).Bind(options);
+var store = new ReleaseStore(options.Directory) { LinkedOnly = true };
+var federationFault = await ConfigureFederationAsync(builder, store).ConfigureAwait(false);
+if (federationCommand)
+{
+    var commands = builder.Build();
+    await using (commands.ConfigureAwait(false))
+    {
+        if (federationFault is not null)
+        {
+            commands.Logger.LogError(federationFault, "The update federation state is unavailable");
+            return 1;
+        }
+
+        return await StandaloneFederationCommands.RunAsync(commands, args, CancellationToken.None).ConfigureAwait(false);
+    }
+}
+
 var certificate = HostCertificate.Of(options);
 var endpoints = options.Entries.Select(Parse).ToArray();
 if (!string.IsNullOrWhiteSpace(options.CertificateCatalog))
@@ -18,7 +38,6 @@ if (!string.IsNullOrWhiteSpace(options.CertificateCatalog))
 }
 
 var (token, made) = Token(options);
-var store = new ReleaseStore(options.Directory);
 var version = typeof(UpdatesOptions).Assembly.GetName().Version?.ToString() ?? "0.0.0";
 using var window = new UpdateWindow(Path.Combine(builder.Environment.ContentRootPath, "wwwroot"), WebPath(options), options.Path, version);
 builder.WebHost.ConfigureKestrel(kestrel =>
@@ -53,6 +72,16 @@ builder.WebHost.ConfigureKestrel(kestrel =>
 });
 
 var app = builder.Build();
+if (federationFault is null)
+{
+    app.MapFederationExchange(requireSigning: true);
+    app.MapStandaloneReleaseSync(options.Path, token);
+}
+else
+{
+    app.Logger.LogWarning(federationFault, "The update federation state is unavailable");
+}
+
 app.Logger.LogInformation(
     "the releases answer from {Listen} under {Path}, kept in {Directory}",
     string.Join(", ", options.Entries),
@@ -74,7 +103,7 @@ if (!window.Present)
     app.Logger.LogWarning("the web interface is not there: {Page} is missing", Path.Combine(builder.Environment.ContentRootPath, "wwwroot", UpdateWindow.PageName));
 }
 
-app.Run(async context =>
+app.MapFallback("{**path}", async context =>
 {
     if (context.Request.Path == "/health")
     {
@@ -88,7 +117,7 @@ app.Run(async context =>
         return;
     }
 
-    if (!await UpdateApi.TryAnswerAsync(context, options.Path, store, asking => UpdateToken.Holds(asking, token)).ConfigureAwait(false))
+    if (!await UpdateApi.TryAnswerAsync(context, options.Path, store, MayManage).ConfigureAwait(false))
     {
         context.Response.StatusCode = StatusCodes.Status404NotFound;
     }
@@ -96,7 +125,22 @@ app.Run(async context =>
 
 await app.RunAsync().ConfigureAwait(false);
 
+bool MayManage(HttpContext context) => federationFault is null && UpdateToken.Holds(context, token);
+
 return 0;
+
+static async Task<Exception?> ConfigureFederationAsync(WebApplicationBuilder builder, ReleaseStore store)
+{
+    try
+    {
+        await builder.AddStandaloneUpdateFederationAsync(store, CancellationToken.None).ConfigureAwait(false);
+        return null;
+    }
+    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or SqliteException)
+    {
+        return ex;
+    }
+}
 
 // Reads the token from the options or its file, making and writing one when there is none.
 static (string Token, bool Made) Token(UpdatesOptions options)

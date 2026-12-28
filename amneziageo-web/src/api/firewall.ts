@@ -1,3 +1,4 @@
+import { recheckDns } from "./dns"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { client } from "./client"
 
@@ -40,16 +41,29 @@ export interface TunnelFirewallCheck {
 export function useTunnelFirewall(id?: number) {
   return useQuery({
     queryKey: ["firewall", "tunnel", id],
-    queryFn: async () => (await client.get<{ resolverRunning: boolean; checks: TunnelFirewallCheck[] }>("/firewall/tunnel/" + id)).data,
+    queryFn: async ({ signal }) => (await client.get<{ resolverRunning: boolean; checks: TunnelFirewallCheck[] }>("/firewall/tunnel/" + id, { signal })).data,
     enabled: id !== undefined,
     staleTime: 10000,
+  })
+}
+
+export function useAllowTunnel() {
+  const cache = useQueryClient()
+  return useMutation({
+    mutationFn: async ({ id, checks }: { id: number; checks: TunnelFirewallCheck[] }) => {
+      await client.post("/firewall/tunnel/" + id + "/allow", checks)
+    },
+    onSettled: async (_data, _error, { id }) => {
+      recheckDns(cache)
+      await cache.invalidateQueries({ queryKey: ["firewall", "tunnel", id] })
+    },
   })
 }
 
 export function usePortState(port: number, enabled: boolean, protocol: "tcp" | "udp" = "tcp") {
   return useQuery({
     queryKey: ["firewall", "port", protocol, port],
-    queryFn: async () => (await client.get<FirewallPort>("/firewall/port", { params: { port, protocol } })).data,
+    queryFn: async ({ signal }) => (await client.get<FirewallPort>("/firewall/port", { params: { port, protocol }, signal })).data,
     enabled: enabled && Number.isInteger(port) && port > 0 && port <= 65535,
     staleTime: 10000,
   })
@@ -74,6 +88,7 @@ export function useOpenPort() {
     mutationFn: async (owner: PortOwner) => {
       await client.post(pathOf(owner))
     },
+    onSuccess: () => recheckDns(queryClient),
     onSettled: async (_answer, _error, owner) => {
       await queryClient.invalidateQueries({ queryKey: ["firewall"] })
       await queryClient.invalidateQueries({ queryKey: [keyOf(owner)] })

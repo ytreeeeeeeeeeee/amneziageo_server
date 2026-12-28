@@ -14,13 +14,42 @@ The standalone service accepts TCP connections directly from its catalog and req
 
 `proxy-install.sh --rollback` selects the previous proxy release. `--disable` stops the service without deleting configuration. `--remove` unregisters the service while keeping configurations and releases. Read logs with `journalctl -u amneziageo-proxy.service` and health from `/var/lib/amneziageo-proxy/status.json`. Invalid catalog updates stop their listeners and report `invalid-proxy-catalog`.
 
+## Linked proxy servers
+
+Select `role=components` and `components=proxy` in the installer answers. Both package and Docker
+use the signed server artifact. Docker starts the proxy executable with its own directories and
+control socket. It needs no Docker socket or network administration capability.
+
+To enable signed catalog exchange, set `Federation__Port`, `Federation__Listen` (default `127.0.0.1`),
+`Federation__Certificate` and `Federation__CertificateKey` in `/etc/amneziageo-proxy/service.env`.
+Use a free HTTPS port, a PEM chain trusted by the peer and its private key. Restart the service
+after changing these values. For private peers, set `Federation__AllowedPrivateAddresses__0` to the
+peer IP and increment the index for additional addresses. Use the same environment for CLI commands.
+
+```bash
+umask 077
+amneziageo-proxy federation invite https://edge.example.net:9443/ send > invitation.txt
+amneziageo-proxy federation list
+amneziageo-proxy federation policy "$peer_id" proxy publish-to-clients on
+amneziageo-proxy federation refresh "$peer_id"
+```
+
+Apply the invitation at the receiving server before listing peers. Use `both` only for two proxy
+servers. The signed catalog carries live addresses, transports, authentication requirements and
+destination hashes. Credentials remain private. A standalone node has no local VPN destinations,
+so a local-only proxy offers no paths to a remote VPN. Use `federation remove <peer-id>` to revoke a link.
+
+## Built-in proxy controls
+
+In **Proxy server**, **This server** shows whether the local component is built into the panel, installed as a package or installed in Docker. A stopped built-in proxy with an empty catalog displays **Not configured**. To start it, add or enable a proxy hosted on that server. Stopping the built-in proxy closes its listeners and keeps the catalog and its enabled switches. The stopped state survives a panel restart. The operator needs the permissions to manage access and proxies.
+
 ## Catalog and remote hosts
 
-Open **Proxies** from the sidebar. The public host, port and path are published to clients. The Server port is the local listener for a hosted proxy and defaults to the public port. Set a different listener when a reverse proxy, such as Nginx, accepts the public connection. Select WebSocket, HTTP or QUIC. HTTP selects GET or POST. All transports require TLS; QUIC uses TLS 1.3. The editor has no cleartext option. Certificate trust/name or an explicitly configured SHA-256 pin is required. The existing certificate files and renewal mechanism apply. HTTP GET uses the AmneziaGeo mark.
+Open **Proxy server** from the sidebar. The public host, port and path are published to clients. The Server port is the local listener for a hosted proxy and defaults to the public port. Set a different listener when a reverse proxy, such as Nginx, accepts the public connection. Select WebSocket, HTTP or QUIC. HTTP selects GET or POST. All transports require TLS; QUIC uses TLS 1.3. The editor has no cleartext option. Certificate trust/name or an explicitly configured SHA-256 pin is required. The existing certificate files and renewal mechanism apply. HTTP GET uses the AmneziaGeo mark.
 
 The public Host/port/path are advertised to clients. The server port can override the public port; paths remain unique by the existing shared-port rules, independently of Host. `originHttp` remains a legacy contract field, but cleartext origin operation is rejected by the current policy. Public CDN TLS does not replace protected origin TLS. Compatibility retains identities and selections, not permission to start an invalid connection.
 
-Clear “Run on this server” to publish a proxy hosted elsewhere. Certificate file paths then describe that host and are not read locally. `GET /api/proxies/{id}/export` under the proxy-management scope produces a standalone catalog with the credentials of clients currently selected by their templates. Transfer it through an authenticated channel to the proxy host. Repeat the export after changing template/client access. The proxy root secret, WireGuard keys and catalog-signing key are not exported. Combine entries into one version-1 service catalog when publishing several proxies.
+Clear “Run on this server” to publish a proxy hosted elsewhere. Certificate file paths then describe that host and are not read locally. `GET /api/proxies/{id}/export` under the proxy-management scope produces a standalone catalog with the credentials of clients whose effective proxy lists include that proxy. Transfer it through an authenticated channel to the proxy host. Repeat the export after changing template/client access. The proxy root secret, WireGuard keys and catalog-signing key are not exported. Combine entries into one version-1 service catalog when publishing several proxies.
 
 The catalog contains `version: 1` and a `proxies` array. Each entry carries `id`, `name`, `transport` (`websocket`, `http`, `quic`), `host`, `port`, `path`, `credentials`, `useCertificate`, and optional `listenPort`, certificate paths, `originHttp` and `targets`. HTTP requires `protocolVersion: 2` and `httpMethod: GET|POST`. `targets` uses the existing `restricted`/`destinations` policy; restricted entries preserve destination boundaries for all transports. Other protocol versions are rejected.
 
@@ -36,7 +65,7 @@ The panel offers three destination modes independently of the public proxy host,
 
 Local policies are expanded before generating WS, HTTP GET/POST and QUIC backend rules, checking WS handshakes/probes, exporting a standalone catalog, and publishing hello. An unexpanded local policy, missing local interfaces, malformed policy or expansion exceeding the existing 64-destination limit never becomes unrestricted. Existing catalog entries without `local` retain their previous selected/any policy. API updates omitting `targets` or sending `targets: null` preserve the stored policy. No credential, proxy id, catalog source or template membership is regenerated.
 
-Both hello contracts (`proxies` version 1 and `proxiesV2` version 2) add `scope: "local"|"selected"|"any"` to each item. `targets` retains its existing concrete `restricted`/`destinations` representation: local policies publish the expanded allowlist, selected policies publish their exact allowlist, and unrestricted items omit the effective restriction. Existing clients can use `targets` without recognizing `scope`; clients using `scope` should still filter configurations against the effective `targets`. The publishing catalog remains the template's selection rather than being filtered to only the currently connected VPN interface.
+Both hello contracts (`proxies` version 1 and `proxiesV2` version 2) add `scope: "local"|"selected"|"any"` to each item. `targets` retains its existing concrete `restricted`/`destinations` representation: local policies publish the expanded allowlist, selected policies publish their exact allowlist, and unrestricted items omit the effective restriction. Existing clients can use `targets` without recognizing `scope`; clients using `scope` should still filter configurations against the effective `targets`. A catalog without automatic failover can include proxies for other destinations. An automatic offer includes only proxies that allow the configuration's VPN host and UDP port.
 
 Changing an interface updates local policies when services settle; HTTP and QUIC also refresh through the existing runtime watcher. Exported standalone catalogs contain a concrete snapshot of the management server's permitted destinations. Repeat the export after changing relevant interface hosts, ports, addresses or enabled state. Destination restrictions are enforced by the proxy backend in addition to the client-side choice filter.
 

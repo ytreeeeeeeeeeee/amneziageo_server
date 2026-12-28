@@ -1,5 +1,6 @@
-import { useEffect } from "react"
+import { useEffect, useState } from "react"
 import type { ReactNode } from "react"
+import { useLocation } from "react-router-dom"
 import { whoAmI } from "@/api/auth"
 import { renew } from "@/api/client"
 import { refresh } from "@/api/tokens"
@@ -11,12 +12,14 @@ export function Boot({ children }: { children: ReactNode }) {
   const t = useText()
   const dispatch = useAppDispatch()
   const status = useAppSelector((s) => s.auth.status)
+  const location = useLocation()
+  const [temporaryLogin] = useState(location.state?.temporaryLogin === true)
 
   useEffect(() => {
     let alive = true
 
     async function restore() {
-      if (!refresh() || !(await renew())) {
+      if (temporaryLogin || !refresh() || !(await renew())) {
         dispatch(sessionClosed())
         return
       }
@@ -36,7 +39,7 @@ export function Boot({ children }: { children: ReactNode }) {
     return () => {
       alive = false
     }
-  }, [dispatch])
+  }, [dispatch, temporaryLogin])
 
   if (status === "unknown") {
     return (

@@ -33,7 +33,7 @@ public sealed record DnsSettings
     public int CacheSize { get; init; } = DnsDefaults.CacheSize;
 
     /// <summary>
-    /// The shortest an answer is held back, in seconds.
+    /// The minimum TTL for cache admission, in seconds.
     /// </summary>
     public int MinTtl { get; init; } = DnsDefaults.MinTtl;
 
@@ -61,6 +61,10 @@ public sealed record DnsSettings
     /// How long an answered address stays in the set of a rule.
     /// </summary>
     public TimeSpan NameLifetime => TimeSpan.FromMinutes(NameMinutes);
+
+    public uint Limit(uint ttl) => Math.Min(ttl, (uint)Math.Min(MaxTtl, NameLifetime.TotalSeconds));
+
+    public TimeSpan RouteLifetime(uint ttl) => TimeSpan.FromSeconds(Math.Max(1u, Limit(ttl)));
 
     /// <summary>
     /// Tells whether the other settings ask anything else of the resolver.

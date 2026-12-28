@@ -9,18 +9,18 @@ export const dnsPresets = [
   { key: "quad9", name: "Quad9", servers: ["9.9.9.9"] },
 ] as const
 
-export type DnsChoice = "default" | "custom" | typeof dnsPresets[number]["key"]
+export type DnsChoice = "default" | "system" | "custom" | typeof dnsPresets[number]["key"]
 
 type DnsFields = Pick<TrafficRuleDraft, "dnsMode" | "dns" | "dnsMembers">
 
 export function dnsChoice(rule: DnsFields): DnsChoice {
-  if (rule.dnsMode === "default") { return "default" }
+  if (rule.dnsMode !== "custom") { return rule.dnsMode }
   if (Object.keys(rule.dnsMembers ?? {}).length > 0) { return "custom" }
   return dnsPresets.find((one) => one.servers.length === rule.dns.length && one.servers.every((value, index) => value === rule.dns[index]))?.key ?? "custom"
 }
 
 export function dnsChosen(rule: DnsFields, choice: DnsChoice): DnsFields {
-  if (choice === "default") { return { dnsMode: "default", dns: [], dnsMembers: {} } }
+  if (choice === "default" || choice === "system") { return { dnsMode: choice, dns: [], dnsMembers: {} } }
   const preset = dnsPresets.find((one) => one.key === choice)
   if (preset) { return { dnsMode: "custom", dns: [...preset.servers], dnsMembers: {} } }
   return { dnsMode: "custom", dns: rule.dnsMode === "custom" ? rule.dns : [], dnsMembers: rule.dnsMode === "custom" ? rule.dnsMembers : {} }
@@ -42,8 +42,8 @@ export function dnsPolicy(rule: DnsFields, entry: Pick<EntryDraft, "action" | "o
   const choice = dnsChoice(rule)
   const result = (state: DnsPolicy["state"], options: DnsOption[] = [], variant: DnsPolicy["variant"] = "single"): DnsPolicy => ({ state, choice, variant, options })
   if (entry.action === "block") { return result("blocked") }
-  if (entry.action === "direct") {
-    const servers = rule.dnsMode === "default" ? hostDns : rule.dns
+  if (entry.action === "direct" || rule.dnsMode === "system") {
+    const servers = rule.dnsMode === "custom" ? rule.dns : hostDns
     return result(servers.length > 0 ? "resolved" : "missing", [{ path: "", servers }])
   }
   const server = outbounds.find((one) => one.name === entry.outbound)

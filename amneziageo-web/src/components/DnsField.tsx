@@ -109,6 +109,7 @@ export function DnsServerChoice({ mode }: { mode: DnsMode | undefined }) {
 // What a file of the draft would name and what the draft would contradict, what is given between them standing there.
 export function DnsOutcome({
   check,
+  checking,
   caption,
   view,
   skip,
@@ -116,6 +117,7 @@ export function DnsOutcome({
   children,
 }: {
   check: DnsCheck | undefined
+  checking: boolean
   caption: TextKey
   view: DnsView
   skip?: string[]
@@ -130,9 +132,9 @@ export function DnsOutcome({
 
   return (
     <>
-      {check.lines.length > 0 && <div className="text-sm text-muted sm:col-span-2">{linesText(t, check.lines, caption)}</div>}
+      {check.lines.length > 0 && <div className="min-w-0 text-sm wrap-anywhere text-muted sm:col-span-2">{linesText(t, check.lines, caption)}</div>}
       {children}
-      <DnsNotes findings={check.findings} view={view} skip={skip} members={members} />
+      <DnsNotes checking={checking} findings={check.findings} view={view} skip={skip} members={members} />
     </>
   )
 }

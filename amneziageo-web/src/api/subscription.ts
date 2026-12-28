@@ -36,11 +36,13 @@ export function useSaveSubscription() {
   const queryClient = useQueryClient()
 
   return useMutation({
+    mutationKey: ["settings", "subscriptions"],
     mutationFn: (draft: SubscriptionDraft & Holding) => client.put("/subscription", draft),
     onSuccess: async () => {
+      void queryClient.invalidateQueries({ queryKey: ["firewall", "port"] })
       await queryClient.invalidateQueries({ queryKey: ["subscription"] })
       await queryClient.invalidateQueries({ queryKey: ["client-config"] })
-      await queryClient.invalidateQueries({ queryKey: ["firewall", "port"] })
+      await queryClient.invalidateQueries({ queryKey: ["components"] })
     },
   })
 }

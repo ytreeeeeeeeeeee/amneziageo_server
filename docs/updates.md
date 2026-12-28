@@ -1,9 +1,8 @@
 # Updates from the panel
 
-The panel looks for its releases on GitHub and puts a newer one on by itself, whether it runs from the package
-or in a container.
+The panel updates its native package or Docker installation from the selected release channel.
 
-## Where the releases come from
+## Release sources
 
 The workflow `.github/workflows/release.yml` publishes releases of `ytreeeeeeeeeeee/amneziageo_server`.
 See [release channels](release-channels.md) for the required branch and tag. The workflow builds packages
@@ -11,18 +10,18 @@ for x64 and arm64, with a file pack and list beside each panel package, and publ
 server and Update Server images under `ghcr.io/ytreeeeeeeeeeee`. The signed `update.json` names the version,
 the images pinned by digest, and the hashes of packages and file lists.
 
-A minute after it starts and every 12 hours after that, the panel asks GitHub for the latest release, or for the
-newest five when it takes the prereleases as well, takes the newest one of its channel that carries `update.json`
-and `update.json.sig`, checks the signature against the key it carries, and offers the release when it is newer
-than itself. A manifest that does not check out is not offered, and the panel names why.
+Stable reads the latest stable release. Beta checks the five newest releases for a signed stable or beta manifest.
+Test packages are installed locally. Test does not query a feed or fall back to GitHub.
 
-A request that brings no answer in 12 seconds is sent again, five times at most and for a minute in all. After
-that the look fails and `fault` in the answer of `GET /api/update` says who did not answer, for how long and after
-how many requests; the next look starts over. The console menu asks GitHub the same way when it installs the panel.
+
+
+The panel normally checks for a newer release a minute after startup and every 12 hours. Each request can
+wait up to 12 seconds and be retried within a total of 60 seconds. A failed check is reported by
+`GET /api/update` in `fault`.
 
 | Setting | Default | What it does |
 |---|---|---|
-| `Update__Channel` | `stable` | `test` takes the prereleases as well |
+| `Update__Channel` | `stable` | `beta` also takes beta releases. `test` is local only. |
 | `Update__CheckHours` | `12` | how often the releases are looked over; `0` leaves it to the panel |
 | `Update__Repository` | `ytreeeeeeeeeeee/amneziageo_server` | whose releases are read |
 | `Update__Manifest` | | the address of an `update.json` read in place of the releases, its signature beside it with `.sig` |
@@ -30,20 +29,29 @@ how many requests; the next look starts over. The console menu asks GitHub the s
 | `Update__Directory` | `update` beside the database | the downloads, the logs and the record of the last update |
 | `Update__Docker` | `/var/run/docker.sock` | the socket of the Docker daemon |
 
-The settings go into `server.env` like any other.
+Set these values in `server.env`. Saved test feed addresses are ignored.
 
-**Receive prerelease versions** on the **Server** tab of **Settings** takes the prereleases as well, without a
-restart: the panel looks the releases over again once the tab is saved. `Update__Channel=test` takes them whatever
-the tab says. `GET /api/update` names the channel in `channel`.
+A test build enables Test under **Settings → Server settings → Update channel** the first time it starts.
+The panel keeps eligibility and the selected channel in `update/test-channel`. An installation that
+switches to a stable build supporting this feature can still select Test. A server installed from stable
+offers the **Receive beta updates** switch until test is enabled.
+
+The command `amneziageo-server update channel` shows the selected channel.
+Add `stable`, `beta` or `test` to change it. The API reports it in `channel` and reports test
+eligibility in `testAvailable`.
 
 ## The routes
 
 | Route | Right | What it does |
 |---|---|---|
-| `GET /api/update` | `state:read` | the version that runs, the release newer than it, whether the panel can put it on by itself, how the last update went |
+| `GET /api/update` | `state:read` or `updates:write` | the version that runs, the release newer than it, whether the panel can put it on by itself, how the last update went |
 | `POST /api/update/check` | `updates:write` | looks the releases over now |
+| `PUT /api/update/channel` | `updates:write` | selects `stable`, `beta` or `test` using `{"channel":"test"}` |
 | `POST /api/update/apply` | `updates:write` | `{"version": "<version>"}` moves the panel to the newest release, that one or a newer one; a look older than ten minutes is taken again first, waiting for it at most ten seconds |
 | `POST /api/update/seen` | `updates:write` | marks how the last update ended as seen, so the head of `Overview` no longer shows its failure; `409` while an update runs |
+| `GET /api/update/backups` | `backup:read`, `access:write` or `updates:write` | lists update backups, newest first |
+| `POST /api/update/backups/{id}/rollback` | `updates:write` | restores the selected backup with its matching package or Docker image |
+| `DELETE /api/update/backups/{id}` | `updates:write` | removes the selected update backup |
 
 `run` in the answer of `GET /api/update` is the update the panel started last. Its `state` is `running` while the tool
 that puts the release on works, `done` when the tool ended well and the panel runs the version it moved to or a newer
@@ -106,9 +114,9 @@ the registry as `buildcache-amd64` and `buildcache-arm64`, so a layer whose sour
 layer, and the daemon pulls only the top ones, a megabyte or two. A new base image or new packages of the system
 change every layer above them once.
 
-The panel pulls the image of the release by its digest, names it the way the project names the image of the
-panel, with the version as the tag, and starts a container of the new image, `amneziageo-server-update-<version>`,
-that moves the panel. It stops the panel, captures the stopped database into `backup` of the data directory,
+For stable and beta the panel pulls the image by digest. For test it downloads the archive from the test feed,
+verifies its SHA-256 digest and loads it through Docker. It tags the image for the Compose project and starts
+`amneziageo-server-update-<version>` to move the panel. It stops the panel, captures the stopped database into `backup` of the data directory,
 binds that copy to the immutable image ID, and writes `AMNEZIAGEO_TAG=<version>` into `.env` of the project.
 It then makes the container over onto the new image through the daemon:
 the new one is created with the settings of the one that ran, and the image is all that changes. The old container
@@ -120,6 +128,13 @@ takes the tag so that `docker compose up -d` by hand later starts the same image
 that ended are removed at the next look.
 
 ## Rollback
+
+**Overview → Update backups** shows the date, versions and size of each stored copy. Older copies show the
+information available on disk. Rollback requires the matching retained package or Docker image and restores
+the database from the specific copy you choose. Confirm the target version before starting the rollback.
+After reconnecting, the panel shows the version that is running. An update or rollback in progress blocks
+rollback and deletion. The API reports a rollback in `run.rollback` and completes it once the tool succeeds
+and the panel reports the target version.
 
 `amneziageo-server rollback` restores the preceding executable or Docker image together with its matching
 pre-upgrade database. Package snapshots are bound to the complete release/build directory identity; Docker
@@ -156,7 +171,7 @@ five updates; older ones go at the next look at the releases.
 
 ## The key of the releases
 
-The key is an EC key on the curve P-256, made once:
+The stable and beta key is an EC key on the curve P-256, made once:
 
 ```
 openssl ecparam -name prime256v1 -genkey -noout -out update-signing.pem

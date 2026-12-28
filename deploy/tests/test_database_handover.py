@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
 """Checks release-bound database rollback with isolated SQLite databases."""
+import datetime
+import fcntl
 import hashlib
+import json
 import os
 import re
+import shutil
 import sqlite3
 import subprocess
 import tempfile
@@ -36,7 +40,14 @@ class NativeDatabaseTests(unittest.TestCase):
         self.addCleanup(self.f.tearDown)
         self.data = self.f.root/'var/lib/amneziageo-server'
         self.db = self.data/'server.db'
+        self.old = self.f.panel/'releases/old'
+        shutil.copy2(self.f.pkg/'publish/AmneziaGeo.Server.Api', self.old/'AmneziaGeo.Server.Api')
         database(self.db)
+
+    def bound_copy(self, release):
+        key = hashlib.sha256(f'native:releases/{release}'.encode()).hexdigest()
+        _, relative = (self.data/'rollback'/key).read_text().splitlines()
+        return self.data/relative
 
     def upgrade(self):
         self.f.run_install()
@@ -48,6 +59,89 @@ class NativeDatabaseTests(unittest.TestCase):
         self.assertEqual(({'Rules','Canary'}, 'old-key'), inspect(self.db))
         self.f.run_install('--rollback')
         self.assertEqual(({'RoutingEntries','Canary'}, 'new-change'), inspect(self.db))
+
+    def test_whole_install_records_versions_and_carries_package_marker(self):
+        (self.old/'version').write_text('2.0.1.0\n')
+        (self.f.pkg/'version').write_text('2.0.2.0\n')
+        self.f.env['AMNEZIAGEO_UPDATE_FROM'] = '2.0.1.1'
+        self.f.run_install()
+        note = json.loads((self.bound_copy('old')/'update.json').read_text())
+        self.assertEqual('2.0.1.1', note['from'])
+        self.assertEqual('2.0.2.0', note['to'])
+        installed = datetime.datetime.fromisoformat(note['installedAt'].replace('Z', '+00:00'))
+        self.assertEqual(datetime.timedelta(0), installed.utcoffset())
+        self.assertEqual('2.0.2.0\n', (self.f.panel/'releases/new/version').read_text())
+
+    def test_failed_install_keeps_snapshot_without_update_record(self):
+        self.f.inject_failure('start', PANEL)
+        self.f.run_install(ok=False)
+        self.assertFalse((self.bound_copy('old')/'update.json').exists())
+
+    def test_selected_copy_is_used_even_when_another_copy_is_bound(self):
+        self.upgrade()
+        selected = self.bound_copy('old')
+        other = self.data/'backup/20990101-000000-database.other'
+        shutil.copytree(selected, other)
+        with sqlite3.connect(other/'server.db') as db:
+            db.execute("UPDATE Canary SET Value='other-copy'")
+        key = hashlib.sha256(b'native:releases/old').hexdigest()
+        (self.data/'rollback'/key).write_text(f'native:releases/old\nbackup/{other.name}\n')
+        installer = self.data/'proxy-handover/installer/install.sh'
+        result = subprocess.run(['bash', str(installer), '--rollback', selected.name],
+                                env=self.f.env, text=True, capture_output=True)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertEqual(({'Rules','Canary'}, 'old-key'), inspect(self.db))
+        self.assertEqual('releases/old', os.readlink(self.f.panel/'current'))
+        self.assertFalse((self.bound_copy('new')/'update.json').exists())
+        self.f.run_install('--rollback')
+        self.assertEqual(({'RoutingEntries','Canary'}, 'new-change'), inspect(self.db))
+
+    def test_selected_failure_restores_current_database_and_links(self):
+        self.upgrade()
+        selected = self.bound_copy('old')
+        self.f.inject_failure('start', PANEL)
+        self.f.run_install('--rollback', selected.name, ok=False)
+        self.assertEqual('releases/new', os.readlink(self.f.panel/'current'))
+        self.assertEqual('releases/old', os.readlink(self.f.panel/'previous'))
+        self.assertEqual(({'RoutingEntries','Canary'}, 'new-change'), inspect(self.db))
+        self.assertEqual('active', self.f.states()[PANEL]['active'])
+
+    def test_selected_backup_rejects_traversal_and_symlinks_before_service_calls(self):
+        self.upgrade()
+        selected = self.bound_copy('old')
+        linked = self.data/'backup/20990101-000000-database.linked'
+        linked.symlink_to(selected, target_is_directory=True)
+        calls = (self.f.root/'calls.log').read_text()
+        for candidate in ('../'+selected.name, linked.name):
+            with self.subTest(candidate=candidate):
+                result = self.f.run_install('--rollback', candidate, ok=False)
+                self.assertIn('selected database backup is missing or invalid', result.stderr)
+        wal = selected/'server.db-wal'
+        wal.symlink_to(self.db)
+        result = self.f.run_install('--rollback', selected.name, ok=False)
+        self.assertIn('selected database backup is missing or invalid', result.stderr)
+        self.assertEqual(calls, (self.f.root/'calls.log').read_text())
+
+    def test_unavailable_release_artifacts_refuse_before_service_calls(self):
+        self.upgrade()
+        selected = self.bound_copy('old')
+        calls = (self.f.root/'calls.log').read_text()
+        (self.f.panel/'web/old/index.html').unlink()
+        result = self.f.run_install('--rollback', selected.name, ok=False)
+        self.assertIn('selected release web interface is unavailable', result.stderr)
+        self.assertEqual(calls, (self.f.root/'calls.log').read_text())
+
+    def test_whole_web_and_selected_rollback_share_the_operation_lock(self):
+        self.upgrade()
+        selected = self.bound_copy('old')
+        calls = (self.f.root/'calls.log').read_text()
+        with (self.data/'.update-operation.lock').open('rb') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            for args in ((), ('--ui',), ('--rollback', selected.name)):
+                with self.subTest(args=args):
+                    result = self.f.run_install(*args, ok=False)
+                    self.assertIn('another panel update operation is running', result.stderr)
+        self.assertEqual(calls, (self.f.root/'calls.log').read_text())
 
     def test_failed_downgrade_restores_current_schema_and_changes(self):
         self.upgrade()
@@ -74,6 +168,25 @@ class NativeDatabaseTests(unittest.TestCase):
         self.f.run_install('--rollback', ok=False)
         self.assertEqual('releases/new', os.readlink(self.f.panel/'current'))
         self.assertEqual(({'RoutingEntries','Canary'}, 'new-change'), inspect(self.db))
+
+    def test_upgrade_preserves_panel_autostart(self):
+        self.f.original[PANEL]['enabled'] = 'disabled'
+        self.f.save(self.f.original)
+        self.f.run_install()
+        self.assertEqual('active', self.f.states()[PANEL]['active'])
+        self.assertEqual('disabled', self.f.states()[PANEL]['enabled'])
+
+    def test_upgrade_keeps_a_stopped_panel_stopped(self):
+        self.f.original[PANEL]['active'] = 'inactive'
+        self.f.original[PANEL]['enabled'] = 'disabled'
+        for name, state in self.f.original.items():
+            if name.startswith('amneziageo-proxy@'):
+                state['active'] = 'inactive'
+        self.f.save(self.f.original)
+        self.f.run_install()
+        self.assertEqual('releases/new', os.readlink(self.f.panel/'current'))
+        self.assertEqual('inactive', self.f.states()[PANEL]['active'])
+        self.assertEqual('disabled', self.f.states()[PANEL]['enabled'])
 
     def test_committed_wal_is_included_in_the_bound_snapshot(self):
         connection = sqlite3.connect(self.db)
@@ -112,8 +225,8 @@ if (root/'running-image').read_text()=='2.0.0.0':
         db.commit()
 """)
         text = (DEPLOY/'amneziageo-server').read_text()
-        names = ['docker_rollback_failed','rollback_panel']
-        self.functions = '\n'.join(re.search(r'^'+name+r'\(\) \{.*?^\}', text, re.S|re.M).group(0) for name in names)
+        functions = [r'^docker_rollback_failed\(\) \{.*?^\}', r'^rollback_panel\(\) \(.*?^\)']
+        self.functions = '\n'.join(re.search(pattern, text, re.S | re.M).group(0) for pattern in functions)
 
     def run_shell(self, body):
         script = 'source "$1"; dir="$DB_TEST_ROOT/data"; '+body
@@ -200,6 +313,15 @@ docker() {
         self.assertNotEqual(0,result.returncode,result.stdout+result.stderr)
         self.assertEqual(original,env_file.read_text())
         self.assertEqual([env_file],list(self.root.glob('.env*')))
+
+    def test_locked_panel_operation_keeps_current_docker_image_running(self):
+        with (self.data/'.update-operation.lock').open('w') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            result = self.rollback(success=False)
+        self.assertIn('another panel update operation is running', result.stderr)
+        self.assertFalse((self.root/'calls').exists())
+        self.assertEqual('2.0.0.0', (self.root/'running-image').read_text())
+        self.assertEqual(({'RoutingEntries','Canary'}, 'new-change'), inspect(self.db))
 
     def test_missing_image_binding_keeps_current_image_running(self):
         key=hashlib.sha256(b'docker:sha256:old').hexdigest()

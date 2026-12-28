@@ -1,7 +1,10 @@
-import { useState } from "react"
+import { RequestProblem } from "@/components/RequestProblem"
+import { useEffect, useState } from "react"
 import type { FormEvent } from "react"
-import { Navigate, useNavigate } from "react-router-dom"
+import { Navigate, useLocation } from "react-router-dom"
 import { changePassword, complaint } from "@/api/auth"
+import { expireSession } from "@/api/client"
+import { passwordDeadline } from "@/api/tokens"
 import { LanguagePicker } from "@/components/LanguagePicker"
 import { ThemeToggle } from "@/components/ThemeToggle"
 import { useText } from "@/i18n"
@@ -12,29 +15,48 @@ import { sessionOpened } from "@/store/authSlice"
 export function Password() {
   const t = useText()
   const dispatch = useAppDispatch()
-  const navigate = useNavigate()
+  const location = useLocation()
   const status = useAppSelector((s) => s.auth.status)
-  const user = useAppSelector((s) => s.auth.user)
-  const [current, setCurrent] = useState("")
   const [next, setNext] = useState("")
   const [again, setAgain] = useState("")
   const [error, setError] = useState<TextKey | null>(null)
   const [busy, setBusy] = useState(false)
 
-  if (status === "anonymous" || status === "unknown") {
-    return <Navigate to="/login" replace />
+  useEffect(() => {
+    const until = passwordDeadline()
+    if (busy || status !== "must-change" || until === null) {
+      return
+    }
+
+    const timer = window.setTimeout(() => {
+      if (passwordDeadline() === until) {
+        expireSession()
+      }
+    }, Math.max(0, until - Date.now()))
+    return () => window.clearTimeout(timer)
+  }, [status, busy])
+
+  if (status === "active") {
+    return <Navigate to="/" replace />
+  }
+
+  if (status !== "must-change") {
+    return <Navigate to="/login" state={{ passwordExpired: location.state?.temporaryLogin === true }} replace />
   }
 
   const mismatch = again.length > 0 && next !== again
-  const ready = current.length > 0 && next.length > 0 && !mismatch
+  const ready = next.length > 0 && next === again
 
   async function submit(event: FormEvent) {
     event.preventDefault()
+    if (!ready || busy) {
+      return
+    }
+
     setBusy(true)
     setError(null)
     try {
-      dispatch(sessionOpened(await changePassword(current, next)))
-      navigate("/", { replace: true })
+      dispatch(sessionOpened(await changePassword(null, next)))
     } catch (failure) {
       setError(complaint(failure))
     } finally {
@@ -52,39 +74,26 @@ export function Password() {
 
         <form onSubmit={submit} className="rounded-lg border border-line bg-surface p-6 shadow-sm">
           <div className="text-lg font-semibold text-brand-ink">{t("password.title")}</div>
-          <p className="mt-1 text-sm text-muted">
-            {status === "must-change"
-              ? t("password.issued")
-              : t("password.account", { name: user?.name ?? "" })}
-          </p>
+          <p className="mt-1 text-sm text-muted">{t("password.issued")}</p>
 
-          <label className="mt-6 block text-sm text-muted" htmlFor="current">
-            {t("password.current")}
-          </label>
-          <input
-            id="current"
-            type="password"
-            value={current}
-            onChange={(e) => setCurrent(e.target.value)}
-            autoComplete="current-password"
-            autoFocus
-            className="mt-1 w-full rounded border border-line bg-surface px-3 py-2 text-sm text-ink outline-none focus:border-brand"
-          />
-
-          <label className="mt-4 block text-sm text-muted" htmlFor="next">
+          <label className="mt-6 block text-sm text-muted" htmlFor="next">
             {t("password.next")}
           </label>
           <input
             id="next"
             type="password"
             value={next}
-            onChange={(e) => setNext(e.target.value)}
+            onChange={(e) => {
+              setNext(e.target.value)
+              setError(null)
+            }}
+            autoFocus
             autoComplete="new-password"
             className="mt-1 w-full rounded border border-line bg-surface px-3 py-2 text-sm text-ink outline-none focus:border-brand"
           />
 
           <label className="mt-4 block text-sm text-muted" htmlFor="again">
-            {t("password.again")}
+            {t("password.confirmNew")}
           </label>
           <input
             id="again"
@@ -97,7 +106,7 @@ export function Password() {
 
           {mismatch && <div className="mt-4 text-sm text-alarm">{t("password.mismatch")}</div>}
           {error && (
-            <div className="mt-4 rounded bg-alarm-soft px-3 py-2 text-sm text-alarm">{t(error)}</div>
+            <div className="mt-4 rounded bg-alarm-soft px-3 py-2 text-sm text-alarm"><RequestProblem word={error} /></div>
           )}
 
           <button

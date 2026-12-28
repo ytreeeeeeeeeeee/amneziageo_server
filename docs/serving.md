@@ -52,8 +52,10 @@ Each entry is an address or an interface of the host with a port:
 }
 ```
 
-The tunnel is one the panel does not serve. On an address of the interface of an endpoint the panel answers
-404 to every request, so the clients of the tunnels do not reach it.
+The panel returns HTTP 404 for administrative requests sent to an endpoint's VPN address. When the built-in
+update server shares the panel port, VPN clients can use HTTPS GET and HEAD for public release manifests
+and files. They cannot list, publish or delete releases through this address. For separate access rules,
+[use a dedicated update port](services.md#client-updates-over-vpn).
 
 Addresses of an interface are read once, at start. An interface brought up later carries no listener until
 the server is restarted, and one the host does not carry at all is written down in the log and skipped. When

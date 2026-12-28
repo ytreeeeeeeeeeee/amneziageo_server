@@ -61,6 +61,9 @@ public static class ClientServices
                 provider.GetRequiredService<ILogger<ClientSignals>>());
         });
 
+        services.AddSingleton<ClientRoutingUpdates>();
+        services.AddHostedService(provider => provider.GetRequiredService<ClientRoutingUpdates>());
+
         return services;
     }
 }

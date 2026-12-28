@@ -273,6 +273,8 @@ public sealed class ConfigEntity : IObfuscated
 
     public int Inbound { get; set; }
 
+    public string? InboundAccessJson { get; set; }
+
     public bool WebSocket { get; set; }
 
     public int ServicesPort { get; set; }
@@ -351,6 +353,8 @@ public sealed class ConfigEntity : IObfuscated
 public sealed class GeoSourceEntity
 {
     public long Id { get; set; }
+
+    public string DefaultKey { get; set; } = string.Empty;
 
     public string Name { get; set; } = string.Empty;
 
@@ -733,6 +737,8 @@ public sealed class PanelEntity
 
     public string ProxyNameTemplate { get; set; } = ProxyName.Default;
 
+    public bool LocalComponents { get; set; }
+
     public DateTimeOffset UpdatedUtc { get; set; }
 }
 
@@ -775,6 +781,8 @@ public sealed class DnsStandingEntity
 
     public string Address { get; set; } = string.Empty;
 
+    public DateTimeOffset? ExpiresUtc { get; set; }
+
     public DateTimeOffset SeenUtc { get; set; }
 }
 
@@ -792,6 +800,8 @@ public sealed class StandInEntity
     public string Address { get; set; } = string.Empty;
 
     public string Real { get; set; } = string.Empty;
+
+    public DateTimeOffset? ExpiresUtc { get; set; }
 
     public DateTimeOffset SeenUtc { get; set; }
 }
@@ -880,6 +890,8 @@ public sealed class ClientEntity
     public bool OverrideLimits { get; set; }
 
     public int Inbound { get; set; }
+
+    public string? InboundAccessJson { get; set; }
 
     public bool Disconnect { get; set; } = true;
 
@@ -986,6 +998,8 @@ public sealed class TemplateEntity
     public string Name { get; set; } = string.Empty;
 
     public string Entries { get; set; } = string.Empty;
+
+    public string? DnsSnapshotJson { get; set; }
 
     public string RoutingDnsJson { get; set; } = string.Empty;
 
@@ -1099,6 +1113,12 @@ public sealed class ClientUpdateEntity
     public string Path { get; set; } = string.Empty;
 
     public bool IsDefault { get; set; }
+
+    public string AdditionalSourcesJson { get; set; } = "[]";
+
+    public bool LinkedOnly { get; set; }
+
+    public string? ReleaseSyncJson { get; set; }
 
     public DateTimeOffset UpdatedUtc { get; set; }
 }

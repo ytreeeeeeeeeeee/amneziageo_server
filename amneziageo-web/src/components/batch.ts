@@ -1,4 +1,6 @@
+import { reason } from "@/api/auth"
 import type { ClientBatch } from "@/api/clients"
+import { tunnelAddressConflictText } from "@/api/tunnelAddressConflict"
 import type { Text, TextKey } from "@/i18n"
 
 export interface Summary {
@@ -28,8 +30,8 @@ export function summary(
   }
 
   const reasons = [
-    ...answer.failed.map((one) => `${nameOf(one.id)}: ${one.message}`),
-    ...answer.unsynced.map((one) => `${one.config}: ${one.message}`),
+    ...answer.failed.map((one) => one.addressConflict ? tunnelAddressConflictText(t, one.addressConflict) : `${nameOf(one.id)}: ${t(reason(one.code))}`),
+    ...answer.unsynced.map((one) => `${one.config}: ${t("error.clientBatchSync")}`),
   ]
 
   return { text: parts.join(" "), title: reasons.join("\n") }

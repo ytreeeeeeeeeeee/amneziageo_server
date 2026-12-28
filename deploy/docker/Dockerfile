@@ -11,6 +11,7 @@ WORKDIR /src
 COPY amneziageo-web/package.json amneziageo-web/package-lock.json amneziageo-web/
 RUN npm --prefix amneziageo-web ci --no-audit --no-fund
 COPY amneziageo-web/ amneziageo-web/
+ARG VERSION=0.0.1
 COPY TERMS.md TERMS.ru.md PRIVACY.md PRIVACY.ru.md THIRD-PARTY.md THIRD-PARTY.ru.md ./
 RUN mkdir -p amneziageo-server/AmneziaGeo.Server.Api \
  && npm --prefix amneziageo-web run build
@@ -63,6 +64,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
 FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:$DOTNET AS server
 ARG TARGETARCH
 ARG VERSION=0.0.1
+ARG RELEASE_CHANNEL
 WORKDIR /src
 COPY Directory.Build.props .editorconfig ./
 COPY amneziageo-server/ amneziageo-server/
@@ -74,7 +76,7 @@ RUN --mount=type=cache,target=/root/.nuget/packages \
     esac \
  && for project in Api Cli Proxy.Host; do \
       dotnet publish "amneziageo-server/AmneziaGeo.Server.$project" -c Release -r "$rid" --self-contained false \
-        -p:Version="$VERSION" -o /out --nologo -v minimal || exit 1; \
+        -p:Version="$VERSION" -p:ReleaseChannel="$RELEASE_CHANNEL" -o /out --nologo -v minimal || exit 1; \
     done \
  && rm -rf /out/wwwroot amneziageo-server/*/bin amneziageo-server/*/obj \
  && mkdir /out/own /out/deps \

@@ -90,7 +90,7 @@ public sealed class StandInBook
         {
             Interlocked.Exchange(ref _next, (_time.GetUtcNow() + Every).UtcTicks);
             var templates = (await templatesStore.EffectiveListAsync(ct).ConfigureAwait(false))
-                .Where(template => template.StandIns)
+                .Where(template => template.RoutesByName())
                 .ToArray();
             if (templates.Length == 0)
             {

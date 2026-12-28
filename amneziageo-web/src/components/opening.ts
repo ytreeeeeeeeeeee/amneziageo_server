@@ -13,6 +13,10 @@ export function useOpening(scope: string): { able: boolean; reach: FirewallReach
 }
 
 // Says how a closed port is opened by hand when the panel cannot open it.
-export function manual(t: Text, reach: FirewallReach | undefined, port: string, key: TextKey): string {
-  return reach?.reason === "host-ufw" ? t("ports.closedHostUfw", { port }) : t(key, { port })
+export function manual(t: Text, reach: FirewallReach | undefined, port: string, key: TextKey) {
+  if (reach?.reason === "host-ufw") {
+    return { text: t("ports.closedHostUfw", { port }), command: `sudo ufw allow ${port}` }
+  }
+
+  return { text: t(key, { port }), command: "sudo amneziageo-server" }
 }

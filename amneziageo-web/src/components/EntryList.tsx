@@ -1,3 +1,4 @@
+import { FieldError } from "@/components/FormValidation"
 import { useState } from "react"
 import type { ClipboardEvent, KeyboardEvent, ReactNode } from "react"
 import { useGeoEntries, useGeoKeys } from "@/api/geo"
@@ -22,6 +23,8 @@ export function EntryList({
   standIns = false,
   apps = false,
   routing = false,
+  requiredMessage,
+  edited,
   manual = false,
   rowControl,
 }: {
@@ -33,6 +36,8 @@ export function EntryList({
   standIns?: boolean
   apps?: boolean
   routing?: boolean
+  requiredMessage?: string
+  edited?: boolean
   manual?: boolean
   rowControl?: (entry: string) => ReactNode
 }) {
@@ -43,6 +48,7 @@ export function EntryList({
   const [open, setOpen] = useState<string | null>(null)
   const [refused, setRefused] = useState<string[]>([])
   const query = text.trim().toLowerCase()
+  const issue = refused.length > 0 ? t("templates.notAccepted") : (edited || query) ? requiredMessage : undefined
   const read = manual ? templateEntry : routing ? routeTarget : (one: string) => entry(one, apps)
   const keyOf = (one: string) => routing ? one.toLowerCase() : one
   const listed = new Set(value.map(keyOf))
@@ -132,6 +138,8 @@ export function EntryList({
       <div className="relative">
         <input
           id={id}
+          aria-invalid={issue ? true : undefined}
+          aria-describedby={issue ? `${id}-error` : undefined}
           value={text}
           placeholder={placeholder}
           onChange={(e) => {
@@ -168,9 +176,7 @@ export function EntryList({
         )}
       </div>
 
-      {refused.length > 0 && (
-        <div className="mt-1 text-xs text-alarm">{t("templates.notAccepted", { pieces: refused.join(", ") })}</div>
-      )}
+      {issue && <FieldError id={`${id}-error`}>{issue}</FieldError>}
 
       {value.length > 0 && (
         <div className="mt-2 max-h-72 overflow-y-auto rounded border border-line">
@@ -179,14 +185,14 @@ export function EntryList({
               <div className="flex items-center gap-3 px-3 py-1.5 text-sm">
                 <span className="w-16 shrink-0 text-xs text-muted">{t(badge(one))}</span>
                 <span title={one} className="min-w-0 flex-1 truncate font-mono text-ink">{one}</span>
-                {standIns && named(one) ? (
+                {standIns && isNamedEntry(one) ? (
                   <span className="shrink-0 rounded-md bg-active px-1.5 py-0.5 text-xs text-brand-ink">
                     {t("templates.standIn")}
                   </span>
                 ) : (
                   <span className="shrink-0 text-xs text-muted">{held(parts, one)?.total}</span>
                 )}
-                {(geo(one) || !routing && (manual ? named(one) : !program(one))) && (
+                {(geo(one) || !routing && (manual ? isNamedEntry(one) : !program(one))) && (
                   <button
                     type="button"
                     title={t("templates.showEntries")}
@@ -209,7 +215,7 @@ export function EntryList({
                 </button>
               </div>
               {open === one && <Inside token={one} part={held(parts, one)}
-                                       controls={named(one) ? rowControl?.(one) : undefined} />}
+                                       controls={isNamedEntry(one) ? rowControl?.(one) : undefined} />}
             </div>
           ))}
         </div>
@@ -450,7 +456,7 @@ function program(one: string): boolean {
   return one.startsWith("app:")
 }
 
-function named(one: string): boolean {
+export function isNamedEntry(one: string): boolean {
   return one.startsWith("geosite:") || one.startsWith("domain:")
 }
 

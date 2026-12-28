@@ -227,7 +227,7 @@ public static class LoginCommands
             {
                 access = result.Access,
                 refresh = result.Refresh,
-                expires_in = (int)context.Options.AccessLifetime.TotalSeconds,
+                expires_in = (int)context.Options.AccessDuration(result.MustChangePassword).TotalSeconds,
                 scopes = Rights(result),
             }));
 

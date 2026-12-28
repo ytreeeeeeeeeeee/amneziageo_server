@@ -1,5 +1,6 @@
 import { useLocation, useNavigate } from "react-router-dom"
 import type { EntryDraft } from "@/api/routingEntries"
+import { useSpot } from "@/store/spots"
 
 export interface EntryReturn {
   to: string
@@ -7,6 +8,7 @@ export interface EntryReturn {
 }
 
 export interface RoutingPageState {
+  fromServerSettings?: boolean
   entryResume?: EntryDraft
   entryReturn?: EntryReturn
 }
@@ -14,14 +16,16 @@ export interface RoutingPageState {
 
 export function useRelatedReturn(back: string) {
   const navigate = useNavigate()
-  const returning = (useLocation().state as RoutingPageState | null)?.entryReturn
+  const state = useLocation().state as RoutingPageState | null
+  const returning = state?.entryReturn
+  const servers = useSpot("/settings/servers")
   return (change: Partial<EntryDraft> = {}) => {
     if (returning) {
       const entryResume = { ...returning.draft, ...change }
       if (entryResume.outbound !== returning.draft.outbound) { entryResume.proxyChoice = undefined }
       navigate(returning.to, { state: { entryResume } satisfies RoutingPageState })
     } else {
-      navigate(back)
+      navigate(state?.fromServerSettings ? servers : back)
     }
   }
 }

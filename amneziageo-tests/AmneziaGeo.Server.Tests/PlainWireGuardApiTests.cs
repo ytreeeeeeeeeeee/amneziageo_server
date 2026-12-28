@@ -123,7 +123,7 @@ public sealed class PlainWireGuardApiTests
         return app;
     }
 
-    private static ConfigRequest Request(ServerConfig config) => new(config.Name, config.Host, config.ListenPort,
+    internal static ConfigRequest Request(ServerConfig config) => new(config.Name, config.Host, config.ListenPort,
         [.. config.Address], [.. config.Dns], [.. config.AllowedIps], config.Mtu, config.Keepalive, false,
         config.Nat, false, [.. config.Blocked], config.PrivateKey, config.PresharedKey,
         ConfigAnswers.Obfuscation(config.Obfuscation, true), config.OfflineAfter, WebSocket: false, ServicesPort: config.ListenPort,

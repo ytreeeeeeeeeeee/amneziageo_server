@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="../AmneziaGeo.Server.Dal/AmneziaGeo.Server.Dal.csproj" />
+    <ProjectReference Include="../AmneziaGeo.Server.Subscriptions/AmneziaGeo.Server.Subscriptions.csproj" />
+    <ProjectReference Include="../AmneziaGeo.Server.Updates/AmneziaGeo.Server.Updates.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Recovery/FederationRecoveryPage.html" LogicalName="FederationRecoveryPage.html" />
+    <EmbeddedResource Include="Recovery/FederationRecoveryPage.css" LogicalName="FederationRecoveryPage.css" />
+    <EmbeddedResource Include="Recovery/FederationRecoveryPage.js" LogicalName="FederationRecoveryPage.js" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Microsoft.AspNetCore.Builder" />
+    <Using Include="Microsoft.AspNetCore.Http" />
+    <Using Include="Microsoft.AspNetCore.Routing" />
+    <Using Include="Microsoft.Extensions.Configuration" />
+    <Using Include="Microsoft.Extensions.DependencyInjection" />
+    <Using Include="Microsoft.Extensions.Hosting" />
+    <Using Include="Microsoft.Extensions.Logging" />
+    <InternalsVisibleTo Include="AmneziaGeo.Server.Api" />
+    <InternalsVisibleTo Include="AmneziaGeo.Server.Configs.Host" />
+    <InternalsVisibleTo Include="AmneziaGeo.Server.Subscriptions.Host" />
+    <InternalsVisibleTo Include="AmneziaGeo.Server.Updates.Host" />
+    <InternalsVisibleTo Include="AmneziaGeo.Server.Tests" />
+  </ItemGroup>
+
+</Project>

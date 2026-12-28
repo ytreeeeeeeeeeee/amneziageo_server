@@ -1,4 +1,5 @@
 using System.Net;
+using AmneziaGeo.Server.Api.Components;
 using AmneziaGeo.Server.Api.Web;
 using AmneziaGeo.Server.Core.Panel;
 using AmneziaGeo.Server.Dal;
@@ -205,6 +206,25 @@ public class PanelTests
         Assert.Equal(ConfigName.Default, absent.NameTemplate);
         Assert.Equal("{CLIENT}-DE", given.NameTemplate);
         Assert.Equal("{CLIENT}-DE", PanelAnswers.Panel(given, given, new WebOptions(), false, Here(given)).NameTemplate);
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    public void EditingPanelSettingsPreservesNamesOfMissingComponents(bool amnezia, bool proxy)
+    {
+        var roles = new LocalRoles(amnezia, proxy, false, false);
+        var held = PanelDefaults.Settings with { NameTemplate = "{CLIENT}", ProxyNameTemplate = "{PROXY}" };
+        var request = new PanelRequest(null, null, 9443, false, null, null, null, "ru", false, "{ID}", ProxyNameTemplate: "{HOST}");
+
+        var draft = PanelAnswers.Draft(request, held, roles);
+
+        Assert.Equal(9443, draft.Port);
+        Assert.Equal(amnezia ? "{ID}" : held.NameTemplate, draft.NameTemplate);
+        Assert.Equal(proxy ? "{HOST}" : held.ProxyNameTemplate, draft.ProxyNameTemplate);
+        Assert.Null(PanelRules.Check(draft));
     }
 
     [Fact]

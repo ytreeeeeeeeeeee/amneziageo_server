@@ -1,8 +1,11 @@
+import { ValidationMessage } from "@/components/FormValidation"
+import { FormFooter } from "@/components/FormFooter"
+import type { Removal } from "@/components/FormFooter"
 import { useRef, useState } from "react"
 import type { ReactNode } from "react"
 import { EditorClose, useEditorExit } from "@/components/EditorExit"
 import type { EditorNavigation } from "@/components/EditorExit"
-import { complaint } from "@/api/auth"
+import { tunnelFault } from "@/api/tunnelAddressConflict"
 import { draftOf, reuseDraft } from "@/api/outbounds"
 import { client } from "@/api/client"
 import { useOutbounds } from "@/api/outbounds"
@@ -17,9 +20,8 @@ import { WayUse } from "@/components/Holders"
 import { AwgOutboundFields } from "@/components/AwgOutboundFields"
 import { InterfaceOutboundFields } from "@/components/InterfaceOutboundFields"
 import { Count, Line, ListLine, Part, Switch } from "@/components/fields"
-import { danger, field, footer, label, primary, secondary } from "@/components/styles"
+import { field, label, primary, secondary } from "@/components/styles"
 import { useText } from "@/i18n"
-import type { TextKey } from "@/i18n"
 import { same } from "@/store/draftSlice"
 
 type HeldDraft = {
@@ -37,7 +39,7 @@ export function OutboundForm({
   onApply,
   onCancel,
   onClose,
-  onRemove,
+  removal,
   connections,
   hasProxyToken = false,
 }: {
@@ -50,7 +52,7 @@ export function OutboundForm({
   onApply: (draft: OutboundDraft, leave: EditorNavigation) => Promise<Outbound>
   onCancel: () => void
   onClose: () => void
-  onRemove?: () => void
+  removal?: Removal
   connections?: ReactNode
   hasProxyToken?: boolean
 }) {
@@ -240,8 +242,8 @@ export function OutboundForm({
               {t("outbounds.apply")}
             </button>
           </div>
-          {fileFailed && <div className="text-sm text-alarm sm:col-span-2" role="alert">{t("outbounds.configFileError")}</div>}
-          {read.error != null && <div className="text-sm text-alarm sm:col-span-2" role="alert">{t(complaint(read.error) as TextKey)}</div>}
+          {fileFailed && <div className="text-sm text-alarm sm:col-span-2" role="alert"><ValidationMessage>{t("outbounds.configFileError")}</ValidationMessage></div>}
+          {read.error != null && <div className="text-sm text-alarm sm:col-span-2" role="alert"><ValidationMessage>{tunnelFault(t, read.error)}</ValidationMessage></div>}
         </Part>
       )}
       <Part title={t("outbounds.settings")}>
@@ -321,17 +323,8 @@ export function OutboundForm({
         keptProxyId={hasProxyToken && (source?.kind === "wg" || source?.kind === "ws") ? source.proxyId : undefined}
       />}
 
-      {kindError !== null && <div className="text-sm text-alarm">{t(complaint(kindError) as TextKey)}</div>}
-      {error !== null && error !== undefined && (
-        <div className="text-sm text-alarm">{t(complaint(error) as TextKey)}</div>
-      )}
-
-      <div className={footer}>
-        {onRemove !== undefined && (
-          <button type="button" onClick={onRemove} className={`mr-auto ${danger}`}>
-            {t("outbounds.remove")}
-          </button>
-        )}
+      <FormFooter removal={removal} leave={leave} busy={pending || reading || kindPending}
+        message={error != null ? tunnelFault(t, error) : undefined} error={kindError}>
         <button type="button" onClick={onCancel} disabled={(!edited && text.length === 0) || pending || reading} className={secondary}>
           {t("outbounds.cancel")}
         </button>
@@ -344,7 +337,7 @@ export function OutboundForm({
         >
           {pending ? t("outbounds.busy") : t("outbounds.save")}
         </button>
-      </div>
+      </FormFooter>
       {prompt}
     </div>
   )

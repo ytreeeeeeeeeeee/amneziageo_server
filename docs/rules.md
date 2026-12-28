@@ -1,6 +1,6 @@
 # Routing rules
 
-**Routing** has four tabs: **Routing**, **Linked servers**, **Balancers** and **DNS service**. Open **Proxies** in the sidebar and **Geo data** in Settings. Save applies the edit in place. Use Close or the breadcrumbs to return to the list, with a prompt for unsaved changes.
+**Routing** has four tabs: **Routing**, **Linked servers**, **Balancers** and **DNS service**. Open **Proxy server** in the sidebar and **Geo data** in Settings. Save applies the edit in place. Use Close or the breadcrumbs to return to the list, with a prompt for unsaved changes.
 
 A row defines its destinations, filters, processing method and DNS. Rules are evaluated in table order. The pinned **Default** row handles traffic that matches none of the entries above it. A new installation uses the host route and host DNS. The row always stays enabled and last.
 
@@ -90,7 +90,7 @@ earlier release keeps its existing meaning.
 
 ## DNS of a rule
 
-**Default** is a live reference to the selected processing method:
+**Route DNS** (`dnsMode: "default"`) follows the selected processing method.
 
 - a linked server supplies its saved DNS, including DNS imported from its client configuration;
 - a balancer supplies its own DNS when configured, otherwise the DNS of the member selected for the question;
@@ -98,7 +98,13 @@ earlier release keeps its existing meaning.
 - blocking does not forward the question.
 
 Changing a linked server or balancer updates this inherited choice without copying its addresses into every rule.
-An unavailable processing object holds matching traffic and DNS. For linked servers, a chosen proxy is part of the processing path. An unavailable chosen proxy does not select Direct.
+If the route or a chosen proxy is unavailable, the panel holds matching traffic and DNS queries that
+use that route. It does not switch the traffic to Direct.
+
+**System DNS of this server** (`dnsMode: "system"`) resolves names on the host running the panel. This
+option is available on regular and default rows that allow traffic. A linked server or balancer still
+carries the application traffic. A local DNS answer does not make an unavailable route usable.
+
 Priority uses the first available member. Best uses the preferred member from comparable probe results. Random can select different available members, so the panel can show several possible resolver addresses.
 
 Cloudflare, Google and Quad9 presets store explicit DNS addresses as `dnsMode: "custom"`; custom mode also accepts

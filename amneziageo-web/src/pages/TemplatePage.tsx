@@ -1,3 +1,4 @@
+import { TemplateRemove } from "@/pages/TemplateRemove"
 import { Navigate, useNavigate, useParams } from "react-router-dom"
 import {
   draftOf,
@@ -60,7 +61,7 @@ export function TemplatePage() {
         onSave={(draft) => void change.mutateAsync({ id: held.id, draft }).then(restart).catch(() => undefined)}
         onCancel={() => { change.reset(); refresh.reset(); add.reset(); restart() }}
         onClose={() => navigate(back)}
-        onRemove={() => navigate(`/clients/templates/${held.id}/delete`)}
+        removal={(controls) => <TemplateRemove {...controls} held={held} back={back} />}
         onRefresh={held.entries.length > 0 ? () => refresh.mutate(held.id) : undefined}
         onDuplicate={(leave) => void add
           .mutateAsync({ ...draftOf(held), name: t("templates.copyName", { name: held.name }), clients: [] })

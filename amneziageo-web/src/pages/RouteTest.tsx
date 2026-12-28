@@ -1,7 +1,8 @@
+import { RequestProblem } from "@/components/RequestProblem"
 import { useState } from "react"
 import type { FormEvent } from "react"
 import { Link } from "react-router-dom"
-import { complaint, reason } from "@/api/auth"
+import { reason } from "@/api/auth"
 import { useClients } from "@/api/clients"
 import { useRouteTest, useRoutingEntries } from "@/api/routingEntries"
 import type { RouteAnswer, RouteMember, RouteStep } from "@/api/routingEntries"
@@ -57,6 +58,7 @@ export function RouteTest() {
       <form onSubmit={ask} className={`grid grid-cols-1 gap-3.5 p-4.5 sm:grid-cols-2 lg:grid-cols-6 ${card}`}>
         <Line
           id="test-target"
+          fault={question !== start && !question.target.trim() ? t("error.badTestTarget") : ""}
           caption={t("test.target")}
           value={question.target}
           onChange={(target) => put({ target })}
@@ -93,7 +95,7 @@ export function RouteTest() {
         </div>
       </form>
 
-      {test.error !== null && <div className="text-sm text-alarm">{t(complaint(test.error))}</div>}
+      {test.error !== null && <div className="text-sm text-alarm"><RequestProblem error={test.error} /></div>}
 
       {answers.map((one) => <Answer key={one.addresses[0] ?? "unresolved"} answer={one} places={places} may={may} t={t} />)}
     </div>
@@ -114,7 +116,11 @@ function Answer({
   return (
     <>
       <div className={`flex flex-col gap-4 p-4.5 ${card}`}>
-        <div className={`text-lg font-semibold ${tone(answer)}`}>{verdict(answer, t)}</div>
+        <div className="wrap-anywhere">
+          <div className={`text-lg font-semibold ${tone(answer)}`}>{verdict(answer, t)}</div>
+          {answer.verdict === "held" && <p className="mt-1 text-sm text-body">{t("test.heldHelp")}</p>}
+          {answer.verdict === "guard" && <p className="mt-1 text-sm text-body">{t("test.guardHelp")}</p>}
+        </div>
 
         <dl className="grid grid-cols-[minmax(0,9rem)_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm">
           <dt className="text-muted">{t("test.rule")}</dt>
@@ -147,7 +153,7 @@ function Answer({
           )}
 
           <dt className="text-muted">{t("test.addresses")}</dt>
-          <dd className="min-w-0 break-all text-body">
+          <dd className="min-w-0 wrap-anywhere text-body">
             {answer.addresses.length > 0 ? answer.addresses.join(", ") : t("test.unresolved")}
           </dd>
 

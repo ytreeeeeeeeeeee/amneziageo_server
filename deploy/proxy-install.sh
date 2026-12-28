@@ -90,8 +90,11 @@ fi
 install -m 644 "$here/amneziageo-proxy.service" /etc/systemd/system/amneziageo-proxy.service
 ln -sfn "$base/current/AmneziaGeo.Server.Proxy.Host" /usr/local/bin/amneziageo-proxy
 systemctl daemon-reload
-systemctl enable "$unit"
-if systemctl restart "$unit" && systemctl is-active --quiet "$unit"; then
+if [ -z "$before" ]; then
+  systemctl enable "$unit"
+fi
+if { [ -n "$before" ] && ! grep -Eq '^(active|activating|reloading)$' "$proxy_saved/daemon-active"; } ||
+    { systemctl restart "$unit" && systemctl is-active --quiet "$unit"; }; then
   if [ -n "$before" ] && [ "$before" != "releases/$release" ]; then point "$base/previous" "$before"; fi
   trap - EXIT
   echo "proxy service installed: $release"

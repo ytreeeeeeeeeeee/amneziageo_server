@@ -184,7 +184,7 @@ public sealed class ClientHost
             var device = _devices.Find(config.Name);
 
             return device?.Peers.Select(peer => peer.Endpoint is { } endpoint && _udp is not null
-                ? peer with { Endpoint = _udp.Public(endpoint) } : peer).ToDictionary(peer => peer.PublicKey, StringComparer.Ordinal);
+                ? peer with { Endpoint = _udp.Public(config.Name, endpoint) } : peer).ToDictionary(peer => peer.PublicKey, StringComparer.Ordinal);
         }
         catch (Exception ex) when (ex is NetlinkException or IOException or InvalidOperationException)
         {

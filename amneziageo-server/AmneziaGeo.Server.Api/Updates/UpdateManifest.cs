@@ -51,6 +51,10 @@ public sealed partial record UpdateManifest(
     /// </summary>
     public const int MaxSize = 64 * 1024;
 
+    public string Tag { get; init; } = string.Empty;
+
+    public IReadOnlyList<UpdatePackage> DockerPackages { get; init; } = [];
+
     /// <summary>
     /// Reads a manifest and refuses one that does not hold together.
     /// </summary>
@@ -97,13 +101,17 @@ public sealed partial record UpdateManifest(
             throw new InvalidDataException($"the image '{image}' is not pinned to a digest");
         }
 
-        return new UpdateManifest(version, channel, Moment(Text(root, "published")), Text(root, "commit"), image, ListPackages(root));
+        return new UpdateManifest(version, channel, Moment(Text(root, "published")), Text(root, "commit"), image, ListPackages(root, "packages"))
+        {
+            Tag = Text(root, "tag"),
+            DockerPackages = ListPackages(root, "dockerPackages"),
+        };
     }
 
-    private static List<UpdatePackage> ListPackages(JsonElement root)
+    private static List<UpdatePackage> ListPackages(JsonElement root, string property)
     {
         var found = new List<UpdatePackage>();
-        if (!root.TryGetProperty("packages", out var list) || list.ValueKind != JsonValueKind.Array)
+        if (!root.TryGetProperty(property, out var list) || list.ValueKind != JsonValueKind.Array)
         {
             return found;
         }

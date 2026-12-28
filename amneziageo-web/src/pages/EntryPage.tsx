@@ -1,3 +1,4 @@
+import { EntryRemove } from "@/pages/EntryRemove"
 import { Navigate, useLocation, useNavigate, useParams } from "react-router-dom"
 import { entryDraft, freshEntry, useAddEntry, useChangeEntry, useResetEntry, useRoutingEntries } from "@/api/routingEntries"
 import type { EntryDraft } from "@/api/routingEntries"
@@ -60,5 +61,5 @@ function HeldEntry({ entryId }: { entryId: number }) {
     onSave={(draft) => void change.mutateAsync({ id: held.id, draft }).then(restart).catch(() => undefined)}
     onCancel={() => { change.reset(); reset.reset(); restart() }}
     onReset={held.isBundled || held.isDefault ? () => reset.mutateAsync(held.id).then(restart) : undefined}
-    onClose={() => navigate(back)} onRemove={held.isBundled || held.isDefault ? undefined : () => navigate(`/routing/rules/${held.id}/delete`)} />
+    onClose={() => navigate(back)} removal={held.isBundled || held.isDefault ? undefined : (controls) => <EntryRemove {...controls} held={held} back={back} />} />
 }

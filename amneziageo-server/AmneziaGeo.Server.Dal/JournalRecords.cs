@@ -1,3 +1,4 @@
+using System.Text.Json;
 using AmneziaGeo.Server.Core.Diagnostics;
 using Microsoft.Data.Sqlite;
 
@@ -15,7 +16,8 @@ public sealed class JournalRecords
             Level TEXT NOT NULL,
             Category TEXT NOT NULL,
             Message TEXT NOT NULL,
-            Fault TEXT NOT NULL
+            Fault TEXT NOT NULL,
+            Reference TEXT
         );
         """;
 
@@ -67,7 +69,57 @@ public sealed class JournalRecords
         using var connection = Open();
         Run(connection, "PRAGMA auto_vacuum = INCREMENTAL");
         Run(connection, "PRAGMA journal_mode = WAL");
-        Run(connection, Schema);
+        using var transaction = connection.BeginTransaction();
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = Schema;
+        command.ExecuteNonQuery();
+
+        command.CommandText = "SELECT EXISTS(SELECT 1 FROM pragma_table_info('Records') WHERE name = 'Reference')";
+        if (command.ExecuteScalar() is 0L)
+        {
+            command.CommandText = "ALTER TABLE Records ADD COLUMN Reference TEXT";
+            command.ExecuteNonQuery();
+        }
+
+        command.CommandText = "CREATE INDEX IF NOT EXISTS IX_Records_Reference ON Records (Reference) WHERE Reference IS NOT NULL";
+        command.ExecuteNonQuery();
+        transaction.Commit();
+    }
+
+    public string? ReadMinimumLevel()
+    {
+        if (!File.Exists(Location))
+        {
+            return null;
+        }
+
+        using var connection = Open(readOnly: true);
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'JournalSettings'";
+        if (command.ExecuteScalar() is null)
+        {
+            return null;
+        }
+
+        command.CommandText = "SELECT MinimumLevel FROM JournalSettings WHERE Id = 1";
+        return command.ExecuteScalar() as string;
+    }
+
+    public void SaveMinimumLevel(string minimumLevel)
+    {
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            CREATE TABLE IF NOT EXISTS JournalSettings (
+                Id INTEGER PRIMARY KEY CHECK (Id = 1),
+                MinimumLevel TEXT NOT NULL
+            );
+            INSERT INTO JournalSettings (Id, MinimumLevel) VALUES (1, $level)
+            ON CONFLICT(Id) DO UPDATE SET MinimumLevel = excluded.MinimumLevel
+            """;
+        command.Parameters.AddWithValue("$level", minimumLevel);
+        command.ExecuteNonQuery();
     }
 
     /// <summary>
@@ -88,12 +140,13 @@ public sealed class JournalRecords
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText =
-            "INSERT INTO Records (At, Level, Category, Message, Fault) VALUES ($at, $level, $category, $message, $fault)";
+            "INSERT INTO Records (At, Level, Category, Message, Fault, Reference) VALUES ($at, $level, $category, $message, $fault, $reference)";
         var at = command.Parameters.Add("$at", SqliteType.Integer);
         var level = command.Parameters.Add("$level", SqliteType.Text);
         var category = command.Parameters.Add("$category", SqliteType.Text);
         var message = command.Parameters.Add("$message", SqliteType.Text);
         var fault = command.Parameters.Add("$fault", SqliteType.Text);
+        var reference = command.Parameters.Add("$reference", SqliteType.Text);
         command.Prepare();
 
         foreach (var entry in entries)
@@ -103,6 +156,7 @@ public sealed class JournalRecords
             category.Value = entry.Category;
             message.Value = entry.Message;
             fault.Value = entry.Fault;
+            reference.Value = entry.Reference is { } id ? id.ToString("N") : DBNull.Value;
             command.ExecuteNonQuery();
         }
 
@@ -112,26 +166,46 @@ public sealed class JournalRecords
     /// <summary>
     /// Returns the latest records, the newest first.
     /// </summary>
-    public IReadOnlyList<JournalEntry> Latest(int count)
+    public IReadOnlyList<JournalEntry> Latest(int count, params string[] levels)
     {
         using var connection = Open();
         using var command = connection.CreateCommand();
-        command.CommandText = "SELECT At, Level, Category, Message, Fault FROM Records ORDER BY Id DESC LIMIT $count";
+        command.CommandText = """
+            SELECT At, Level, Category, Message, Fault, Reference FROM Records
+            WHERE $levels IS NULL OR Level IN (SELECT value FROM json_each($levels))
+            ORDER BY Id DESC LIMIT $count
+            """;
+        command.Parameters.AddWithValue("$levels", levels.Length == 0 ? DBNull.Value : JsonSerializer.Serialize(levels));
         command.Parameters.AddWithValue("$count", Math.Max(count, 0));
 
         var entries = new List<JournalEntry>();
         using var reader = command.ExecuteReader();
         while (reader.Read())
         {
-            entries.Add(new JournalEntry(
-                DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(0)),
-                reader.GetString(1),
-                reader.GetString(2),
-                reader.GetString(3),
-                reader.GetString(4)));
+            entries.Add(Read(reader));
         }
 
         return entries;
+    }
+
+    /// <summary>
+    /// Returns the record with the requested reference.
+    /// </summary>
+    public JournalEntry? Find(Guid reference)
+    {
+        if (!File.Exists(Location))
+        {
+            return null;
+        }
+
+        using var connection = Open(readOnly: true);
+        using var command = connection.CreateCommand();
+        command.CommandText =
+            "SELECT At, Level, Category, Message, Fault, Reference FROM Records WHERE Reference = $reference ORDER BY Id DESC LIMIT 1";
+        command.Parameters.AddWithValue("$reference", reference.ToString("N"));
+        using var reader = command.ExecuteReader();
+
+        return reader.Read() ? Read(reader) : null;
     }
 
     /// <summary>
@@ -190,10 +264,20 @@ public sealed class JournalRecords
         return removed;
     }
 
-    private SqliteConnection Open()
+    private static JournalEntry Read(SqliteDataReader reader) => new(
+        DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(0)),
+        reader.GetString(1),
+        reader.GetString(2),
+        reader.GetString(3),
+        reader.GetString(4),
+        reader.IsDBNull(5) ? null : Guid.ParseExact(reader.GetString(5), "N"));
+
+    private SqliteConnection Open(bool readOnly = false)
     {
-        var connection = new SqliteConnection(_connection);
-        DatabaseOpening.Open(connection);
+        var connection = readOnly
+            ? new SqliteConnection(new SqliteConnectionStringBuilder(_connection) { Mode = SqliteOpenMode.ReadOnly }.ToString())
+            : new SqliteConnection(_connection);
+        connection.Open();
 
         return connection;
     }
@@ -210,7 +294,13 @@ public sealed class JournalRecords
     private static long Held(SqliteConnection connection)
     {
         using var command = connection.CreateCommand();
-        command.CommandText = "SELECT IFNULL(MAX(Id) - MIN(Id) + 1, 0) FROM Records";
+        command.CommandText = """
+            SELECT IFNULL(
+                (SELECT Id FROM Records ORDER BY Id DESC LIMIT 1)
+                - (SELECT Id FROM Records ORDER BY Id ASC LIMIT 1) + 1,
+                0
+            )
+            """;
 
         return (long)(command.ExecuteScalar() ?? 0L);
     }

@@ -1,3 +1,4 @@
+import { GeoRemove } from "@/pages/GeoRemove"
 import { Navigate, useNavigate, useParams } from "react-router-dom"
 import { draftOf, useAddGeoSource, useChangeGeoSource, useGeoSources, useUpdateGeoSource } from "@/api/geo"
 import type { GeoSourceDraft } from "@/api/geo"
@@ -77,12 +78,12 @@ function HeldSource({ sourceId }: { sourceId: number }) {
       <GeoForm
         key={`${held.id}:${revision}`}
         start={draftOf(held)}
-        pending={change.isPending}
+        pending={change.isPending || update.isPending}
         error={change.error}
         onSave={(draft) => void change.mutateAsync({ id: held.id, draft }).then(restart).catch(() => undefined)}
         onCancel={() => { change.reset(); restart() }}
         onClose={() => navigate(back)}
-        onRemove={() => navigate(`/settings/geo/${held.id}/delete`)}
+        removal={(controls) => <GeoRemove {...controls} held={held} back={back} />}
       />
     </div>
   )

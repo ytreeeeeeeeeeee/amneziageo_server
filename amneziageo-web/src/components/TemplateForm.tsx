@@ -1,7 +1,11 @@
+import { FieldError, ValidationMessage } from "@/components/FormValidation"
+import { FormFooter } from "@/components/FormFooter"
+import type { Removal } from "@/components/FormFooter"
+import { RequestProblem } from "@/components/RequestProblem"
 import { useLayoutEffect, useState } from "react"
 import { EditorClose, useEditorExit } from "@/components/EditorExit"
 import type { EditorNavigation } from "@/components/EditorExit"
-import { complaint } from "@/api/auth"
+import { useEmbedded } from "@/api/components"
 import { useClients } from "@/api/clients"
 import { useDnsCheck, useResolver } from "@/api/dns"
 import { useOutbounds } from "@/api/outbounds"
@@ -14,14 +18,14 @@ import { useTrafficLimits } from "@/components/useTrafficLimits"
 import { AppCaption } from "@/components/AppMark"
 import { DnsOutcome, DnsPick, DnsServers } from "@/components/DnsField"
 import { choiceKey, lacksServers } from "@/components/dnsWords"
-import { EntryList } from "@/components/EntryList"
+import { EntryList, isNamedEntry } from "@/components/EntryList"
 import { TemplateDnsField } from "@/components/TemplateDnsField"
 import { Help, Hinted, Line, Links, Part, Shown, Switch } from "@/components/fields"
 import { HeadActions } from "@/components/Section"
 import { clientItems, presetItems, proxyItems } from "@/components/members"
 import { ResolverTrouble } from "@/components/ResolverTrouble"
 import { troubleOf } from "@/components/trouble"
-import { danger, field, footer, label, primary, secondary } from "@/components/styles"
+import { field, label, primary, secondary } from "@/components/styles"
 import { useText } from "@/i18n"
 import type { Text } from "@/i18n"
 import { same } from "@/store/draftSlice"
@@ -43,7 +47,7 @@ export function TemplateForm({
   onSave,
   onCancel,
   onClose,
-  onRemove,
+  removal,
   onReset,
   onRefresh,
   onDuplicate,
@@ -57,7 +61,7 @@ export function TemplateForm({
   onSave: (draft: TemplateDraft, leave: EditorNavigation) => void
   onCancel: () => void
   onClose: () => void
-  onRemove?: () => void
+  removal?: Removal
   onReset?: () => void
   onRefresh?: () => void
   onDuplicate?: (leave: EditorNavigation) => void
@@ -67,7 +71,9 @@ export function TemplateForm({
   const t = useText()
   const defaults = useTemplateDefaults().data
   const presets = usePresets().data ?? []
-  const proxies = useProxies()
+  const embedded = useEmbedded()
+  const proxy = embedded("proxy")
+  const proxies = useProxies(proxy)
   const links = (useOutbounds().data ?? []).filter((one) => one.kind !== "local" && one.parentId == null)
   const templates = useTemplates().data ?? []
   const titles = new Map(templates.map((one): [number, string] => [one.id, one.name]))
@@ -75,20 +81,22 @@ export function TemplateForm({
     one.templateId === null ? t("clients.noTemplate") : (titles.get(one.templateId) ?? ""),
   )
   const resolver = useResolver(false).data
-  const [draft, setDraft] = useState(start)
+  const [values, setDraft] = useState(start)
+  const draft = proxy ? values : { ...values, proxyIds: start.proxyIds, proxyFailover: start.proxyFailover }
   const limits = useTrafficLimits(start.limits)
   const [touched, setTouched] = useState(false)
   const pending = activity !== undefined
+  const routesByName = draft.standIns && draft.entries.some(isNamedEntry)
   const missingGeoDns = [draft.routingDns.default, ...Object.values(draft.routingDns.overrides)]
     .some((choice) => choice.mode === "custom" && !(choice.servers ?? []).some((value) => /[^,\s]/.test(value)))
-  const preview = useTemplatePreview(touched && !missingGeoDns ? draft.entries : [], draft.standIns, draft.routingDns)
+  const preview = useTemplatePreview(touched && !missingGeoDns ? draft.entries : [], routesByName, draft.routingDns)
   const found = preview.data ?? kept(held)
   const total = found === undefined || preview.isFetching ? null : found.total
   const heavy = total !== null && total > stopAt
   const edited = !same(draft, start) || limits.changed
   const { leave, prompt } = useEditorExit(edited, pending)
   const check = useDnsCheck({ id: held?.id, template: draft })
-  const lacking = lacksServers(draft.dnsMode, draft.dns, draft.standIns)
+  const lacking = lacksServers(draft.dnsMode, draft.dns, routesByName)
 
   useLayoutEffect(() => {
     if (!pending) {
@@ -161,6 +169,7 @@ export function TemplateForm({
         ) : (
           <Line
             id="template-name"
+            fault={edited && !draft.name.trim() ? t("error.interfaceNameEmpty") : ""}
             caption={t("templates.name")}
             value={draft.name}
             onChange={(name) => put({ name })}
@@ -182,23 +191,25 @@ export function TemplateForm({
         </div>
       </Part>
 
-      <Part title={t("templates.partProxies")}>
-        <div className="sm:col-span-2">
-          <Switch id="template-proxy-failover" caption={t("templates.proxyFailover")}
-            value={draft.proxyFailover} onChange={(proxyFailover) => put({ proxyFailover })} disabled={readOnly} />
-        </div>
-        <div className="sm:col-span-2">
-          <Links
-            id="template-proxies"
-            value={draft.proxyIds.map(String)}
-            items={proxyItems(proxies.data ?? [])}
-            placeholder={t("templates.addProxy")}
-            orderLabels={[t("templates.proxyEarlier"), t("templates.proxyLater")]}
-            onChange={(keys) => put({ proxyIds: keys.map(Number) })}
-          />
-          {proxies.error !== null && <div className="mt-2 text-sm text-alarm">{t(complaint(proxies.error))}</div>}
-        </div>
-      </Part>
+      {proxy && (
+        <Part title={t("templates.partProxies")}>
+          <div className="sm:col-span-2">
+            <Switch id="template-proxy-failover" caption={t("templates.proxyFailover")}
+              value={draft.proxyFailover} onChange={(proxyFailover) => put({ proxyFailover })} disabled={readOnly} />
+          </div>
+          <div className="sm:col-span-2">
+            <Links
+              id="template-proxies"
+              value={draft.proxyIds.map(String)}
+              items={proxyItems(proxies.data ?? [])}
+              placeholder={t("templates.addProxy")}
+              orderLabels={[t("templates.proxyEarlier"), t("templates.proxyLater")]}
+              onChange={(keys) => put({ proxyIds: keys.map(Number) })}
+            />
+            {proxies.error !== null && <div className="mt-2 text-sm text-alarm"><RequestProblem error={proxies.error} /></div>}
+          </div>
+        </Part>
+      )}
 
       <Part title={
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -217,8 +228,9 @@ export function TemplateForm({
       }>
         <div className="sm:col-span-2">
           <TemplateDnsField id="template-geo-dns" choice={draft.routingDns.default}
-                            links={links} onChange={dnsDefault} disabled={draft.standIns} />
+                            links={links} onChange={dnsDefault} disabled={routesByName} />
         </div>
+        {missingGeoDns && <div className="sm:col-span-2"><FieldError>{t("validation.geoDns")}</FieldError></div>}
         <div className="sm:col-span-2">
           <div className="flex items-baseline justify-between gap-3">
             <label className={label} htmlFor="template-entries">
@@ -229,7 +241,7 @@ export function TemplateForm({
                 <span className="text-muted">{count(t, total)}</span>
                 {total !== null && total > slowAt && (
                   <span className={heavy ? "text-alarm" : "text-warn"}>
-                    {t(heavy ? "templates.addressesTooMany" : "templates.addressesSlow")}
+                    <ValidationMessage active={heavy} field>{t(heavy ? "templates.addressesTooMany" : "templates.addressesSlow")}</ValidationMessage>
                   </span>
                 )}
               </div>
@@ -242,12 +254,12 @@ export function TemplateForm({
               parts={found?.parts}
               placeholder={draft.entries.length === 0 ? (defaults?.allowedIps.join(", ") ?? "") : ""}
               onChange={list}
-              standIns={draft.standIns}
+              standIns={routesByName}
               manual
               rowControl={(entry) => (
                 <TemplateDnsField id={`template-geo-dns-${draft.entries.indexOf(entry)}`}
                                   choice={draft.routingDns.overrides[entry]} links={links}
-                                  onChange={(choice) => dnsFor(entry, choice)} inherit disabled={draft.standIns} />
+                                  onChange={(choice) => dnsFor(entry, choice)} inherit disabled={routesByName} />
               )}
             />
           </div>
@@ -260,7 +272,7 @@ export function TemplateForm({
         )}
 
         {preview.error !== null && (
-          <div className="text-xs text-alarm sm:col-span-2">{t(complaint(preview.error))}</div>
+          <div className="text-xs text-alarm sm:col-span-2"><RequestProblem error={preview.error} /></div>
         )}
 
         <div className="sm:col-span-2">
@@ -270,7 +282,7 @@ export function TemplateForm({
             value={draft.standIns}
             onChange={stand}
           />
-          {draft.standIns && <ResolverTrouble trouble={troubleOf(resolver)} kept="templates.troubleKept" />}
+          {routesByName && !readOnly && <ResolverTrouble trouble={troubleOf(resolver)} />}
         </div>
 
         <div className="sm:col-span-2">
@@ -311,15 +323,15 @@ export function TemplateForm({
           mode={draft.dnsMode}
           above={t("dnsPick.asServer", { choice: t(choiceKey(resolver?.filesMode ?? "routing")) })}
           onChange={(dnsMode) => put({ dnsMode })}
-          locked={draft.standIns}
+          locked={routesByName}
         />
-        {!draft.standIns && draft.dnsMode === "own" ? (
+        {!routesByName && draft.dnsMode === "own" ? (
           <DnsServers id="template-dns" mode={draft.dnsMode} servers={draft.dns} onChange={(dns) => put({ dns })} />
         ) : (
           <div className="hidden sm:block" />
         )}
         <DnsOutcome
-          check={check.data}
+          check={check.data} checking={check.isFetching}
           caption="dnsCheck.lineTemplate"
           view="template"
           skip={["standins-off", "outside"]}
@@ -344,10 +356,9 @@ export function TemplateForm({
       </Part>
 
       </fieldset>
+      {routesByName && readOnly && <ResolverTrouble trouble={troubleOf(resolver)} />}
 
-      {error !== null && error !== undefined && <div className="text-sm text-alarm">{t(complaint(error))}</div>}
-
-      <div className={footer}>
+      <FormFooter removal={readOnly || pending ? undefined : removal} leave={leave} busy={pending} error={error}>
         {activity ? (
           <span role="status" className={`inline-flex items-center gap-2 ${primary}`}>
             <Spinner />
@@ -363,11 +374,6 @@ export function TemplateForm({
           <button type="button" onClick={onClose} className={secondary}>{t("action.backToList")}</button>
         ) : (<>
 
-        {onRemove !== undefined && (
-          <button type="button" onClick={onRemove} className={`mr-auto ${danger}`}>
-            {t("templates.remove")}
-          </button>
-        )}
         <button type="button" onClick={onCancel} disabled={!edited} className={secondary}>
           {t("templates.cancel")}
         </button>
@@ -381,7 +387,7 @@ export function TemplateForm({
         </button>
         </>)}
         </>}
-      </div>
+      </FormFooter>
     </div>
   )
 }

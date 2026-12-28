@@ -22,11 +22,10 @@ amneziageo-server install
 ```
 
 For a beta-only fork, download the `amneziageo-server` asset from the chosen release tag and select
-the prerelease channel during installation. The `latest` download URL resolves to a stable release.
+the beta channel during installation. The `latest` download URL resolves to a stable release.
 
-`install` asks first what goes on the host: `1. Panel`, which serves the releases of the client itself, or
-`2. Client updates server`, the server of the releases of the client alone, see
-[The client updates server alone](#the-client-updates-server-alone). For the panel it looks the host over first and
+`install` offers the panel, the standalone client updates server, or [all or selected standalone components](#install-standalone-components).
+For the panel it looks the host over first and
 prints what it carries: the system and the kernel, the upgrades waiting,
 the module of AmneziaWG, memory and disk, Docker and its containers, forwarding and BBR, ufw, the ports taken and the
 services behind them, the interfaces of AmneziaWG and WireGuard, the certificates of Let's Encrypt. It stops on what
@@ -64,17 +63,40 @@ holds alone and asks for another one, an update leaves the link be, `uninstall` 
 Given a backup a panel downloaded, it starts the panel on that
 database instead of making an administrator and an endpoint, see [Moving to another server](#moving-to-another-server).
 
+### Running the installer again
+
+Run `amneziageo-server install` on the host. If a panel is installed as a system service or a Compose project,
+choose **Update an existing panel** or **Install an additional panel (Docker Compose)**. To update, select
+`main` or a named panel and confirm. Only that panel uses its current update channel. Option 3 still
+installs other components. Enter or 0 at the first prompt cancels the operation.
+
+An additional panel needs Docker and its Compose plugin. Give it a unique name such as `lab`, pick a channel,
+and confirm the ports. Each project under `/opt/amneziageo-instances/<name>` has a separate bridge network,
+database, signing key and interface directory. Its web port is published on host loopback only. Use the SSH
+command and URL printed at the end. As in the primary Docker installation, the Docker socket is mounted for
+updates. Use this setup only for panels with trusted administrators.
+
+To create the first VPN interface, load the AmneziaWG module on the host and choose a separate TCP and UDP
+port when prompted. If you add interfaces later, publish their ports in the project's `compose.yaml` and run
+`docker compose up -d` in that directory. The host command `amneziageo-server update` continues to target
+the primary panel.
+
+### Answer files
+
 `install --answers <file>` takes the answers from a file of `key=value` lines and asks only for what it lacks; with
 every key the installation runs without a question:
 
 | Key | Answer |
 |---|---|
-| `role` | `panel` or `updates`, the client updates server alone |
+| `action` | On a host with a panel, `update` or `add`. Set `go=yes` to confirm. Omit this key on first install. |
+| `instance` | For `update`, `main` or the installed name. For `add`, a new name of 1-31 lower-case letters, digits or hyphens starting with a letter. The name `main` is reserved. |
+| `role` | `panel`, `updates`, `full` or `components` |
+| `components` | `all` or a comma-separated selection of `amnezia`, `updates`, `subscriptions` and `proxy` when `role=components` |
 | `upgrade` | `yes` upgrades the system first |
 | `kind` | `package` or `docker` |
-| `channel` | `stable` or `test` |
+| `channel` | `stable`, `beta` or `test` |
 | `restore` | a backup to put the panel on, empty for a fresh panel |
-| `routing_defaults` | `yes` adds the bundled address groups and client routing presets when installing the proxy component; `no` leaves both collections empty |
+| `routing_defaults` | `yes` adds the bundled address groups and client routing presets when installing AmneziaGeo; `no` leaves both collections empty |
 | `bbr` | `yes` turns BBR on |
 | `docker_dir` | the directory of `compose.yaml` of a container, new or empty, `/opt/amneziageo-docker` by default |
 | `host_menu` | `yes` puts the menu on the host of a container as `/usr/local/bin/amneziageo-server`, `no` leaves it in the container alone |
@@ -94,8 +116,64 @@ every key the installation runs without a question:
 | `ipv6_range` | the range of IPv6 of the clients of the first endpoint, its first address the endpoint's, like `fd3a:4b5c:6d7e::1/64`; empty for none; without it a range of its own on a host with a global IPv6 address |
 | `ufw` | `yes` opens the ports in an active ufw or turns ufw on |
 | `resolver_ufw` | `yes` lets the clients of the endpoints that ufw keeps from the resolver reach it, `no` leaves ufw as it is |
-| `reboot` | `yes` reboots after an upgrade that brings a kernel |
+| `reboot` | `yes` reboots after an upgrade only when the boot check passes |
+| `module_updates` | `yes` checks the Amnezia PPA for an update to `amneziawg-dkms` before scheduled system upgrades. Default `no` |
+| `boot_guard` | `yes` adds a GRUB fallback to the running kernel. Requires the host menu and a standard GRUB installation. Default `no` |
 | `go` | `yes` goes on past the plan |
+
+### Checking the next boot
+
+Before rebooting, run `sudo amneziageo-server boot-check` on the host or open **Settings → Diagnostics → Server startup**.
+The overview links to diagnostics when it detects a problem. The check reads GRUB and its environment, the
+kernel image, initrd and storage drivers, the package state and AmneziaWG for the selected kernel.
+It reports the running kernel, the next boot and the repair target separately. An explicit menu selection,
+a saved entry and a one-time boot can select an older kernel. A custom bootloader, unreadable menu or
+unavailable host is an inconclusive result. Check the host console before rebooting in those cases.
+The installer stops its reboot when the check fails or cannot confirm readiness. A fresh install can
+check the boot files before installing AmneziaWG. Third-party reboot tools are outside this check.
+
+**Existing hosts.** With the current host menu installed, opt into either protection separately.
+Run these commands on the host, including when the panel runs in Docker.
+
+```sh
+sudo amneziageo-server module-updates enable
+sudo amneziageo-server boot-guard enable
+sudo amneziageo-server boot-check
+```
+
+* `module-updates enable` checks the signed PPA and adds a pre-start action to
+  `apt-daily-upgrade.service`. It checks only `amneziawg-dkms` and respects APT holds.
+  The scheduled Ubuntu upgrade can continue when the module source is offline. The list of
+  unattended upgrade origins stays unchanged. For a manual upgrade use `module-updates run` first.
+  Use `module-updates source` to check and migrate an old installer source separately. Ubuntu uses
+  the release codename. Debian 12 and 13 use the architecture-independent package from noble.
+  Resolve custom or conflicting sources manually. Keep signature checks enabled.
+* `boot-guard enable` adds `/etc/grub.d/41_amneziageo` and runs `update-grub`. When the standard
+  first GRUB entry is incomplete, the hook selects the running kernel if it has a usable entry and
+  initrd. It uses menu IDs in the newly generated `/boot/grub/grub.cfg.new`. Keep the working kernel
+  installed. The hook leaves explicit boot choices alone. Once the new kernel passes, regenerate
+  GRUB to clear the fallback. Replace `enable` with `disable` to remove either integration.
+  Disabling the guard regenerates the menu, so check the default first.
+
+### Recovering a kernel update
+
+If the host is already offline, open the VM or provider console. In GRUB open **Advanced options for Ubuntu**
+(or Debian) and boot the previous working kernel once. Check `uname -r`, `df -h /boot /var` and
+`sudo dpkg --audit`. Keep that kernel and its initrd while repairing the new one.
+
+In diagnostics, review the target kernel and each action, then confirm as an administrator.
+From a host terminal, `sudo amneziageo-server boot-repair` offers the same plan. In Docker use the host terminal.
+If the host menu is missing, use the matching release's `deploy/amneziageo-server` on the host.
+Wait for APT to finish and free disk space if needed. Install matching kernel headers when missing.
+When DKMS fails, inspect `/var/lib/dkms/amneziawg/*/build/make.log` and check for a compatible package.
+The plan can upgrade the module, finish pending package configuration with `dpkg --configure -a`,
+build AmneziaWG, recreate the target initrd with dracut or initramfs-tools and run `update-grub`.
+Check unrelated pending packages before confirming. Repair never reboots the machine.
+If the working image itself is damaged, use the console and a known-good alternate kernel.
+
+Wait for the final check. Confirm the next kernel and a ready status before a manual reboot.
+Afterwards verify SSH, `uname -r`, `sudo dpkg --audit`, `modinfo amneziawg` and a VPN handshake.
+If a fallback remains selected, investigate the reported target before removing the old kernel.
 
 ### Continuing after an installation reboot
 
@@ -154,6 +232,8 @@ Package services enabled during installation start through systemd. Check only t
 | VPN server and its panel | `amneziageo-server` | `systemctl is-active amneziageo-server` |
 | Independent proxy service | `amneziageo-proxy` | `systemctl is-active amneziageo-proxy` |
 | Independent client updates server | `amneziageo-updates` | `systemctl is-active amneziageo-updates` |
+| Independent subscriptions server | `amneziageo-subscriptions` | `systemctl is-active amneziageo-subscriptions` |
+| Legacy subscriptions listener | `amneziageo-configs` | `systemctl is-active amneziageo-configs` |
 
 The VPN service raises its configured enabled interfaces and routing itself; do not also start `awg-quick`
 for those same interfaces. A proxy hosted inside the panel follows the panel service. The independent proxy
@@ -205,7 +285,8 @@ firewall, endpoints, websocket fronts, BBR and the resolver of the clients. Its 
 | `install --answers <file>` | puts the panel on the host with the answers of a file |
 | `install --resume` | continues the unfinished installation with its saved answers |
 | `restore <file>` | puts a backup a panel downloaded in place of the database |
-| `update`, `update beta` | moves the panel to the newest release of its channel, of the test channel for `beta` |
+| `update`, `update beta` | install the latest release from the current channel or from Beta, respectively |
+| `update channel [stable\|beta\|test]` | show or select the [panel update channel](updates.md#release-sources) |
 | `rollback` | goes back to the release before |
 | `uninstall` | takes the panel off the host, its database and settings when asked to, the short commands of the menu with it |
 | `settings` | what the panel answers under, its endpoints and what the host carries |
@@ -218,16 +299,104 @@ firewall, endpoints, websocket fronts, BBR and the resolver of the clients. Its 
 Any other command goes to the console of the panel, as in `amneziageo-server user list` or
 `amneziageo-server panel show`; `amneziageo-server help` lists them.
 
+## Install standalone components
+
+Choose **Full installation** for AmneziaGeo, updates, subscriptions and proxy. **Selected components**
+accepts any nonempty selection. AmneziaGeo provides VPN interfaces, clients, configuration generation
+and routing. Without `amnezia`, the other services can run on a host without VPN or the panel.
+
+For unattended installation, save these answers and run `amneziageo-server install --answers components.txt`.
+
+```text
+role=components
+components=subscriptions,proxy
+kind=package
+channel=stable
+license=yes
+go=yes
+```
+
+Use `role=full` to select all four roles. Set `kind=docker` for Compose. When the selection includes
+`amnezia`, also supply the panel answers above. The panel hosts the selected local services. Native
+installations use the proxy daemon for isolated processes. Update distribution stays off until enabled.
+To enable it, open **Updates**, turn on **Hand out updates to clients** and click **Save**.
+**Default source for clients** sets the client's preferred source. It does not start distribution.
+If **Updates** is missing, install the update server under **Settings → Servers** on this server.
+For a standalone service on the panel host, use **Start** on the **Updates** page.
+
+Upgrading the panel preserves the saved choice. Repeating the installation keeps the data and startup
+settings of existing standalone roles.
+
+| Role | Default port | Persistent data |
+| --- | --- | --- |
+| `amnezia` | 8443 (panel) | `/var/lib/amneziageo-server` |
+| `updates` | 8445 or the next available port | `/var/lib/amneziageo-updates` |
+| `subscriptions` | 2096 or the next available port (loopback) | `/var/lib/amneziageo-subscriptions` |
+| `proxy` | Per listener | `/var/lib/amneziageo-proxy` |
+
+Run `amneziageo-server` to see the installed roles and their current state. A stopped role remains in the
+menu. Open a role to start or stop it or view its logs. **Install** is available for adding roles.
+Open **Settings → Linked servers → This server** in the panel to see installed roles, their installation type and runtime state.
+Administrators can start or stop standalone roles from their pages.
+Run the terminal menu on the Docker host. The web panel in Docker manages Docker roles through
+its existing Docker socket. Use the host terminal menu to manage native services on a mixed host.
+
+Fresh standalone subscriptions and updates start disabled. The native proxy starts with an empty catalog. Start its Docker service from the menu. The updates server keeps its management token and
+web path in `/etc/amneziageo-updates/token` and `/etc/amneziageo-updates/web-path`. Start or stop one role
+and check the state as root.
+
+```bash
+amneziageo-server components start subscriptions
+amneziageo-server components stop subscriptions
+amneziageo-server components status --json
+```
+
+The status object reports `amnezia`, `updates`, `subscriptions` and `proxy`. The `configs` field remains for older callers. Each has `installed` and
+`autostart` booleans, a `kind` of `package`, `docker`, `local` or `none`, and a `state` of
+`running`, `stopped`, `unknown` or `not installed`. An installed Docker role reports `unknown` when the
+engine cannot report its state or the container is paused or transitioning.
+
+The subscriptions server generates a self-signed certificate for local access. Edit
+`/etc/amneziageo-<role>/<role>.env` to set the listen address, port and PEM certificate for clients.
+For Docker, put the certificate and key in that role's mounted `/etc/amneziageo-<role>` directory.
+With native packages, the service account `amneziageo-<role>` needs read access to its TLS files.
+Use a certificate trusted by the clients and matching their hostname. See the [subscriptions server](subscriptions.md#standalone-subscription-server)
+and [configurations server](configurations.md) guides for publication commands.
+
+### Upgrade an existing panel
+
+On its first start after an upgrade, an existing panel registers its embedded update, subscription,
+and proxy services according to the existing settings. Keep the existing database and release directory
+in place. Clients continue to use their existing URLs, TLS settings and access credentials.
+A standalone server already installed on the host keeps its own service, data and address and remains
+the managed instance for its role.
+
+A local component uses the panel's startup policy. Its component page links to the existing settings.
+Subscription and configuration delivery for legacy URLs share the subscription listener. The panel
+records the local registration once in its database, including when a legacy database is restored.
+On a new host the old `configs` selection requests subscriptions. On an existing `amneziageo-configs`
+host, use `role=components` and `components=configs` with its existing installation mode to update
+the [legacy listener](configurations.md). Selecting `subscriptions` alone reuses the legacy listener
+if no other subscription service exists. Neither operation moves the data or changes the TLS settings
+and URLs. When both listeners exist, their stores and service controls remain separate.
+
 ## The client updates server alone
 
 The second answer of the first question, `2. Client updates server` (`role=updates` in a file of answers), puts on a
 host of its own the server the releases of the client lie on: the apps download them from it, the panels name it to
 their apps with the source `Address` and change its releases with its token. It takes no AmneziaWG, no forwarding
-and no panel; a host carries one of the two, and `install` on a host that carries one names it and puts nothing on.
+and no panel. The **Selected components** choice can add
+standalone roles to a panel host or to an existing standalone installation.
 The look over the host is shorter, and the questions are the terms of use, a package or a container, the short
 command of the menu, the upgrade of the system, the channel, the name of the server for a certificate of Let's
 Encrypt (empty for a certificate of its own), the port, 8445 or the first free one above it, and ufw. It ends with
 the address of the releases, the address of the web interface and, the first time, the token.
+
+A fresh package or Docker installation leaves the service stopped with autostart disabled. Run
+`amneziageo-server components start updates` or choose `10. Start` under **Client Updates Service**
+to start serving releases. Run `amneziageo-server enable` on a host without the panel, or choose
+`15. Enable Autostart` under **Client Updates Service**, to start the service at boot. Updates preserve the running state and the
+autostart setting.
 
 | | Package | Container |
 |---|---|---|
@@ -238,16 +407,25 @@ the address of the releases, the address of the web interface and, the first tim
 | the token, the path of the web interface | `token`, `web-path` in `/etc/amneziageo-updates` | the same |
 
 The releases answer at the root of the port, `https://<name>:<port>/`. The web interface answers under a path of
-sixteen letters and digits of its own, `https://<name>:<port>/<path>/`; it is signed into with the token and shows the
-releases alone: their list, a new release of files or of a zip, a change and a removal. The menu on such a host is
-that of the server: install, update, update to a beta, roll back, uninstall, a new token, a new path of the web
-interface, the port, the settings, start, stop, restart, the status, the log, the autostart, the certificates of Let's
-Encrypt and the firewall. Its items go as commands too: `update`, `update beta`, `rollback`, `uninstall`, `settings`,
+sixteen letters and digits, `https://<name>:<port>/<path>/`. Sign in with the server token to manage
+releases and [synchronize installers](outbounds.md#synchronize-client-installers). Open **Client Updates
+Service** or run `amneziageo-server updates` for install, update, update to a beta, roll back, uninstall,
+a new token, a new path of the web interface, the port, the settings, start, stop, restart, the status, the log,
+the autostart, the certificates of Let's Encrypt and the firewall. On a host without the panel its items go as
+commands too: `update`, `update beta`, `rollback`, `uninstall`, `settings`,
 `start`, `stop`, `restart`, `status`, `log`, `enable`, `disable`, `token`, `path`.
+
+On either a panel or a standalone host, `amneziageo-server updates status --json` reports `installed` and
+`autostart` as booleans. The `kind` is `package`, `docker` or `none`. The `state` is `running`, `stopped`,
+`unknown` or `not installed`. A stopped component is still installed.
 
 `./deploy/publish.sh --updates` builds its package, `out/amneziageo-updates.tar.gz`, with the runtime inside it; the
 `install.sh` in it puts the package on as above, `--rollback` goes back a release. The guide of the site is at
 <https://bor-project.github.io/amneziageo_server/service/recipes/updates-service.html>.
+
+The update server can [exchange release catalogs with linked servers](outbounds.md#exchange-catalogs-from-standalone-update-servers)
+through its own HTTPS listener. Use its local federation CLI to pair it, compare releases and
+[synchronize client installers](outbounds.md#synchronize-client-installers).
 
 ### Certificates for the standalone updates server
 

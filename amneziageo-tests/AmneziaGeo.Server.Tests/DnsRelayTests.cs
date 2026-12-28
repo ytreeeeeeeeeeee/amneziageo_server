@@ -102,7 +102,7 @@ public class DnsRelayTests
         Assert.Equal(["1.2.3.4"], DnsMessage.Read(answer)!.Addresses.Select(address => address.ToString()));
         Assert.Equal(["1.2.3.4"], DnsMessage.Read(cached)!.Addresses.Select(address => address.ToString()));
         Assert.Equal(1, book.Calls);
-        Assert.Contains("add element inet amneziageo_rt n1v4 { 1.2.3.4 timeout 3600s }", host.Ruleset, StringComparison.Ordinal);
+        Assert.Contains("add element inet amneziageo_rt n1v4 { 1.2.3.4 timeout 300s }", host.Ruleset, StringComparison.Ordinal);
     }
 
     [Fact]

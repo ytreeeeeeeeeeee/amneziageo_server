@@ -55,7 +55,7 @@ public sealed record DnsWorld
     /// <summary>
     /// Tells whether the routing needs the resolver.
     /// </summary>
-    public bool Needed => Rules.Count > 0 || Templates.Any(template => template.StandIns);
+    public bool Needed => Rules.Count > 0 || Templates.Any(template => template.RoutesByName());
 }
 
 /// <summary>
@@ -147,7 +147,7 @@ public static class DnsConflicts
 
         var needs = new DnsNeeds(
             [.. world.Rules.Select(Subject)],
-            [.. world.Templates.Where(template => template.StandIns).Select(Subject)],
+            [.. world.Templates.Where(template => template.RoutesByName()).Select(Subject)],
             [.. seen.Where(one => one.Picks).Select(one => one.Affected)],
             [.. seen.Where(one => world.Holders.Contains(one.Client.Id)).Select(one => one.Affected)]);
 
@@ -211,7 +211,7 @@ public static class DnsConflicts
             findings.Add(Finding("rule-off", Error, [Resolver, Subject(rule)], seen.Where(one => Covers(rule, one))));
         }
 
-        foreach (var template in world.Templates.Where(template => template.StandIns))
+        foreach (var template in world.Templates.Where(template => template.RoutesByName()))
         {
             findings.Add(Finding(
                 "standins-off",

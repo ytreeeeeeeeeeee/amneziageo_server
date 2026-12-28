@@ -5,8 +5,8 @@ by routing rules. In the **Routing** tab each ordered row defines its destinatio
 See [rules.md](rules.md).
 
 DNS selects the first rule matching the name, client and incoming interface. Application protocol and port filters
-are ignored for DNS selection, while application traffic still uses every filter. Questions travel through the rule's
-linked server, selected balancer member or direct path. **Next rule** skips the row only for DNS. The last **Default**
+are ignored for DNS selection, while application traffic still uses every filter. Route DNS and Custom DNS use the
+selected traffic path. **System DNS of this server** resolves names on the host running the panel. **Next rule** skips the row only for DNS. The last **Default**
 row supplies DNS when earlier rows do not match.
 
 The resolver runs automatically while domain routing, stand-in addresses, clients choosing it or previously
@@ -31,9 +31,19 @@ selection for routed questions.
 | Mode | `Automatic` runs the resolver while the routing needs it, `Off` keeps it off |
 | Port | the port questions are taken on, 53 by default |
 | Listen on | the addresses questions are taken on, empty for the addresses of the configurations |
-| An address lives | how long an answered address stays in the set of a rule, in minutes |
+| Maximum IP lifetime in rule | maximum time an address stays in a rule, in minutes |
 | Answers held in memory | how many answers are kept back, zero for none |
-| An answer lives from, to | the bounds the lifetime of a kept answer is clamped to, in seconds |
+| Minimum TTL for caching | skip caching answers with a shorter lifetime, in seconds. New installations use 0. Existing settings are preserved |
+| Maximum TTL | cap the lifetime of DNS answers and their routes, in seconds |
+
+The shortest TTL in the answer, including aliases, limits both the reply and the route. A cache hit
+returns only the remaining seconds. A zero TTL always requires a fresh lookup on the next request.
+The rule can still carry the address for one second for the immediate connection.
+
+After expiry the next query goes upstream. If the upstream times out or returns SERVFAIL, the resolver
+can return the last cached positive A or AAAA answer for that DNS path for up to 60 seconds after expiry.
+This reply has TTL zero. Every request retries the lookup. A negative answer clears the fallback.
+Restarting the service clears this in-memory reserve.
 
 A port under 1024 needs `CAP_NET_BIND_SERVICE`: under an ordinary account the resolver reports
 `Permission denied` and takes no address. An address that is not on the host is skipped, and the
@@ -68,11 +78,19 @@ certificate does not carry the address is not asked; Cloudflare, Google and Quad
 The connections that answered are kept for the questions that follow. The servers are asked in the order written;
 one that gave no answer is asked after the ones that answer for thirty seconds, and then asked aside, so no client
 waits for it to come back. Nothing falls back to plain DNS on its own: plain DNS is asked only where an entry names
-it. When three questions in a row find no server, the panel says why: `fault` in the state of the resolver and the
-log carry `no name server answers: https://1.1.1.1:443/dns-query: ...`, and the services count the resolver as down,
-until a server answers again.
+it.
 
-The selected processing path carries questions regardless of whether their resolver transport is plain DNS, TLS or HTTPS.
+A failed query path appears in `state.dnsFailures` on `GET /api/dns` and in `dnsFailures` on
+`GET /api/overview/services`. A transient failure produces a warning. Three consecutive misses on the same
+path, counted at least two seconds apart, raise an error. Persistent failures or known route faults
+can raise an error immediately. This leaves the local service status unchanged. A failure of the local resolver itself can still
+mark the service down. Check the affected rule and the path to its DNS servers. The panel rechecks
+affected paths after a settings change. Use `POST /api/overview/services` for a manual check. A successful
+reply on the same path clears its alert and leaves the event in the journal.
+
+With Route DNS or Custom DNS, plain DNS, TLS and HTTPS all use the selected processing path.
+With `dnsMode: "system"`, the panel uses the host DNS list and the local path even if the rule sends
+traffic through a linked server or balancer. This explicit choice never changes the traffic route.
 
 An answer larger than the datagram a client takes, 512 bytes or the size its question names, goes back cut down to
 the question and marked as cut, so the client asks again over TCP and gets it whole.
@@ -82,7 +100,7 @@ matches by, including the ones a `geosite:` category stands for, is asked about 
 of that rule. So a rule works from the moment it is saved, even for a service the client resolved earlier and
 holds in its own cache. Names are asked about in batches of sixteen as they fall due, at most twice a second
 and at most 256 per rule, and
-each name that answered is asked again once half of `An address lives` has passed. A name that did not answer
+each name is scheduled again halfway through the shortest remaining address lifetime, with at least two seconds between checks. A name that did not answer
 is asked again in two seconds, and the wait doubles with every miss up to a minute, so the sets fill as soon
 as the channel of the resolver carries again. A name several rules match by is asked about once per rule, so a
 rule added later fills its own set without waiting for the others. Names of rules the panel no longer holds
@@ -113,12 +131,12 @@ let them in. On the host, item 23 of the menu, subitem 13, or `amneziageo-server
 item 29 and the installation offer the same once the resolver answers. A host without ufw keeps nobody out, and a
 ufw whose rules nftables shows only as matches of iptables names nothing.
 
-The processing rule determines the socket mark used for the query. A linked server uses its own mark, and a
+With Route DNS and Custom DNS the rule determines the socket mark. A linked server uses its own mark, and a
 balancer selects an available member using its strategy. Priority uses the first available member. Best uses comparable DNS probe results with priority as the fallback. Random can select different members for successive queries. Custom
 member overrides are selected only for the member carrying the question. With Default mode, a balancer's own DNS
 takes precedence over its member's source DNS.
 
-A selected object that is disabled, missing or unavailable causes the question to fail instead of leaving through
+In these two modes a disabled, missing or unavailable route fails the query instead of sending it through
 the host. A default source without DNS also fails. Changing a shared address set's DNS takes effect for each rule
 using it; it does not rewrite the client configuration or create another independent routing policy.
 
@@ -312,7 +330,7 @@ in the log, and the rules stay as they were laid.
 
 ## A server that leaves through another
 
-A linked server is a VPN client of the remote server. A rule selecting it carries its DNS questions through that
+A linked server is a VPN client of the remote server. Route DNS and Custom DNS send queries over that
 same connection. Default mode commonly uses the remote resolver address imported in the linked-server profile;
 custom mode can instead name another resolver reachable by that connection. The remote server's own DNS
 interception, routing and guards continue to apply. Choosing a remote server does not discover an unconfigured
@@ -326,16 +344,13 @@ rules which of them match, and queues the addresses. An answer that brings an ad
 yet goes back to the client once the address is in the set, so the first connection to it already takes the
 rule; it waits for that half a second at most. The rest of the queue goes to the host half a second after an
 answer and every five seconds otherwise, up to
-512 addresses in one command, and an address already there is not sent again until half its life has
-passed. Addresses of a rule that is gone or turned off are dropped instead of sent. The rules go to the host as
-a whole table, and every address whose time has not run out goes in the same step, with the time it has left,
-so the sets never stand empty. When the server starts, it reads the sets back from the host before it lays the
-rules for the first time, so the addresses outlive a restart too.
+512 addresses in one command. A new DNS answer can extend an address in the set. If several names use
+the same IP in a rule, it stays until the last confirmed expiry. IPv4 and IPv6 addresses expire independently.
+The panel sends the remaining lifetime when it rebuilds a table or reads existing rules from the host.
 
-A rule keeps the newest 128 of its addresses standing. They go into the database of the panel once a minute,
-come back into the set before the first question is asked and take a fresh time of their own while they stand,
-so a machine that rebooted does not leave the rule empty and a name that stopped answering leaves its
-addresses behind. An address a newer one pushes out of the standing ones lives out its time and goes.
+Every minute the panel saves up to 128 recent addresses per rule with their expiry times. Expired
+addresses and older database records without an expiry are skipped at startup. The next DNS answer
+or background lookup repopulates the rule.
 
 ## Stand-in addresses
 
@@ -348,8 +363,9 @@ name that leads to a name of the template through an alias takes a stand-in too.
 The host holds the map `stand` in the table `amneziageo_rt`. A new connection of a client to a stand-in goes to the
 real address (`dnat`), the rules decide it by the real address in a chain right after that, and a stand-in the map
 does not hold is refused with a reset. The panel keeps the names with their stand-ins in its database ten seconds
-after they change and when it stops, and lays them again when it starts; a name nobody asked about for seven days
-lets its address go.
+after they change and when it stops. An unused name keeps its slot for seven days. The mapping to its
+real IP expires separately. On restart only unexpired mappings are installed, with their remaining lifetime.
+Older database rows without an expiry keep the slot until a fresh DNS lookup supplies a target.
 
 ## Names read out of the connections
 

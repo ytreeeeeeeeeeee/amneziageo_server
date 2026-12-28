@@ -26,9 +26,9 @@ public static class DnsDefaults
     public const int CacheSize = 4096;
 
     /// <summary>
-    /// The shortest an answer is held back, in seconds.
+    /// The minimum TTL for cache admission, in seconds.
     /// </summary>
-    public const int MinTtl = 60;
+    public const int MinTtl = 0;
 
     /// <summary>
     /// The longest an answer is held back, in seconds.

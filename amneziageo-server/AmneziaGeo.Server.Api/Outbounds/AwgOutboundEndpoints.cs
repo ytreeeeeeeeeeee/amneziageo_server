@@ -37,9 +37,16 @@ public static class AwgOutboundEndpoints
                     await ImportNames.ReadAsync(db, ct).ConfigureAwait(false), "out0") };
             }
 
-            return OutboundRules.CheckName(outbound.Name) is { } invalid
-                ? Results.Json(new { error = invalid.Code, message = invalid.Message }, statusCode: 400)
-                : Results.Ok((AwgOutboundResponse)answers.Outbound(outbound, null, true) with { SuggestedDns = result.SuggestedDns });
+            if (OutboundRules.CheckName(outbound.Name) is { } invalid)
+            {
+                return Results.Json(new { error = invalid.Code, message = invalid.Message }, statusCode: 400);
+            }
+            if (await TunnelAddressConflicts.OutboundAsync(db, outbound, null, ct).ConfigureAwait(false) is { } conflict)
+            {
+                return OutboundEndpoints.AddressRefusal(conflict);
+            }
+
+            return Results.Ok((AwgOutboundResponse)answers.Outbound(outbound, null, true) with { SuggestedDns = result.SuggestedDns });
         });
 
         return routes;

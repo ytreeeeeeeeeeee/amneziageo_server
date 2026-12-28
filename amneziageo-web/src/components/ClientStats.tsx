@@ -62,7 +62,7 @@ export function Handshake({ one }: { one: Client }) {
         <>{seen(one, t, language)}</>
       )}
       {one.state.limits && !one.state.limits.applied && (
-        <div className="text-xs text-warn" title={one.state.limits.error || undefined}>
+        <div className="text-xs text-warn" title={t("error.limitProblem")}>
           {t("trafficLimits.notApplied")}
         </div>
       )}
@@ -79,10 +79,10 @@ export function Handshake({ one }: { one: Client }) {
 }
 
 function missed(signal: ClientSignal, t: Text, language: string) {
-  const word = signalWords[signal.error as SignalError]
+  const word = Object.hasOwn(signalWords, signal.error) ? signalWords[signal.error as SignalError] : "error.signalUnknown"
 
   return t("clients.signalTold", {
-    why: word ? t(word) : signal.message,
+    why: t(word),
     time: new Date(signal.at).toLocaleString(language),
   })
 }

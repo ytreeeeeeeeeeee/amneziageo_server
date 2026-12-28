@@ -53,14 +53,15 @@ public sealed class TrafficStore
             .Where(row => ids.Contains(row.ClientId) && row.Day >= earliest)
             .ToListAsync(ct)
             .ConfigureAwait(false);
+        var byDay = found.ToDictionary(row => (row.ClientId, row.Day));
         foreach (var day in days.Where(one => held.Contains(one.ClientId)))
         {
-            var entity = found.FirstOrDefault(row => row.ClientId == day.ClientId && row.Day == day.Day);
-            if (entity is null)
+            var key = (day.ClientId, day.Day);
+            if (!byDay.TryGetValue(key, out var entity))
             {
                 entity = new TrafficEntity { ClientId = day.ClientId, Day = day.Day };
                 _db.Traffic.Add(entity);
-                found.Add(entity);
+                byDay.Add(key, entity);
             }
 
             entity.Rx = Signed(day.Used.Rx);

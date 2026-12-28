@@ -62,7 +62,8 @@ public sealed record ClientResponse(
     IReadOnlyList<string>? Dns = null,
     TrafficLimits? Limits = null,
     bool OverrideLimits = false,
-    IReadOnlyList<long>? ProxyIds = null);
+    IReadOnlyList<long>? ProxyIds = null,
+    InboundAccessPolicy? InboundAccess = null);
 
 /// <summary>
 /// The settings a client is added or changed with.
@@ -86,7 +87,8 @@ public sealed record ClientRequest(
     IReadOnlyList<long>? Rules = null,
     TrafficLimits? Limits = null,
     bool? OverrideLimits = null,
-    IReadOnlyList<long>? ProxyIds = null)
+    IReadOnlyList<long>? ProxyIds = null,
+    InboundAccessPolicy? InboundAccess = null)
 {
     private long? _templateId = TemplateId;
     private IReadOnlyList<long>? _proxyIds = ProxyIds;
@@ -235,7 +237,8 @@ public static class ClientAnswers
             Dns: client.Dns,
             Limits: client.Limits,
             OverrideLimits: client.OverrideLimits,
-            ProxyIds: client.ProxyIds);
+            ProxyIds: client.ProxyIds,
+            InboundAccess: client.InboundAccess);
     }
 
     /// <summary>
@@ -264,6 +267,7 @@ public static class ClientAnswers
             Limits = request.Limits ?? held?.Limits,
             OverrideLimits = request.OverrideLimits ?? held?.OverrideLimits ?? false,
             Inbound = InboundName.Read(request.Inbound, held?.Inbound ?? ClientInbound.Endpoint),
+            InboundAccess = request.InboundAccess ?? held?.InboundAccess,
             Disconnect = request.Disconnect ?? held?.Disconnect ?? true,
         };
     }

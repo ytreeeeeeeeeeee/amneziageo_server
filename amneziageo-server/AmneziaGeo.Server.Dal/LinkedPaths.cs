@@ -19,7 +19,8 @@ internal sealed class LinkedPaths(AppDbContext db)
         var uses = (await UsesAsync(names, 0, 0, ct).ConfigureAwait(false)).ToLookup(one => one.Way, StringComparer.Ordinal);
         return [.. outbounds.Select(one =>
         {
-            var choices = uses[one.Name].Select(use => Effective(use.Choice, one.Discovery, one.Kind)).Distinct(StringComparer.Ordinal).Take(2).ToArray();
+            var choices = uses[one.Name].Select(use => use.Choice).OfType<string>()
+                .Distinct(StringComparer.Ordinal).Take(2).ToArray();
             return choices.Length switch
             {
                 0 => one,
@@ -82,8 +83,7 @@ internal sealed class LinkedPaths(AppDbContext db)
                 return Unavailable(use.Way);
             }
 
-            var wanted = Effective(use.Choice, discovery, outbound.Kind);
-            if (other[use.Way].Any(one => Effective(one.Choice, discovery, outbound.Kind) != wanted))
+            if (use.Choice is { } wanted && other[use.Way].Any(one => one.Choice is { } choice && choice != wanted))
             {
                 return new RouteFault("outbound-proxy-conflict", $"'{use.Way}' is already used with a different proxy choice");
             }
@@ -116,9 +116,6 @@ internal sealed class LinkedPaths(AppDbContext db)
         JsonSerializer.Deserialize<Dictionary<string, string>>(text) ?? [];
 
     internal static string WriteChoices(IReadOnlyDictionary<string, string> choices) => JsonSerializer.Serialize(choices);
-
-    private static string Effective(string? choice, OutboundDiscovery discovery, string kind) =>
-        choice ?? discovery.Active ?? (kind == OutboundKind.Ws ? OutboundConfig.ConfiguredProxy : string.Empty);
 
     private static RouteFault Unavailable(string way) =>
         new("outbound-proxy-unavailable", $"the proxy cannot be used for '{way}'");

@@ -1,6 +1,6 @@
-using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
+using AmneziaGeo.Server.Awg.Client;
 using AmneziaGeo.Server.Awg.Device;
 using AmneziaGeo.Server.Geo;
 using AmneziaGeo.Server.Routing.Dns;
@@ -24,7 +24,16 @@ public sealed record TemplatePart(string Entry, IReadOnlyList<string> AllowedIps
 public sealed record TemplateResolution(
     IReadOnlyList<string> AllowedIps,
     IReadOnlyList<string> Missed,
-    IReadOnlyList<TemplatePart> Parts);
+    IReadOnlyList<TemplatePart> Parts)
+{
+    public TemplateDnsSnapshot? Snapshot { get; init; }
+
+    public int DnsQueries { get; init; }
+
+    public int DnsFailures { get; init; }
+
+    public bool DnsUnavailable => DnsQueries > 0 && DnsFailures == DnsQueries;
+}
 
 /// <summary>
 /// Turns the entries of a template into ranges: geo keys over the databases, names through the name servers.
@@ -41,7 +50,7 @@ public sealed class TemplateResolver
     /// </summary>
     public static readonly TimeSpan Budget = TimeSpan.FromSeconds(60);
 
-    private const int Parallel = 16;
+    private const int Concurrency = 16;
 
     private readonly IDnsUpstream _upstream;
 
@@ -70,7 +79,8 @@ public sealed class TemplateResolver
         IReadOnlyList<string> entries,
         GeoIndex index,
         bool standIns,
-        CancellationToken ct)
+        CancellationToken ct,
+        ClientTemplate? previous = null)
     {
         ArgumentNullException.ThrowIfNull(entries);
         ArgumentNullException.ThrowIfNull(index);
@@ -108,75 +118,134 @@ public sealed class TemplateResolver
             else
             {
                 var source = _forEntry?.Invoke(entry) ?? _upstream;
+                var policy = TemplateDnsRules.Source(TemplateDnsRules.Choice(previous?.RoutingDns, entry));
                 var names = rule.Kind == GeoRuleKind.Domain ? [rule.Value.ToLowerInvariant()] : Names(index.Domains(rule.Value));
-                named[entry] = [.. names.Select(name => new Question(source, name))];
+                named[entry] = [.. names.Select(name => new Question(source, policy, name))];
             }
         }
 
-        var questions = named.Values.SelectMany(one => one).Distinct().Take(MaxNames).ToArray();
-        var answers = await AskAllAsync(questions, ct).ConfigureAwait(false);
-        foreach (var (entry, asked) in named)
-        {
-            found[entry].AddRange(asked
-                .SelectMany(question => answers.TryGetValue(question, out var addresses) ? addresses : [])
-                .Where(Destined)
-                .Select(address => new AwgAllowedIp(address, Width(address))));
-        }
-
+        var (snapshot, count, failed) = await ResolveNamesAsync(named, found, previous, ct).ConfigureAwait(false);
+        var legacy = snapshot?.LegacyRanges ?? [];
         var kept = entries.Distinct(StringComparer.Ordinal).ToArray();
 
         return new TemplateResolution(
-            Written(found.Values.SelectMany(ranges => ranges)),
+            Written(found.Values.SelectMany(ranges => ranges).Concat(legacy.Select(AwgAllowedIp.Parse))),
             [.. kept.Where(entry => found[entry].Count == 0 && !stood.Contains(entry))],
-            [.. kept.Select(entry => new TemplatePart(entry, Written(found[entry])))]);
+            [.. kept.Select(entry => new TemplatePart(entry, Written(found[entry])))])
+        {
+            DnsQueries = count,
+            DnsFailures = failed,
+            Snapshot = snapshot,
+        };
     }
 
-    private async Task<Dictionary<Question, IReadOnlyList<IPAddress>>> AskAllAsync(Question[] questions, CancellationToken ct)
+    private static async Task<(TemplateDnsSnapshot? Snapshot, int Count, int Failed)> ResolveNamesAsync(
+        Dictionary<string, Question[]> named,
+        Dictionary<string, List<AwgAllowedIp>> found,
+        ClientTemplate? previous,
+        CancellationToken ct)
     {
-        using var gate = new SemaphoreSlim(Parallel);
+        if (named.Count == 0)
+        {
+            return (null, 0, 0);
+        }
+
+        var questions = named.Values.SelectMany(one => one).Distinct().Take(MaxNames);
+        var queries = questions.SelectMany(question => new[]
+        {
+            new Query(question, DnsRecordType.A),
+            new Query(question, DnsRecordType.Aaaa),
+        }).ToArray();
+        var answers = await AskAllAsync(queries, previous is not null, ct).ConfigureAwait(false);
+        var saved = new Dictionary<string, string[]>(StringComparer.Ordinal);
+        var rangesByName = new Dictionary<Question, List<AwgAllowedIp>>();
+        var failed = 0;
+        for (var i = 0; i < queries.Length; i++)
+        {
+            var query = queries[i];
+            var key = query.Key;
+            if (!rangesByName.TryGetValue(query.Question, out var ranges))
+            {
+                ranges = [];
+                rangesByName.Add(query.Question, ranges);
+            }
+
+            if (answers[i] is { } addresses)
+            {
+                var current = addresses.Where(Destined).Select(address => new AwgAllowedIp(address, Width(address))).ToArray();
+                saved[key] = [.. current.Select(address => address.ToString())];
+                ranges.AddRange(current);
+                continue;
+            }
+
+            failed++;
+            if (previous?.DnsSnapshot?.Answers.TryGetValue(key, out var old) == true)
+            {
+                saved[key] = old;
+                ranges.AddRange(old.Select(AwgAllowedIp.Parse));
+            }
+        }
+
+        foreach (var (entry, asked) in named)
+        {
+            foreach (var question in asked)
+            {
+                if (rangesByName.TryGetValue(question, out var ranges))
+                {
+                    found[entry].AddRange(ranges);
+                }
+            }
+        }
+
+        var legacy = saved.Count < queries.Length
+            ? previous?.DnsSnapshot?.LegacyRanges ?? previous?.AllowedIps ?? []
+            : [];
+
+        return (new TemplateDnsSnapshot(saved, legacy, failed > 0), queries.Length, failed);
+    }
+
+    private static async Task<IPAddress[]?[]> AskAllAsync(Query[] queries, bool retry, CancellationToken ct)
+    {
+        var answers = new IPAddress[]?[queries.Length];
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
         budget.CancelAfter(Budget);
-        var answers = await Task.WhenAll(questions.Select(question => OneAsync(question, gate, budget.Token))).ConfigureAwait(false);
+        var options = new ParallelOptions { MaxDegreeOfParallelism = Concurrency, CancellationToken = budget.Token };
+        try
+        {
+            var indices = Enumerable.Range(0, queries.Length);
+            await Parallel.ForEachAsync(indices, options, AskAsync).ConfigureAwait(false);
+            if (retry)
+            {
+                var missing = indices.Where(i => answers[i] is null).ToArray();
+                await Parallel.ForEachAsync(missing, options, AskAsync).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (budget.IsCancellationRequested)
+        {
+            ct.ThrowIfCancellationRequested();
+        }
+
         ct.ThrowIfCancellationRequested();
+        return answers;
 
-        var found = new Dictionary<Question, IReadOnlyList<IPAddress>>();
-        for (var at = 0; at < questions.Length; at++)
+        async ValueTask AskAsync(int i, CancellationToken token)
         {
-            found[questions[at]] = answers[at];
-        }
-
-        return found;
-    }
-
-    private async Task<IReadOnlyList<IPAddress>> OneAsync(Question question, SemaphoreSlim gate, CancellationToken ct)
-    {
-        try
-        {
-            await gate.WaitAsync(ct).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            return [];
-        }
-
-        try
-        {
-            return await DnsLookup.AskAsync(question.Upstream, question.Name, ct).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            return [];
-        }
-        finally
-        {
-            gate.Release();
+            var (question, kind) = queries[i];
+            answers[i] = DnsLookup.Ascii(question.Name) is { } name
+                ? await DnsLookup.AskFamilyAsync(question.Upstream, name, kind, token).ConfigureAwait(false)
+                : [];
         }
     }
 
     private static IReadOnlyList<string> Written(IEnumerable<AwgAllowedIp> ranges) =>
         [.. RangeMerge.Merge(ranges).Select(range => range.ToString())];
 
-    private readonly record struct Question(IDnsUpstream Upstream, string Name);
+    private readonly record struct Question(IDnsUpstream Upstream, string Policy, string Name);
+
+    private readonly record struct Query(Question Question, DnsRecordType Kind)
+    {
+        public string Key => $"{Kind}:{Question.Name}:{Question.Policy}";
+    }
 
     private static IReadOnlyList<string> Names(IReadOnlyList<GeoDomain> domains) =>
     [

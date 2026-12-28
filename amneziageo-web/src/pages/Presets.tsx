@@ -1,6 +1,6 @@
+import { RequestProblem } from "@/components/RequestProblem"
 import { RestoreRoutingDefaults } from "@/components/RestoreRoutingDefaults"
 import { Link, useNavigate, useSearchParams } from "react-router-dom"
-import { complaint } from "@/api/auth"
 import { useFailure } from "@/api/failure"
 import { usePresets } from "@/api/presets"
 import type { Preset } from "@/api/presets"
@@ -54,7 +54,7 @@ export function Presets() {
           <div className="px-4 py-6 text-sm text-muted">{t("presets.loading")}</div>
         )}
         {failed !== null && (
-          <div className={all.length === 0 ? alarmLine : alarmBar}>{t(complaint(failed))}</div>
+          <div className={all.length === 0 ? alarmLine : alarmBar}><RequestProblem error={failed} /></div>
         )}
         {presets.isSuccess && all.length === 0 && (
           <div className="px-4 py-6 text-sm text-muted">{t("presets.empty")}</div>

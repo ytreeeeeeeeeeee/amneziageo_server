@@ -1,4 +1,4 @@
-import { complaint } from "@/api/auth"
+import { RequestProblem } from "@/components/RequestProblem"
 import { useFailure } from "@/api/failure"
 import { useDownloadPanelCertificate, usePanelCertificate } from "@/api/panel"
 import type { CertificateDetails } from "@/api/panel"
@@ -17,7 +17,7 @@ export function PanelCertificateInfo() {
   return (
     <Part title={t("certificate.current")}>
       {failed !== null ? (
-        <div className="text-sm text-alarm sm:col-span-2">{t(complaint(failed))}</div>
+        <div className="text-sm text-alarm sm:col-span-2"><RequestProblem error={failed} /></div>
       ) : data === undefined ? (
         <div className="text-sm text-muted sm:col-span-2">{t("page.loading")}</div>
       ) : !data.enabled || leaf === undefined ? (
@@ -55,7 +55,7 @@ export function PanelCertificateInfo() {
           </>
         )}
       </div>
-      {download.isError && <div className="text-sm text-alarm sm:col-span-2">{t(complaint(download.error))}</div>}
+      {download.isError && <div className="text-sm text-alarm sm:col-span-2"><RequestProblem error={download.error} /></div>}
     </Part>
   )
 }

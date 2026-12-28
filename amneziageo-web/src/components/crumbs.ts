@@ -3,6 +3,8 @@ import { createContext, useContext, useEffect } from "react"
 export interface Crumb {
   label: string
   to?: string
+  heading?: string
+  parent?: { label: string, to: string }
 }
 
 export interface Kept {

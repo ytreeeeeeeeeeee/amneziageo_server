@@ -1,3 +1,4 @@
+using AmneziaGeo.Server.Subscriptions;
 using System.Net;
 using AmneziaGeo.Server.Api.Proxies;
 using AmneziaGeo.Server.Core.Tls;

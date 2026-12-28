@@ -1,6 +1,11 @@
+import { FormValidation } from "@/components/FormValidation"
+import { RequestProblem } from "@/components/RequestProblem"
+import { useQuery } from "@tanstack/react-query"
 import { useEffect, useState } from "react"
-import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom"
-import { signOut } from "@/api/auth"
+import { Link, Navigate, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom"
+import { useInstallation } from "@/api/components"
+import { scopes } from "@/api/scopes"
+import { signOut, whoAmI } from "@/api/auth"
 import { useHealth } from "@/api/health"
 import { usePanel } from "@/api/panel"
 import { queryClient } from "@/api/queryClient"
@@ -12,13 +17,14 @@ import { RestartButton } from "@/components/RestartButton"
 import { ServicesAlert } from "@/components/ServicesAlert"
 import { ThemeToggle } from "@/components/ThemeToggle"
 import { UpdateWatch } from "@/components/UpdateWatch"
-import { sections, under } from "@/components/menu"
+import { applicable, here, sections, settings, under } from "@/components/menu"
 import { menu, menuItem } from "@/components/styles"
+import { useServerEntry } from "@/components/useServerEntry"
 import { isLanguageChoice, useText } from "@/i18n"
 import type { Text } from "@/i18n"
 import { useAbove, wideQuery } from "@/theme/width"
 import { useAppDispatch, useAppSelector } from "@/store/hooks"
-import { holds, sessionClosed } from "@/store/authSlice"
+import { holds, sessionClosed, sessionRestored } from "@/store/authSlice"
 import { spotIn, useSpots } from "@/store/spots"
 import { languageServed, sidebarSet, sidebarToggled } from "@/store/uiSlice"
 
@@ -37,10 +43,26 @@ export function Layout() {
   const open = useAppSelector((s) => s.ui.sidebarOpen)
   const user = useAppSelector((s) => s.auth.user)
   const dispatch = useAppDispatch()
+  const components = useInstallation()
+  const read = holds(user, scopes.readState)
+  const { data: account } = useQuery({
+    queryKey: ["session-account", user?.name],
+    queryFn: whoAmI,
+    initialData: user,
+    staleTime: Infinity,
+    refetchOnWindowFocus: "always",
+  })
+  useEffect(() => {
+    if (account && account.name === user?.name && account !== user) {
+      dispatch(sessionRestored(account))
+    }
+  }, [account, dispatch, user])
   const { pathname } = useLocation()
+  const entry = useServerEntry()
+  const sectionPath = entry.role && under(pathname, "/settings/servers/peers") ? entry.back : pathname
   const spots = useSpots()
   const health = useHealth()
-  const served = usePanel().data?.language
+  const served = usePanel(read).data?.language
   const wide = useAbove(wideQuery)
   const compactSettings = !wide && under(pathname, "/settings")
 
@@ -88,18 +110,19 @@ export function Layout() {
 
             <nav className="flex flex-1 flex-col gap-0.5 overflow-y-auto">
               {sections
+                .filter((section) => applicable(section.needs, components))
                 .filter((section) => section.scopes.some((scope) => holds(user, scope)))
                 .map((section) => (
-                  <NavLink
+                  <Link
                     key={section.to}
                     to={spotIn(spots, section.to)}
-                    end={section.to === "/"}
+                    aria-current={under(sectionPath, section.to) ? "page" : undefined}
                     onClick={shut}
-                    className={({ isActive }) => `${row} ${isActive ? active : idle}`}
+                    className={`${row} ${under(sectionPath, section.to) ? active : idle}`}
                   >
                     <Glyph name={section.icon} className={glyph} />
                     {t(section.label)}
-                  </NavLink>
+                  </Link>
                 ))}
             </nav>
 
@@ -132,7 +155,7 @@ export function Layout() {
 
             <div className="flex shrink-0 items-center gap-2">
               <ServicesAlert />
-              <RestartButton />
+              {read && <RestartButton />}
               <ThemeToggle />
               <UserMenu />
             </div>
@@ -145,7 +168,7 @@ export function Layout() {
 
           <main className="flex flex-1 flex-col p-5">
             <div className={`page-fill mx-auto flex w-full min-w-0 flex-1 flex-col ${pathname === "/clients" ? "" : "max-w-[1240px]"}`}>
-              <Outlet />
+              <FormValidation><AvailablePage /></FormValidation>
             </div>
           </main>
         </div>
@@ -153,6 +176,37 @@ export function Layout() {
       <UpdateWatch />
     </CrumbsHolder>
   )
+}
+
+function AvailablePage() {
+  const { pathname: raw } = useLocation()
+  const pathname = raw.replace(/\/+$/, "") || "/"
+  const user = useAppSelector((state) => state.auth.user)
+  const t = useText()
+  const catalog = useInstallation()
+  const legacy = under(pathname, "/routing/proxies") || under(pathname, "/routing/geo")
+  const active = legacy ? undefined : sections.find((section) => under(pathname, section.to))
+  const item = here(settings, pathname)
+  const needs = item?.needs ?? active?.needs
+  const allowed = (!active || active.scopes.some((scope) => holds(user, scope)))
+    && (!item || holds(user, item.scope) || (item.or && holds(user, item.or)))
+  if (!allowed) {
+    return <Navigate to={holds(user, scopes.readState) || holds(user, scopes.manageAccess) ? "/settings" : "/account/password"} replace />
+  }
+  if (needs && catalog.pending) {
+    return <p role="status" className="text-sm text-muted">{t("page.loading")}</p>
+  }
+  if (!applicable(needs, catalog)) {
+    if (catalog.error) {
+      return <p role="alert" className="text-sm text-alarm"><RequestProblem error={catalog.error} /></p>
+    }
+    return <Navigate to={item || !holds(user, scopes.readState) ? "/settings" : "/settings/servers"} replace />
+  }
+  const embedded = under(pathname, "/proxies") ? "proxy" : under(pathname, "/updates") ? "updates" : null
+  if (embedded && pathname !== active?.to && !catalog.embedded(embedded)) {
+    return <Navigate to={active?.to ?? "/settings"} replace />
+  }
+  return <Outlet />
 }
 
 function UserMenu() {

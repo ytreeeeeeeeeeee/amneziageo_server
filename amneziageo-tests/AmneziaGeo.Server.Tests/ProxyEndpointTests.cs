@@ -282,7 +282,7 @@ public sealed class ProxyEndpointTests
         }
     }
 
-    private static (string Chain, string Key, string Thumbprint, string Pin) Certificate(string folder, string name)
+    internal static (string Chain, string Key, string Thumbprint, string Pin) Certificate(string folder, string name)
     {
         using var key = RSA.Create(2048);
         var request = new CertificateRequest("CN=" + name + ".example.net", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
@@ -305,7 +305,7 @@ public sealed class ProxyEndpointTests
         return ((IPEndPoint)listener.LocalEndpoint).Port;
     }
 
-    private sealed class Fronts : IProxyRunner
+    internal sealed class Fronts : IProxyRunner
     {
         public bool Down { get; set; }
 

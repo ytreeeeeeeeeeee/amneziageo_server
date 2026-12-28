@@ -15,6 +15,10 @@ public sealed class UpdateOptions
     /// </summary>
     public const string Test = "test";
 
+    public const string Beta = "beta";
+
+    internal string TestBaseUrl { get; init; } = string.Empty;
+
     /// <summary>
     /// The repository whose releases carry the panel.
     /// </summary>
@@ -54,4 +58,16 @@ public sealed class UpdateOptions
     /// Tells whether the builds before a release are taken.
     /// </summary>
     public bool TakesTests => string.Equals(Channel, Test, StringComparison.OrdinalIgnoreCase);
+
+    public Uri TestFeed()
+    {
+        if (!Uri.TryCreate(TestBaseUrl.TrimEnd('/') + "/", UriKind.Absolute, out var address)
+            || address.Scheme != Uri.UriSchemeHttps || address.UserInfo.Length > 0
+            || address.Query.Length > 0 || address.Fragment.Length > 0)
+        {
+            throw new InvalidDataException("the test update URL must be an HTTPS base URL");
+        }
+
+        return new Uri(address, "server/");
+    }
 }

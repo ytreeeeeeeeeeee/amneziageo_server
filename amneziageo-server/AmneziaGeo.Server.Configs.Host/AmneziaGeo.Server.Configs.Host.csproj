@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <ItemGroup>
+    <ProjectReference Include="../AmneziaGeo.Server.Federation/AmneziaGeo.Server.Federation.csproj" />
+    <ProjectReference Include="..\AmneziaGeo.Server.Subscriptions\AmneziaGeo.Server.Subscriptions.csproj" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <Product>AmneziaGeo Configurations</Product>
+    <Description>AmneziaGeo Configurations - standalone client profile delivery.</Description>
+  </PropertyGroup>
+
+</Project>

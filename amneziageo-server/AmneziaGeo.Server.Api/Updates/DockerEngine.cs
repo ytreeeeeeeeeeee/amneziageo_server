@@ -173,6 +173,31 @@ public sealed class DockerEngine : IDisposable
         }
     }
 
+    public async Task LoadAsync(string path, TimeSpan limit, CancellationToken ct)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(limit);
+        using var source = File.OpenRead(path);
+        using var request = new HttpRequestMessage(HttpMethod.Post, "images/load?quiet=true")
+        {
+            Content = new StreamContent(source),
+        };
+        request.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/x-tar");
+        using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token)
+            .ConfigureAwait(false);
+        await EnsureAsync(response, timeout.Token).ConfigureAwait(false);
+
+        using var stream = await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
+        using var reader = new StreamReader(stream);
+        while (await reader.ReadLineAsync(timeout.Token).ConfigureAwait(false) is { } line)
+        {
+            if (Fault(line) is { Length: > 0 } fault)
+            {
+                throw new InvalidOperationException($"docker did not load the release archive: {fault}");
+            }
+        }
+    }
+
     /// <summary>
     /// Gives an image one more name.
     /// </summary>

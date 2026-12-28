@@ -92,6 +92,8 @@ public sealed class DnsUpstream : IDnsUpstream, IDisposable
     /// </summary>
     public string? Fault => Volatile.Read(ref _fault);
 
+    internal string? LastFailure => Volatile.Read(ref _reason) is { Length: > 0 } reason ? reason : null;
+
     /// <inheritdoc/>
     public async Task<byte[]?> AskAsync(ReadOnlyMemory<byte> question, bool stream, CancellationToken ct)
     {

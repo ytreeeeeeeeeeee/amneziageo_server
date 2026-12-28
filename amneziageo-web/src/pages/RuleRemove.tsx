@@ -1,42 +1,28 @@
-import { Link, Navigate, useNavigate, useParams } from "react-router-dom"
-import { complaint } from "@/api/auth"
 import { useRoutingEntries } from "@/api/routingEntries"
-import { useRemoveTrafficRule, useTrafficRules } from "@/api/trafficRules"
-import { useTail } from "@/components/crumbs"
-import { card, danger, secondary } from "@/components/styles"
+import { useRemoveTrafficRule } from "@/api/trafficRules"
+import type { TrafficRule } from "@/api/trafficRules"
+import { ConfirmRemoval } from "@/components/FormFooter"
+import type { RemovalControls } from "@/components/FormFooter"
+import { RemovalLinks } from "@/components/Holders"
+import { ruleItems } from "@/components/members"
+import { RequestProblem } from "@/components/RequestProblem"
 import { useText } from "@/i18n"
 import { useSpot } from "@/store/spots"
 
-export function RuleRemove() {
+export function RuleRemove({ held, cancel, removed }: RemovalControls & { held: TrafficRule }) {
   const t = useText()
-  const navigate = useNavigate()
   const back = useSpot("/routing/addresses")
-  const { ruleId } = useParams()
-  const rules = useTrafficRules()
   const remove = useRemoveTrafficRule()
-  const held = rules.data?.find((one) => one.id === Number(ruleId))
-  const entries = (useRoutingEntries().data ?? []).filter((one) => one.ruleIds.includes(Number(ruleId)))
-  useTail(held === undefined ? [] : [{ label: held.name, to: `/routing/addresses/${held.id}/edit` }, { label: t("rules.remove") }])
+  const rules = useRoutingEntries()
+  const entries = (rules.data ?? []).filter((one) => one.ruleIds.includes(held.id))
 
-  if (held === undefined) {
-    return rules.data === undefined ? <div className="mt-4 text-sm text-muted">{t("rules.loading")}</div> : <Navigate to={back} replace />
-  }
-
-  return <div className="mt-4 flex max-w-[35rem] flex-col gap-4">
-    <h2 className="text-[22px] font-semibold">{t("rules.removeTitle", { name: held.name })}</h2>
-    <div className={`border-alarm-line p-4 ${card}`}>
-      <div className="text-[13px] font-semibold text-alarm">{t("action.forever")}</div>
-      <div className="mt-1 text-sm text-muted">{held.targets.join(", ") || t("rules.anything")}</div>
-      {entries.length > 0 && <div className="mt-3 flex flex-col gap-1 text-sm">
-        <span>{t("routing.usedByEntries")}</span>
-        {entries.map((one) => <Link key={one.id} to={`/routing/rules/${one.id}/edit`} className="text-brand-ink">{one.name}</Link>)}
-      </div>}
-    </div>
-    {remove.error != null && <div className="text-sm text-alarm">{t(complaint(remove.error))}</div>}
-    <div className="flex justify-end gap-2">
-      <Link to={back} className={`flex h-10 items-center ${secondary}`}>{t("action.backToList")}</Link>
-      <button type="button" className={danger} disabled={remove.isPending || entries.length > 0}
-        onClick={() => void remove.mutateAsync(held.id).then(() => navigate(back)).catch(() => undefined)}>{t("rules.remove")}</button>
-    </div>
-  </div>
+  return <ConfirmRemoval title={t("rules.removeTitle", { name: held.name })} mutation={remove} onCancel={cancel}
+    disabled={!rules.isSuccess || entries.length > 0}
+    target={held.id} onSuccess={() => removed(back)}>
+    <div className="truncate">{held.targets.join(", ") || t("rules.anything")}</div>
+    {rules.isPending && <div>{t("rules.loading")}</div>}
+    {rules.isError && <div className="text-alarm"><RequestProblem error={rules.error} /></div>}
+    {entries.length > 0 && <RemovalLinks caption={t("routing.usedByEntries")}
+      items={ruleItems(entries.map((one) => one.isDefault ? { ...one, name: t("routing.defaultRow") } : one))} />}
+  </ConfirmRemoval>
 }

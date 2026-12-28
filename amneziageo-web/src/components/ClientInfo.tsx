@@ -1,12 +1,17 @@
+import { ValidationMessage } from "@/components/FormValidation"
+import { RequestProblem } from "@/components/RequestProblem"
 import { useState } from "react"
+import type { Inbound } from "@/api/clients"
+import { accessText } from "@/api/inboundAccess"
 import type { ReactNode } from "react"
 import { Link } from "react-router-dom"
-import { complaint } from "@/api/auth"
 import { useClientInfo, useClientStatistics, useResetClientTraffic } from "@/api/clientInfo"
 import type { ClientInformation } from "@/api/clientInfo"
 import { useFailure } from "@/api/failure"
 import { scopes } from "@/api/scopes"
 import { card, danger, fieldBox, label, secondary, toolRisky } from "@/components/styles"
+import { AccessFault } from "@/components/AccessFault"
+import { LimitWarning } from "@/components/ClientLimits"
 import { Dialog } from "@/components/Dialog"
 import { bytes, rate, span } from "@/format"
 import { useLanguage, useText } from "@/i18n"
@@ -49,17 +54,17 @@ export function ClientInfo({ id }: { id: number }) {
   const yes = (value: boolean) => t(value ? "action.yes" : "action.no")
 
   if (!data) {
-    return <div className="mt-4 text-sm text-muted" role={failed ? "alert" : undefined}>{failed ? t(complaint(failed)) : t("page.loading")}</div>
+    return <div className="mt-4 text-sm text-muted" role={failed ? "alert" : undefined}>{failed ? <RequestProblem error={failed} /> : t("page.loading")}</div>
   }
 
   const connection = data.connection
   const traffic = data.traffic
   const config = data.configuration
-  const reason = connection.reason === null ? null : (reasonWords[connection.reason] ? t(reasonWords[connection.reason]) : connection.reason)
+  const reason = connection.reason === null ? null : t(Object.hasOwn(reasonWords, connection.reason) ? reasonWords[connection.reason] : "error.clientStateUnknown")
 
   return (
     <div className="mt-4 flex min-w-0 flex-col gap-4" data-testid="client-info">
-      {failed !== null && <div role="alert" className="text-sm text-alarm">{t(complaint(failed))}</div>}
+      {failed !== null && <div role="alert" className="text-sm text-alarm"><RequestProblem error={failed} /></div>}
       <Section title={t("clientInfo.connection")} name="connection">
         <Facts>
           <Fact title={t("clientInfo.enabled")}>{yes(data.isEnabled)}</Fact>
@@ -107,7 +112,7 @@ export function ClientInfo({ id }: { id: number }) {
         )}
       </Section>
 
-      <Limits limits={data.limits} />
+      <Limits limits={data.limits} id={id} />
 
       <Section title={t("clientInfo.configuration")} name="configuration">
         <Facts>
@@ -124,7 +129,7 @@ export function ClientInfo({ id }: { id: number }) {
             <Fact title="AllowedIPs" origin={source(config.allowedIpsSource)}>{config.allowedIps.length ? <div className="max-h-32 overflow-y-auto">{config.allowedIps.join(", ")}</div> : t("clientInfo.none")}{config.allowedIpsTruncated && <div className="mt-1 text-xs text-muted">{t("clientInfo.shownAddresses", { shown: config.allowedIps.length, total: config.allowedIpsTotal })}</div>}</Fact>
             <Fact title="MTU" origin={source(config.mtuSource)}>{config.mtu}</Fact>
             <Fact title="PersistentKeepalive" origin={source(config.keepaliveSource)}>{config.keepalive === 0 ? t("clientInfo.disabled") : span(t, config.keepalive)}</Fact>
-            <Fact title={t("clients.inbound")}>{t(config.inbound === "server" || config.inbound === "host" ? "clients.inboundServer" : config.inbound === "network" ? "clients.inboundNetwork" : config.inbound === "off" ? "clients.inboundOff" : "clients.inboundEndpoint")}</Fact>
+            <Fact title={t("inbound.allowed")}>{accessText(t, config.inboundAccess, config.inbound as Inbound)}</Fact>
             <Fact title={t("clientInfo.presets")}>{config.presets.length ? config.presets.map((one) => holds(user, scopes.manageClients) ? <Link key={one.id} to={`/clients/presets/${one.id}/edit`} className="mr-2 inline-block text-brand-ink hover:text-brand-lit">{one.name}</Link> : <span className="mr-2 inline-block" key={one.id}>{one.name}</span>) : t("clientInfo.none")}</Fact>
             <Fact title={t("clientInfo.presetsOnly")}>{yes(config.presetsOnly)}</Fact>
             <Fact title={t("clientInfo.availableProxies")}>{config.proxyIds.length.toLocaleString(language)}</Fact>
@@ -159,12 +164,12 @@ function ResetTraffic({ id, name }: { id: number; name: string }) {
       <button type="button" className={danger} disabled={reset.isPending}
         onClick={() => reset.mutate(id, { onSuccess: () => setAsking(false) })}>{t("clientInfo.resetTraffic")}</button>
     </>}>
-      {reset.error !== null ? <span role="alert" className="text-alarm">{t(complaint(reset.error))}</span> : undefined}
+      {reset.error !== null ? <span role="alert" className="text-alarm"><RequestProblem error={reset.error} /></span> : undefined}
     </Dialog>}
   </>
 }
 
-function Limits({ limits }: { limits: ClientInformation["limits"] }) {
+function Limits({ limits, id }: { limits: ClientInformation["limits"]; id: number }) {
   const t = useText()
   const language = useLanguage()
   const state = limits.status
@@ -194,8 +199,7 @@ function Limits({ limits }: { limits: ClientInformation["limits"] }) {
         </>}
         {!enabled && limits.legacyDailyLimit > 0 && <Fact title={t("clientInfo.legacyDailyLimit")}>{bytes(t, limits.legacyDailyLimit)}</Fact>}
       </Facts>
-      {state && !state.applied && <div className="mt-3 text-sm text-warn">{t("trafficLimits.notApplied")}</div>}
-      {state?.error && <div className="mt-2 break-words text-sm text-alarm">{state.error}</div>}
+      {state && (!state.applied || state.error) && <LimitWarning id={id} />}
     </Section>
   )
 }
@@ -238,7 +242,7 @@ function Statistics({ id, state }: { id: number; state: ClientInformation["stati
         {custom && <div className="mb-4 grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2 xl:max-w-xl">
           <div className="min-w-0"><label className={label} htmlFor="client-statistics-from">{t("access.from")}</label><input id="client-statistics-from" type="datetime-local" value={since} onChange={(event) => setSince(event.target.value)} aria-invalid={!valid} className={`mt-1 w-full min-w-0 ${fieldBox}`} /></div>
           <div className="min-w-0"><label className={label} htmlFor="client-statistics-to">{t("access.to")}</label><input id="client-statistics-to" type="datetime-local" value={until} onChange={(event) => setUntil(event.target.value)} aria-invalid={!valid} className={`mt-1 w-full min-w-0 ${fieldBox}`} /></div>
-          {!valid && <div role="alert" className="text-sm text-alarm sm:col-span-2">{t("clientInfo.invalidPeriod")}</div>}
+          {!valid && <div role="alert" className="text-sm text-alarm sm:col-span-2"><ValidationMessage field>{t("clientInfo.invalidPeriod")}</ValidationMessage></div>}
         </div>}
         <Facts>
           <Fact title={t("clientInfo.collection")}>{t(enabled === null ? "clientInfo.unavailable" : enabled ? "clientInfo.enabled" : "clientInfo.disabled")}</Fact>
@@ -247,8 +251,8 @@ function Statistics({ id, state }: { id: number; state: ClientInformation["stati
           {data && Date.parse(data.bindingSince) > Date.parse(data.from) && <Fact title={t("clientInfo.dataSince")} hint={t("clientInfo.dataSinceHint")}>{new Date(data.bindingSince).toLocaleString(language)}</Fact>}
           {summary && summary.total > 0 && <Fact title={t("access.count")}>{summary.total.toLocaleString(language)}</Fact>}
         </Facts>
-        {fault && <div role="alert" className="mt-3 break-words text-sm text-alarm">{fault}</div>}
-        {query.error && <div role="alert" className="mt-3 text-sm text-alarm">{t(complaint(query.error))}</div>}
+        {fault && <div className="mt-3"><AccessFault fault={fault} /></div>}
+        {query.error && <div role="alert" className="mt-3 text-sm text-alarm"><RequestProblem error={query.error} /></div>}
         {query.isPending && valid && <Empty>{t("page.loading")}</Empty>}
         {summary?.total === 0 && <Empty>{t("clientInfo.noHistory")}</Empty>}
         {summary && summary.total > 0 && <>

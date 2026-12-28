@@ -1,3 +1,4 @@
+import { recheckDns } from "./dns"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import axios from "axios"
 import { client } from "./client"
@@ -6,8 +7,21 @@ import type { Outbound, OutboundDraft, OutboundKind } from "./outboundTypes"
 export type { Outbound, OutboundDraft, OutboundKind } from "./outboundTypes"
 export type { DiscoveredProxy, OutboundState } from "./outboundContracts"
 
-export function useOutbounds() {
+export type TunnelSummary<T extends Outbound = Outbound> = T extends Outbound
+  ? Pick<T, "id" | "name" | "kind" | "isEnabled" | "probe" | "state">
+  : never
+
+export function useTunnelSummaries() {
   return useQuery({
+    queryKey: ["outbounds", "inventory"],
+    queryFn: async ({ signal }) => (await client.get<TunnelSummary[]>("/components/tunnels", { signal })).data,
+    refetchInterval: 15000,
+  })
+}
+
+export function useOutbounds(enabled = true) {
+  return useQuery({
+    enabled,
     queryKey: ["outbounds"],
     queryFn: async () => (await client.get<Outbound[]>("/outbounds")).data,
     refetchInterval: 15000,
@@ -87,6 +101,7 @@ function useRefreshing<TArgs, TResult>(call: (args: TArgs) => Promise<TResult>) 
     mutationFn: call,
     onSettled: async (_data, error) => {
       if (error === null || (axios.isAxiosError(error) && error.response?.status === 409)) {
+        recheckDns(queryClient)
         await Promise.all([
           queryClient.invalidateQueries({ queryKey: ["outbounds"] }),
           queryClient.invalidateQueries({ queryKey: ["balancers"] }),

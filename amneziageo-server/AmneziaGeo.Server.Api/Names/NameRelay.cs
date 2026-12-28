@@ -712,7 +712,7 @@ public sealed class NameRelay : BackgroundService
                 var read = await from.ReceiveAsync(buffer.AsMemory(), SocketFlags.None, both.Token).ConfigureAwait(false);
                 if (read == 0)
                 {
-                    told?.End(AccessOutcome.Reset);
+                    told?.End(AccessOutcome.Closed);
                     break;
                 }
 

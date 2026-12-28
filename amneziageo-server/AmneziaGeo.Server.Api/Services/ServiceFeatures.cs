@@ -1,9 +1,9 @@
 using AmneziaGeo.Server.Core.Tls;
 using System.Globalization;
 using System.Security.Cryptography;
-using AmneziaGeo.Server.Api.ClientUpdates;
 using AmneziaGeo.Server.Api.Dns;
 using AmneziaGeo.Server.Api.Subscriptions;
+using AmneziaGeo.Server.Subscriptions;
 using AmneziaGeo.Server.Api.Web;
 using AmneziaGeo.Server.Awg.Client;
 using AmneziaGeo.Server.Awg.Config;
@@ -59,7 +59,7 @@ public sealed class InboundOffer : IHelloFeature
     {
         ArgumentNullException.ThrowIfNull(peer);
 
-        var inbound = InboundName.Taken(peer.Client.Inbound, peer.Endpoint.Inbound);
+        var inbound = InboundAccessPolicy.Legacy(peer.Client, peer.Endpoint);
 
         return ValueTask.FromResult<object?>(inbound == ClientInbound.Off ? null : new InboundFeature(InboundName.Of(inbound)));
     }
@@ -303,9 +303,21 @@ public sealed class SourcesOffer : IHelloFeature
 
         using var scope = _scopes.CreateScope();
         var sources = await scope.ServiceProvider.GetRequiredService<GeoStore>().ListAsync(ct).ConfigureAwait(false);
+        var local = peer.Context.Connection.LocalIpAddress;
+        var reached = local?.IsIPv4MappedToIPv6 == true ? local.MapToIPv4() : local;
+        var inside = reached is not null && PlainInside.Addresses(peer.Endpoint).Contains(reached);
         var items = sources.Where(source => source.IsEnabled)
             .OrderBy(source => source.Position)
-            .Select(source => new SourceItem(source.Name, source.Kind, source.Url))
+            .Select(source =>
+            {
+                var address = GeoDelivery.Address(peer.Context.Request, source, inside);
+                var certificate = peer.Context.Features.Get<ISslStreamFeature>()?.SslStream.LocalCertificate;
+                var pin = address is not null && certificate is not null
+                    ? Convert.ToHexStringLower(SHA256.HashData(certificate.GetRawCertData()))
+                    : null;
+                var digest = address is not null && !peer.Context.Request.IsHttps ? source.Sha256 : null;
+                return new SourceItem(source.Name, source.Kind, source.Url, address, pin, digest);
+            })
             .ToList();
 
         return items.Count == 0 ? null : new SourcesFeature(items);
@@ -427,61 +439,6 @@ public sealed class DnsOffer : IHelloFeature
 
         return new DnsFeature(mode, line.Servers, _state.IsRunning ? offered : []);
     }
-}
-
-/// <summary>
-/// Tells the client where it reads the releases of its own application, while the panel offers them.
-/// </summary>
-public sealed class UpdatesOffer : IHelloFeature
-{
-    private readonly ClientUpdateState _state;
-
-    private readonly PanelSettings _panel;
-
-    /// <summary>
-    /// ctor
-    /// </summary>
-    public UpdatesOffer(ClientUpdateState state, PanelSettings panel)
-    {
-        _state = state;
-        _panel = panel;
-    }
-
-    /// <inheritdoc/>
-    public string Name => FeatureNames.Updates;
-
-    /// <inheritdoc/>
-    public ValueTask<object?> OfferAsync(HelloPeer peer, CancellationToken ct)
-    {
-        ArgumentNullException.ThrowIfNull(peer);
-
-        var settings = _state.Current;
-        if (!settings.IsEnabled)
-        {
-            return ValueTask.FromResult<object?>(null);
-        }
-
-        if (!settings.Own)
-        {
-            var url = ClientUpdateAnswers.Url(settings, _panel, peer.Context.Request.Host.Host);
-
-            return ValueTask.FromResult<object?>(url.Length == 0 ? null : new UpdatesFeature(url, settings.Default, _state.Pin));
-        }
-
-        if (_state.Store is null)
-        {
-            return ValueTask.FromResult<object?>(null);
-        }
-
-        return ValueTask.FromResult<object?>(
-            new UpdatesFeature(ClientUpdateAnswers.Url(settings, _panel, peer.Context.Request.Host.Host), settings.Default, Pin(peer.Context)));
-    }
-
-    // Returns the SHA-256 of the certificate the port answered under, empty without one.
-    private static string Pin(HttpContext context) =>
-        context.Features.Get<ISslStreamFeature>()?.SslStream.LocalCertificate is { } certificate
-            ? Convert.ToHexStringLower(SHA256.HashData(certificate.GetRawCertData()))
-            : string.Empty;
 }
 
 /// <summary>

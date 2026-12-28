@@ -1,3 +1,5 @@
+import { ConfigRemove } from "@/pages/ConfigRemove"
+import { ValidationMessage } from "@/components/FormValidation"
 import { useState } from "react"
 import { Navigate, useLocation, useNavigate, useParams } from "react-router-dom"
 import { downedOf, draftOf, failure, subnetOverlapText, useAddConfig, useChangeConfig, useConfigPreview, useConfigs, useFreshConfig, usePendingConfig } from "@/api/configs"
@@ -102,8 +104,8 @@ function HeldConfig({ configId }: { configId: number }) {
 
   return (<>
     {may && <PendingConfigChange id={configId} />}
-    {held.subnetOverlap && <div role="alert" className="mt-3 text-sm text-alarm">{subnetOverlapText(t, held.subnetOverlap)}</div>}
-    {preview.error && <div role="alert" className="mt-3 text-alarm">{failure(t, preview.error)}</div>}
+    {held.subnetOverlap && <div role="alert" className="mt-3 text-sm text-alarm"><ValidationMessage>{subnetOverlapText(t, held.subnetOverlap)}</ValidationMessage></div>}
+    {preview.error && <div role="alert" className="mt-3 text-alarm"><ValidationMessage>{failure(t, preview.error)}</ValidationMessage></div>}
     <ConfigForm
       key={`${held.id}:${revision}`}
       start={draftOf(held)}
@@ -122,7 +124,7 @@ function HeldConfig({ configId }: { configId: number }) {
       }}
       onCancel={() => { change.reset(); preview.reset(); restart() }}
       onClose={() => navigate(back)}
-      onRemove={may ? () => navigate(`/interfaces/${held.id}/delete`) : undefined}
+      removal={may ? (controls) => <ConfigRemove {...controls} held={held} back={back} /> : undefined}
     />
     {proposed && <Dialog title={t("configs.applyChangeTitle")} onClose={() => { if (!change.isPending) setProposed(null) }} actions={<>
       <button className={secondary} disabled={change.isPending} onClick={() => setProposed(null)}>{t("configs.cancel")}</button>

@@ -1,4 +1,6 @@
 using AmneziaGeo.Server.Api.Auth;
+using AmneziaGeo.Server.Api.Components;
+using AmneziaGeo.Server.Api.Status;
 using AmneziaGeo.Server.Api.Firewall;
 using AmneziaGeo.Server.Api.Proxies;
 using AmneziaGeo.Server.Api.Updates;
@@ -30,8 +32,8 @@ public static class PanelEndpoints
         reading.MapGet("/proxy-names", ProxyNamesAsync);
 
         var writing = routes.MapGroup("/api/panel").RequireScope(Scopes.ManageAccess);
-        writing.MapPut("/", SaveAsync);
-        writing.MapPost("/open", OpenAsync);
+        writing.MapPut("/", SaveAsync).NotifyPeers("amnezia", "subscriptions", "updates", "proxy").Recheck(ServiceChanges.Panel);
+        writing.MapPost("/open", OpenAsync).Recheck(ServiceChanges.Panel);
         writing.MapPost("/restart", Restart);
 
         return routes;
@@ -119,6 +121,7 @@ public static class PanelEndpoints
     private static async Task<IResult> SaveAsync(
         HttpContext context,
         PanelRequest request,
+        LocalComponents components,
         PanelStore store,
         ConfigStore configs,
         PanelSettings running,
@@ -130,7 +133,7 @@ public static class PanelEndpoints
         CancellationToken ct)
     {
         var before = await store.ReadAsync(ct).ConfigureAwait(false);
-        var draft = PanelAnswers.Draft(request, before);
+        var draft = PanelAnswers.Draft(request, before, components.Roles);
         var logger = loggers.CreateLogger(typeof(PanelEndpoints));
         var fault = PanelRules.Check(draft) is null
             ? CertificateFiles.Check(draft.Certificate, draft.CertificateKey, logger)

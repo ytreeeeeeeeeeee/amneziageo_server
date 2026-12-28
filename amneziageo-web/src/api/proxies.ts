@@ -35,8 +35,8 @@ export interface TransportProxy extends ProxyDraft {
   fault: string
 }
 
-export function useProxies() {
-  return useQuery({ queryKey: ["proxies"], queryFn: async () => (await client.get<TransportProxy[]>("/proxies")).data })
+export function useProxies(enabled = true) {
+  return useQuery({ enabled, queryKey: ["proxies"], queryFn: async () => (await client.get<TransportProxy[]>("/proxies")).data })
 }
 
 export function useProxyDraft(enabled: boolean) {

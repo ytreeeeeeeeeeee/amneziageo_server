@@ -20,6 +20,7 @@ public sealed class TemplateCommandTests : IDisposable
 
     public void Dispose()
     {
+        Pools.Clear(Database);
         _folder.Delete(recursive: true);
     }
 

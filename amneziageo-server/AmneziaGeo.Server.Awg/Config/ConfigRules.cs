@@ -101,6 +101,7 @@ public static partial class ConfigRules
         ?? CheckKey(config.PrivateKey)
         ?? CheckPreshared(config.PresharedKey)
         ?? CheckInbound(config.Inbound)
+        ?? CheckAccess(config.InboundAccess)
         ?? CheckObfuscation(config.Obfuscation);
 
     /// <summary>
@@ -156,6 +157,10 @@ public static partial class ConfigRules
     /// <summary>
     /// Returns why what the clients of an endpoint take from the tunnel is unusable, or null when it holds.
     /// </summary>
+    public static ConfigFault? CheckAccess(InboundAccessPolicy? policy) =>
+        InboundAccessPolicy.Check(policy, inherited: false) is { } message
+            ? new ConfigFault("bad-inbound-access", message) : null;
+
     public static ConfigFault? CheckInbound(ClientInbound inbound) =>
         inbound is ClientInbound.Off or ClientInbound.Server or ClientInbound.Network
             ? null

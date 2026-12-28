@@ -117,6 +117,23 @@ public sealed class ConfigIpv6Tests
     }
 
     [Fact]
+    public void ReplacingAnAutomaticSubnetSkipsTheAddressOfALinkedServer()
+    {
+        var endpoint = ConfigDefaults.Fresh("replace851") with { Id = 1, Address = [Four, "fd86:1::1/64"] };
+        var member = ClientDefaults.Fresh(endpoint.Id, "phone") with { Address = ["10.85.1.7/32", "fd85:1::7/128"] };
+        const string reserved = "fd86:1::7/128";
+
+        var result = ClientIpv6.Plan(endpoint, [member], Six, [reserved]);
+
+        Assert.Null(result.Fault);
+        var addresses = Assert.Single(result.Clients).Address;
+        Assert.Contains("10.85.1.7/32", addresses);
+        Assert.DoesNotContain("fd85:1::7/128", addresses);
+        Assert.DoesNotContain(reserved, addresses);
+        Assert.Contains(addresses, address => address.StartsWith("fd86:1::", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void RetiringAnAutomaticSubnetPreservesOtherClientAddresses()
     {
         var endpoint = ConfigDefaults.Fresh("retire851") with { Id = 1, Address = [Four] };

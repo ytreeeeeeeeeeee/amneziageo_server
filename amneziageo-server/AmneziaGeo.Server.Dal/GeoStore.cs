@@ -86,6 +86,56 @@ public sealed class GeoStore
     /// </summary>
     public Task<int> SeedAsync(CancellationToken ct) => _db.AloneAsync(() => AddStandardAsync(ct), ct);
 
+    /// <summary>
+    /// Restores the standard sources.
+    /// </summary>
+    public Task<IReadOnlyList<GeoSource>> RestoreDefaultsAsync(CancellationToken ct) => _db.AloneAsync<IReadOnlyList<GeoSource>>(async () =>
+    {
+        var held = await _db.GeoSources.OrderBy(source => source.Position).ToListAsync(ct).ConfigureAwait(false);
+        var restored = new List<GeoSourceEntity>();
+        var replacedFiles = new List<string>();
+        foreach (var source in GeoDefaults.Sources)
+        {
+            var entity = held.Find(one => one.DefaultKey == source.Name);
+            if (entity is null)
+            {
+                if (held.Exists(one => SameUrl(one, source)))
+                {
+                    continue;
+                }
+
+                entity = InsertStandard(held, source, _time.GetUtcNow());
+            }
+            else
+            {
+                if (!SameUrl(entity, source) || entity.Kind != source.Kind)
+                {
+                    replacedFiles.Add(entity.Name);
+                    Forget(entity);
+                }
+
+                var name = held.Exists(one => one != entity && one.Name == source.Name) ? entity.Name : source.Name;
+                if (entity.Name != name)
+                {
+                    replacedFiles.Add(entity.Name);
+                    Forget(entity);
+                }
+
+                Write(entity, source with { Name = name });
+            }
+
+            restored.Add(entity);
+        }
+
+        await _db.SaveChangesAsync(ct).ConfigureAwait(false);
+        foreach (var name in replacedFiles.Distinct(StringComparer.Ordinal))
+        {
+            _files.Remove(name);
+        }
+
+        return restored.Select(Read).ToArray();
+    }, ct);
+
     // Adds the standard sources the panel has not been given.
     private async Task<int> AddStandardAsync(CancellationToken ct)
     {
@@ -106,16 +156,7 @@ public sealed class GeoStore
                 continue;
             }
 
-            var entity = new GeoSourceEntity { CreatedUtc = now, Position = Place(held, source) };
-            Write(entity, source);
-            foreach (var later in held.Where(one => one.Position >= entity.Position))
-            {
-                later.Position++;
-            }
-
-            held.Add(entity);
-            held.Sort((one, other) => one.Position.CompareTo(other.Position));
-            _db.GeoSources.Add(entity);
+            InsertStandard(held, source, now);
             added++;
         }
 
@@ -137,7 +178,7 @@ public sealed class GeoStore
     /// <summary>
     /// Adds a source, placing it after the ones already held.
     /// </summary>
-    public async Task<GeoResult> AddAsync(GeoSource draft, CancellationToken ct)
+    public Task<GeoResult> AddAsync(GeoSource draft, CancellationToken ct) => _db.AloneAsync(async () =>
     {
         if (await CheckAsync(draft, 0, ct).ConfigureAwait(false) is { } refusal)
         {
@@ -155,12 +196,12 @@ public sealed class GeoStore
         await _db.SaveChangesAsync(ct).ConfigureAwait(false);
 
         return GeoResult.Done(Read(entity));
-    }
+    }, ct);
 
     /// <summary>
     /// Replaces the settings of a source, dropping the stored file when the address changed.
     /// </summary>
-    public async Task<GeoResult> ChangeAsync(long id, GeoSource draft, CancellationToken ct)
+    public Task<GeoResult> ChangeAsync(long id, GeoSource draft, CancellationToken ct) => _db.AloneAsync(async () =>
     {
         var entity = await _db.GeoSources.FirstOrDefaultAsync(source => source.Id == id, ct).ConfigureAwait(false);
         if (entity is null)
@@ -185,12 +226,12 @@ public sealed class GeoStore
         await _db.SaveChangesAsync(ct).ConfigureAwait(false);
 
         return GeoResult.Done(Read(entity));
-    }
+    }, ct);
 
     /// <summary>
     /// Removes a source together with its file.
     /// </summary>
-    public async Task<GeoResult> RemoveAsync(long id, CancellationToken ct)
+    public Task<GeoResult> RemoveAsync(long id, CancellationToken ct) => _db.AloneAsync(async () =>
     {
         var entity = await _db.GeoSources.FirstOrDefaultAsync(source => source.Id == id, ct).ConfigureAwait(false);
         if (entity is null)
@@ -204,7 +245,7 @@ public sealed class GeoStore
         await _db.SaveChangesAsync(ct).ConfigureAwait(false);
 
         return GeoResult.Done(gone);
-    }
+    }, ct);
 
     /// <summary>
     /// Moves a source one place up or down the order.
@@ -247,6 +288,40 @@ public sealed class GeoStore
             return Missing(id);
         }
 
+        Stamp(entity, download);
+        await _db.SaveChangesAsync(ct).ConfigureAwait(false);
+        return GeoResult.Done(Read(entity));
+    }
+
+    /// <summary>
+    /// Stores the file of the current source.
+    /// </summary>
+    public Task<GeoResult> SaveDownloadAsync(GeoSource expected, GeoFetched fetched, CancellationToken ct) => _db.AloneAsync(async () =>
+    {
+        var held = await _db.GeoSources.AsNoTracking().FirstOrDefaultAsync(one => one.Id == expected.Id, ct).ConfigureAwait(false);
+        if (held is null)
+        {
+            return Missing(expected.Id);
+        }
+
+        if (held.Name != expected.Name || held.Url != expected.Url || held.Kind != expected.Kind || held.UpdatedUtc != expected.UpdatedUtc)
+        {
+            return GeoResult.No(GeoOutcome.Invalid, "source-changed", "the source changed while it was downloaded");
+        }
+
+        var entity = await _db.GeoSources.FirstAsync(one => one.Id == held.Id, ct).ConfigureAwait(false);
+        if (fetched.Data is { } data)
+        {
+            await _files.WriteAsync(entity.Name, data, ct).ConfigureAwait(false);
+        }
+
+        Stamp(entity, fetched.Download);
+        await _db.SaveChangesAsync(ct).ConfigureAwait(false);
+        return GeoResult.Done(Read(entity));
+    }, ct);
+
+    private static void Stamp(GeoSourceEntity entity, GeoDownload download)
+    {
         entity.UpdatedUtc = download.AtUtc;
         entity.Sha256 = download.Sha256;
         entity.EntryCount = download.EntryCount;
@@ -254,9 +329,6 @@ public sealed class GeoStore
         entity.ETag = download.ETag;
         entity.LastModified = download.LastModified;
         entity.LastError = string.Empty;
-        await _db.SaveChangesAsync(ct).ConfigureAwait(false);
-
-        return GeoResult.Done(Read(entity));
     }
 
     /// <summary>
@@ -301,9 +373,33 @@ public sealed class GeoStore
     private static GeoResult Missing(long id) =>
         GeoResult.No(GeoOutcome.Unknown, "unknown-source", $"there is no geo source under the number {id}");
 
-    // Tells whether a held source is the standard one under its name or its address.
+    private GeoSourceEntity InsertStandard(List<GeoSourceEntity> held, GeoSource source, DateTimeOffset now)
+    {
+        var name = source.Name;
+        for (var suffix = 2; held.Exists(one => one.Name == name); suffix++)
+        {
+            name = $"{source.Name}-{suffix}";
+        }
+
+        var entity = new GeoSourceEntity { CreatedUtc = now, Position = Place(held, source), DefaultKey = source.Name };
+        Write(entity, source with { Name = name });
+        foreach (var later in held.Where(one => one.Position >= entity.Position))
+        {
+            later.Position++;
+        }
+
+        held.Add(entity);
+        held.Sort((one, other) => one.Position.CompareTo(other.Position));
+        _db.GeoSources.Add(entity);
+
+        return entity;
+    }
+
     private static bool Same(GeoSourceEntity entity, GeoSource source) =>
-        entity.Name == source.Name || string.Equals(entity.Url, source.Url, StringComparison.OrdinalIgnoreCase);
+        entity.DefaultKey == source.Name || SameUrl(entity, source);
+
+    private static bool SameUrl(GeoSourceEntity entity, GeoSource source) =>
+        string.Equals(entity.Url, source.Url, StringComparison.OrdinalIgnoreCase);
 
     // Returns the place of a standard source: in front of the first held one that follows it in the set, else last.
     private static int Place(List<GeoSourceEntity> held, GeoSource source)

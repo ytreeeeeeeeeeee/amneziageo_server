@@ -249,7 +249,8 @@ export function tell(t: Text, language: string, finding: DnsFinding, view: DnsVi
     case "listen":
       return said(t("dnsCheck.listen", { config: config?.name ?? "", servers }), view === "client" ? [] : finding.clients.map(how))
     case "kept":
-      return said(t("dnsCheck.kept", { config: config?.name ?? "", servers }), view === "client" ? [] : finding.clients.map(how))
+      return said(t(servers === "" ? "dnsCheck.keptNoServers" : "dnsCheck.kept", { config: config?.name ?? "", servers }),
+        view === "client" ? [] : finding.clients.map(how))
     case "rule-outside":
       if (view === "client") {
         return said(t("dnsCheck.ruleOutsideClient", { name: ruleName, servers }))
@@ -269,7 +270,7 @@ export function tell(t: Text, language: string, finding: DnsFinding, view: DnsVi
     case "unseen":
       return said(t("dnsCheck.unseen", { clients }), view === "client" ? [] : finding.clients.map(how))
     default:
-      return said(finding.code)
+      return said(t("dns.unknownFinding"))
   }
 }
 

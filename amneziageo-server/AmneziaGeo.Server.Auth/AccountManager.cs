@@ -19,6 +19,7 @@ public enum AccountOutcome
     Failed = 9,
     BadKey = 10,
     KeepsUsers = 11,
+    PasswordReused = 12,
 }
 
 /// <summary>
@@ -521,6 +522,40 @@ public sealed class AccountManager
         var saved = await _users.UpdateAsync(user).ConfigureAwait(false);
 
         return saved.Succeeded ? AccountResult.Done(user) : Failed(saved);
+    }
+
+    /// <summary>
+    /// Completes a temporary login with a new password.
+    /// </summary>
+    public async Task<AccountResult> ReplaceTemporaryPasswordAsync(
+        AppUser user,
+        string changeId,
+        string next)
+    {
+        if (!user.IsEnabled || !user.MustChangePassword)
+        {
+            return AccountResult.No(AccountOutcome.Failed, "the password change is no longer available");
+        }
+
+        foreach (var validator in _users.PasswordValidators)
+        {
+            var validation = await validator.ValidateAsync(_users, user, next).ConfigureAwait(false);
+            if (!validation.Succeeded)
+            {
+                return AccountResult.No(AccountOutcome.Weak, "the password does not meet the requirements");
+            }
+        }
+
+        if (await _users.CheckPasswordAsync(user, next).ConfigureAwait(false))
+        {
+            return AccountResult.No(AccountOutcome.PasswordReused, "choose a different password");
+        }
+
+        user.MustChangePassword = false;
+        user.PasswordChangedUtc = _time.GetUtcNow();
+        var changed = await _users.ResetPasswordAsync(user, changeId, next).ConfigureAwait(false);
+
+        return changed.Succeeded ? AccountResult.Done(user) : Failed(changed);
     }
 
     /// <summary>

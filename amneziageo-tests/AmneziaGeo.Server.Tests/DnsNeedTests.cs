@@ -143,7 +143,7 @@ public class DnsNeedTests
             null,
             new ClientTemplate { Name = "bare" },
             new ClientTemplate { Name = "own", DnsMode = DnsChoice.Own, Dns = ["9.9.9.9"] },
-            new ClientTemplate { Name = "names", DnsMode = DnsChoice.Own, Dns = ["9.9.9.9"], StandIns = true },
+            new ClientTemplate { Name = "names", Entries = ["domain:example.com"], DnsMode = DnsChoice.Own, Dns = ["9.9.9.9"], StandIns = true },
         ];
 
         var written = templates

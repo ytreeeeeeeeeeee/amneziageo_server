@@ -1,3 +1,8 @@
+import { ValidationMessage } from "@/components/FormValidation"
+import { FormFooter } from "@/components/FormFooter"
+import { RequestProblem } from "@/components/RequestProblem"
+import { AdminDetails } from "@/components/AdminDetails"
+import { CheckSpinner } from "@/components/CheckSpinner"
 import { useState } from "react"
 import { useNavigate } from "react-router-dom"
 import { EditorClose, useEditorExit } from "@/components/EditorExit"
@@ -11,11 +16,13 @@ import { scopes } from "@/api/scopes"
 import { AppCaption } from "@/components/AppMark"
 import { DnsOutcome, DnsPick, DnsServers } from "@/components/DnsField"
 import { DnsMark } from "@/components/DnsMark"
+import { rechecking, useServices } from "@/api/overview"
+import { DnsRouteFailures } from "@/components/DnsRouteFailures"
 import { clientsOfWords, clientWords, counted, fewNames, lacksServers, levelOf, ruleWords, templateWords } from "@/components/dnsWords"
 import { Box, Count, ListLine, Part, Pick, Shown } from "@/components/fields"
 import { ResolverTrouble } from "@/components/ResolverTrouble"
 import { troubleOf } from "@/components/trouble"
-import { footer, primary, secondary } from "@/components/styles"
+import { primary, secondary } from "@/components/styles"
 import { useLanguage, useText } from "@/i18n"
 import type { Text, TextKey } from "@/i18n"
 import { holds } from "@/store/authSlice"
@@ -33,11 +40,11 @@ export function Dns() {
     <div className="mt-4 flex flex-col gap-4">
       {resolver.isPending && failed === null && <div className="text-sm text-muted">{t("page.loading")}</div>}
       {failed !== null && resolver.data === undefined && (
-        <div className="text-sm text-alarm">{t(complaint(failed))}</div>
+        <div className="text-sm text-alarm"><RequestProblem error={failed} /></div>
       )}
       {resolver.data && (
         <>
-          <Watch state={resolver.data.state} />
+          <Watch state={resolver.data.state} mayReadJournal={holds(user, scopes.manageAccess)} />
           <Editor settings={resolver.data} may={may} />
         </>
       )}
@@ -45,14 +52,15 @@ export function Dns() {
   )
 }
 
-function Watch({ state }: { state: DnsState }) {
+function Watch({ state, mayReadJournal }: { state: DnsState; mayReadJournal: boolean }) {
   const t = useText()
   const language = useLanguage()
+  const report = useServices(true).data
 
   return (
     <div className="flex flex-col gap-3.5">
       <div className="grid gap-3.5 [grid-template-columns:repeat(auto-fit,minmax(170px,1fr))]">
-        <Box caption={t("dns.state")}>
+        <Box caption={t("services.dns")}>
           <div className={state.isRunning ? "text-[15px] text-good" : "text-[15px] text-muted"}>
             {t(state.isRunning ? "dns.running" : "dns.stopped")}
           </div>
@@ -82,7 +90,14 @@ function Watch({ state }: { state: DnsState }) {
         </Box>
       </div>
 
-      {state.fault.length > 0 && <div className="text-sm text-alarm">{state.fault}</div>}
+      {state.fault.length > 0 && (
+        <div role="alert" className="text-sm text-alarm">
+          {t(state.isRunning ? "dns.mappingFault" : "dns.serviceFault")} {t("dns.askAdmin")}
+          {rechecking(report, "dns") && <CheckSpinner />}
+          <AdminDetails text={t(state.isRunning ? "dns.mappingCheck" : "dns.serviceCheck") + " " + t("dns.routeVerify")} />
+        </div>
+      )}
+      <DnsRouteFailures checking={rechecking(report, "routes")} failures={report?.dnsFailures ?? state.dnsFailures ?? []} mayReadJournal={mayReadJournal} />
     </div>
   )
 }
@@ -100,7 +115,7 @@ function Editor({ settings, may }: { settings: ResolverSettings; may: boolean })
   const report = useDnsConflicts()
   const check = useDnsCheck(kept === null ? null : { dns: draft })
   const findings = kept === null ? findingsOf(report.data, "dns", 0) : (check.data?.findings ?? [])
-  const lines = useDnsCheck({ dns: draft }).data
+  const { data: lines, isFetching: checkingLines } = useDnsCheck({ dns: draft })
   const files = lines === undefined ? undefined : { ...lines, findings: lines.findings.filter((one) => filed.includes(one.code)) }
   const endpoints = (useConfigs().data ?? [])
     .map((one) => `${one.name}: ${one.dns.length > 0 ? one.dns.join(", ") : t("dnsPick.endpointNone")}`)
@@ -146,6 +161,7 @@ function Editor({ settings, may }: { settings: ResolverSettings; may: boolean })
         <div className="flex items-end pb-2.5 text-sm">
           <Need
             findings={findings}
+            checking={kept === null ? report.isFetching : check.isFetching}
             report={report.data}
             state={settings.state}
             on={draft.isEnabled}
@@ -154,7 +170,7 @@ function Editor({ settings, may }: { settings: ResolverSettings; may: boolean })
         </div>
         {trouble?.kind === "kept" && (
           <div className="sm:col-span-2">
-            <ResolverTrouble trouble={trouble} kept="dns.troubleKept" />
+            <ResolverTrouble trouble={trouble} />
           </div>
         )}
         <Count id="dns-port" caption={t("dns.port")} value={draft.port} onChange={(v) => set({ port: v })} />
@@ -182,7 +198,7 @@ function Editor({ settings, may }: { settings: ResolverSettings; may: boolean })
         ) : (
           <div className="hidden sm:block" />
         )}
-        <DnsOutcome check={files} caption="dnsCheck.lineConfig" view="dns" />
+        <DnsOutcome check={files} checking={checkingLines} caption="dnsCheck.lineConfig" view="dns" />
       </Part>
 
       <Part title={t("dns.memory")}>
@@ -197,10 +213,8 @@ function Editor({ settings, may }: { settings: ResolverSettings; may: boolean })
         <Count id="dns-max" caption={t("dns.maxTtl")} value={draft.maxTtl} onChange={(v) => set({ maxTtl: v })} />
       </Part>
 
-      {fault && <div className="text-sm text-alarm">{t(fault)}</div>}
-
       {may && kept !== null && (
-        <div className={footer}>
+        <FormFooter word={fault}>
           <button type="button" onClick={drop} disabled={save.isPending} className={secondary}>
             {t("dns.cancel")}
           </button>
@@ -212,7 +226,7 @@ function Editor({ settings, may }: { settings: ResolverSettings; may: boolean })
           >
             {t("dns.save")}
           </button>
-        </div>
+        </FormFooter>
       )}
     </>
   )
@@ -224,12 +238,14 @@ const filed = ["rule-outside", "unseen"]
 // Who needs the resolver, or what stops working or misses the files with the mode picked.
 function Need({
   findings,
+  checking,
   report,
   state,
   on,
   known,
 }: {
   findings: DnsFinding[]
+  checking: boolean
   report: DnsReport | undefined
   state: DnsState
   on: boolean
@@ -253,11 +269,12 @@ function Need({
       <span className={`flex items-center gap-1.5 ${broken ? "text-alarm" : "text-warn"}`}>
         <DnsMark
           findings={findings}
+          checking={checking}
           view="dns"
           title={broken && !on ? t("dnsCheck.offTitle") : undefined}
           everyone={everyone}
         />
-        {broken ? brokenText(t, language, findings) : missedText(t, language, findings)}
+        {broken ? <ValidationMessage>{brokenText(t, language, findings)}</ValidationMessage> : missedText(t, language, findings)}
       </span>
     )
   }

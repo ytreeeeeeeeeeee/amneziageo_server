@@ -3,6 +3,7 @@ import type { Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import path from 'node:path'
+import { webVersion } from './vite.version.ts'
 
 const root = import.meta.dirname
 
@@ -26,6 +27,7 @@ function page(): Plugin {
 
 export default defineConfig({
   base: './',
+  define: webVersion,
   plugins: [react(), tailwindcss(), page()],
   resolve: {
     alias: { '@': path.resolve(root, 'src') },

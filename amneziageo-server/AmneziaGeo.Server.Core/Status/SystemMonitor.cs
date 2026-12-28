@@ -64,7 +64,7 @@ public sealed class SystemMonitor : IDisposable
     /// <summary>
     /// Gives the state of the host as the overview reads it.
     /// </summary>
-    public OverviewReport Report()
+    public OverviewReport Report(IReadOnlyList<string> addresses)
     {
         StatusPoint[] points;
         SystemReading reading;
@@ -91,7 +91,7 @@ public sealed class SystemMonitor : IDisposable
             (long)(_time.GetUtcNow() - _started).TotalSeconds,
             panel.WorkingSet64,
             panel.Threads.Count,
-            _probe.Addresses(),
+            addresses,
             new StatusWindow(
                 Step,
                 [.. points.Select(one => Math.Round(one.Cpu, 2))],

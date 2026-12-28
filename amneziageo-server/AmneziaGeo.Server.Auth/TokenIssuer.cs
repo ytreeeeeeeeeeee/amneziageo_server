@@ -55,7 +55,15 @@ public sealed class TokenIssuer : ITokenIssuer, IDisposable
             writer.WriteString("sch", principal.Scheme.ToString());
             writer.WriteString("scp", string.Join(' ', principal.Scopes));
             writer.WriteNumber("iat", now.ToUnixTimeSeconds());
-            writer.WriteNumber("exp", now.Add(_options.AccessLifetime).ToUnixTimeSeconds());
+            if (principal.PasswordChangeId is { } changeId)
+            {
+                writer.WriteString("pwd_change", changeId);
+            }
+
+            var limited = principal.PasswordChangeId is not null;
+            var duration = _options.AccessDuration(limited);
+            var expires = now.Add(duration).ToUnixTimeSeconds();
+            writer.WriteNumber("exp", expires);
             writer.WriteEndObject();
         }
 
@@ -159,7 +167,15 @@ public sealed class TokenIssuer : ITokenIssuer, IDisposable
             .Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .ToHashSet(StringComparer.Ordinal);
 
-        return new Principal(id, Text(claims, "name") ?? string.Empty, scheme, claims.GetProperty("sid").GetInt64(), scopes);
+        var name = Text(claims, "name") ?? string.Empty;
+        var sessionId = claims.GetProperty("sid").GetInt64();
+        var changeId = Text(claims, "pwd_change");
+        if (scheme == AuthScheme.Password && sessionId == 0 && string.IsNullOrEmpty(changeId))
+        {
+            return null;
+        }
+
+        return new Principal(id, name, scheme, sessionId, scopes) { PasswordChangeId = changeId };
     }
 
     private static string? Text(JsonElement element, string name) =>

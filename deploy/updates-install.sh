@@ -109,7 +109,6 @@ whole() {
     point "$base/previous" "$before"
   fi
 
-  systemctl enable --quiet "$unit"
   if [ "$was" != active ]; then
     prune
     echo "$release is on the host, the service is not running"

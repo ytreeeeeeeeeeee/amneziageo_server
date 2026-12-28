@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using AmneziaGeo.Server.Api.Auth;
+using AmneziaGeo.Server.Api.Status;
 using AmneziaGeo.Server.Auth;
 using AmneziaGeo.Server.Core.Tls;
 using AmneziaGeo.Server.Dal;
@@ -21,7 +22,7 @@ public static class CertificateCatalogEndpoints
     /// </summary>
     public static IEndpointRouteBuilder MapCertificateCatalog(this IEndpointRouteBuilder routes)
     {
-        var group = routes.MapGroup("/api/panel/certificates").RequireScope(Scopes.ManageAccess);
+        var group = routes.MapGroup("/api/panel/certificates").RequireScope(Scopes.ManageAccess).Recheck(ServiceChanges.Certificates);
         group.AddEndpointFilter((context, next) =>
         {
             context.HttpContext.Response.Headers.CacheControl = "no-store";

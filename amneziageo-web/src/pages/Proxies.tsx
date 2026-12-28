@@ -1,13 +1,15 @@
+import { RequestProblem } from "@/components/RequestProblem"
 import { Link, useNavigate, useSearchParams } from "react-router-dom"
-import { complaint, reason } from "@/api/auth"
+import { AdminDetails } from "@/components/AdminDetails"
+import { proxyIssue } from "@/components/serviceIssue"
 import { useMoveProxy, useProxies } from "@/api/proxies"
 import { scopes } from "@/api/scopes"
 import { AppSign } from "@/components/AppMark"
 import { Find } from "@/components/fields"
 import { Move } from "@/components/Move"
-import { RoutingSettings, RoutingToolbar } from "@/components/RoutingEditor"
+import { RoutingSettings } from "@/components/RoutingEditor"
 import { Rows } from "@/components/Rows"
-import { card } from "@/components/styles"
+import { card, primary } from "@/components/styles"
 import { useText } from "@/i18n"
 import { holds } from "@/store/authSlice"
 import { useAppSelector } from "@/store/hooks"
@@ -37,12 +39,17 @@ export function Proxies() {
     setParams(next, { replace: true })
   }
 
-  return <>
-    <RoutingToolbar onAdd={may && proxies.isSuccess ? () => navigate("/proxies/new") : undefined}>
-      <Find value={find} onChange={filter} className="min-w-0 flex-[1_1_12rem] sm:max-w-72" />
-    </RoutingToolbar>
-    <div className={card}>
-      {proxies.error !== null && <div className="p-4 text-sm text-alarm">{t(complaint(proxies.error))}</div>}
+  return (
+    <section className={`mt-4 ${card}`}>
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-3">
+        <Find value={find} onChange={filter} className="min-w-0 flex-[1_1_12rem] sm:max-w-72" />
+        {may && proxies.isSuccess && (
+          <button type="button" className={`ml-auto shrink-0 ${primary}`} onClick={() => navigate("/proxies/new")}>
+            {t("action.add")}
+          </button>
+        )}
+      </div>
+      {proxies.error !== null && <div className="p-4 text-sm text-alarm"><RequestProblem error={proxies.error} /></div>}
       {proxies.isPending && <div className="p-4 text-sm text-muted">{t("geo.loading")}</div>}
       {proxies.data !== undefined && <Rows name={table} items={shown} keyOf={(one) => one.id}
         drag={may && find === "" ? {
@@ -59,7 +66,18 @@ export function Proxies() {
           { key: "address", caption: t("proxies.host"), wrap: true, cell: (one) => <span className="[overflow-wrap:anywhere]">
             {`${one.host.includes(":") ? `[${one.host}]` : one.host}:${one.port}/${one.path}`}
           </span> },
-          { key: "enabled", caption: t("geo.enabled"), cell: (one) => one.fault ? <span className="text-alarm" title={one.fault}>{one.fault.startsWith("proxy-certificate-") || one.fault === "proxy-tls-required" ? t(reason(one.fault)) : one.fault}</span> : t(one.isEnabled ? "proxies.on" : "proxies.off") },
+          { key: "enabled", caption: t("geo.enabled"), wrap: true, cell: (one) => {
+            if (!one.fault) {
+              return t(one.isEnabled ? "proxies.on" : "proxies.off")
+            }
+            const message = proxyIssue(t, one.fault)
+            return (
+              <span className="text-alarm">
+                {message} {!may && t("admin.send")}
+                <AdminDetails text={`${t("services.proxy", { name: "#" + one.id })}. ${message} ${t("services.adminProxy")}`} />
+              </span>
+            )
+          } },
           { key: "actions", caption: t("action.settings"), width: 128, tail: true, cell: (one) => may && <div className="flex justify-end gap-1">
             <Move first={all[0]?.id === one.id || move.isPending}
               last={all.at(-1)?.id === one.id || move.isPending}
@@ -68,7 +86,7 @@ export function Proxies() {
             <RoutingSettings onClick={() => navigate(`/proxies/${one.id}/edit`)} />
           </div> },
         ]} />}
-    </div>
-    {move.error && <div className="mt-2 text-sm text-alarm">{t(complaint(move.error))}</div>}
-  </>
+      {move.error && <div className="p-4 text-sm text-alarm"><RequestProblem error={move.error} /></div>}
+    </section>
+  )
 }

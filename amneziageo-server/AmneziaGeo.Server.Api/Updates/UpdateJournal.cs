@@ -10,7 +10,7 @@ namespace AmneziaGeo.Server.Api.Updates;
 /// <param name="Mode">How the panel was put on the host.</param>
 /// <param name="Started">When the update started.</param>
 /// <param name="Seen">Whether how it ended was seen.</param>
-public sealed record UpdateRecord(string From, string To, string Mode, DateTimeOffset Started, bool Seen = false);
+public sealed record UpdateRecord(string From, string To, string Mode, DateTimeOffset Started, bool Seen = false, bool Rollback = false);
 
 /// <summary>
 /// How the update started last went.
@@ -83,7 +83,17 @@ public sealed class UpdateJournal
         Directory.CreateDirectory(Folder);
         File.Delete(LogOf(record.To));
         File.Delete(ExitOf(record.To));
-        File.WriteAllText(Path.Combine(Folder, PendingFile), JsonSerializer.Serialize(record, Json));
+        var path = Path.Combine(Folder, PendingFile);
+        var stage = path + "." + Guid.NewGuid().ToString("N");
+        try
+        {
+            File.WriteAllText(stage, JsonSerializer.Serialize(record, Json));
+            File.Move(stage, path, overwrite: true);
+        }
+        finally
+        {
+            File.Delete(stage);
+        }
     }
 
     /// <summary>
@@ -172,8 +182,8 @@ public sealed class UpdateJournal
     {
         var from = VersionOf(record.From);
         var to = VersionOf(record.To);
-        var exit = File.Exists(ExitOf(record.To)) ? File.ReadAllText(ExitOf(record.To)).Trim() : null;
-        if (exit == "0" && to is not null && current >= to)
+        var exit = ExitCode(record.To);
+        if (exit == "0" && to is not null && (record.Rollback ? current == to : current >= to))
         {
             return Done;
         }
@@ -193,7 +203,20 @@ public sealed class UpdateJournal
             return Running;
         }
 
-        return current == to ? Done : Failed;
+        return !record.Rollback && current == to ? Done : Failed;
+    }
+
+    private string? ExitCode(string to)
+    {
+        try
+        {
+            var path = ExitOf(to);
+            return File.Exists(path) && File.ReadAllText(path).Trim() is { Length: > 0 } code ? code : null;
+        }
+        catch (FileNotFoundException)
+        {
+            return null;
+        }
     }
 
     private static List<string> Tail(string path)

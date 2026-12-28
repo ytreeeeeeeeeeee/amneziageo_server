@@ -1,5 +1,6 @@
 using AmneziaGeo.Server.Core.Tls;
 using AmneziaGeo.Server.Api.Auth;
+using AmneziaGeo.Server.Api.Status;
 using System.Net.Sockets;
 using Microsoft.EntityFrameworkCore;
 using AmneziaGeo.Server.Api.Firewall;
@@ -37,21 +38,21 @@ public static class ProxyEndpoints
             return Results.Ok(proxies.Select(proxy => ProxyResponse.Of(proxy) with
             {
                 DisplayName = ProxyText.Title(proxy, naming, context.Request.Host.Host.Trim('[', ']')),
-                Fault = runtime.Faults.GetValueOrDefault(-proxy.Id) ?? string.Empty,
+                Fault = runtime.Faults.GetValueOrDefault(-proxy.Id) is { } fault && fault != "proxy-service-disabled" ? fault : string.Empty,
             }));
         });
-        var writing = routes.MapGroup("/api/proxies").RequireScope(Scopes.ManageProxies);
+        var writing = routes.MapGroup("/api/proxies").RequireScope(Scopes.ManageProxies).NotifyPeers("proxy");
         writing.AddEndpointFilter<UdpChangesFilter>();
         writing.MapGet("/draft", (PanelSettings panel) => Results.Ok(ProxyResponse.Of(new TransportProxyEntity
         {
             Name = "proxy", Port = panel.Port, Path = ConfigDefaults.WebSocketPath(), UseCertificate = true,
             TargetsJson = ProxyTargetRules.Write(ProxyTargetRules.LocalOnly),
         })));
-        writing.MapPost("/", (ProxyRequest draft, HttpContext context, CancellationToken ct) => SaveAsync(0, draft, context, ct));
-        writing.MapPut("/{id:long}", SaveAsync);
+        writing.MapPost("/", (ProxyRequest draft, HttpContext context, CancellationToken ct) => SaveAsync(0, draft, context, ct)).Recheck(ServiceChanges.Proxy);
+        writing.MapPut("/{id:long}", SaveAsync).Recheck(ServiceChanges.Proxy);
         writing.MapPost("/{id:long}/move", async (long id, MoveProxyRequest request, TransportProxyStore store, CancellationToken ct) =>
             await store.MoveAsync(id, request.Up, ct, request.TargetId).ConfigureAwait(false) ? Results.NoContent() : Results.NotFound());
-        writing.MapDelete("/{id:long}", RemoveAsync);
+        writing.MapDelete("/{id:long}", RemoveAsync).Recheck(ServiceChanges.Proxy);
         writing.MapGet("/{id:long}/tokens", async (long id, TransportProxyStore store, CancellationToken ct) =>
             await store.FindAsync(id, ct).ConfigureAwait(false) is { } proxy ? Results.Ok(store.Tokens(proxy)) : Results.NotFound());
         writing.MapPost("/{id:long}/tokens", async (long id, ProxyTokenRequest request, TransportProxyStore store, HttpContext context, CancellationToken ct) =>
@@ -168,7 +169,7 @@ public static class ProxyEndpoints
         {
             await SettleAsync(services, ct, previous).ConfigureAwait(false);
             await ApplyConnectionsAsync(services, saved.Id, ct).ConfigureAwait(false);
-            if (saved.IsEnabled && saved.Hosted)
+            if (saved.IsEnabled && saved.Hosted && services.GetRequiredService<FrontOptions>().Enabled)
             {
                 failure = services.GetRequiredService<ServiceServer>().Faults.GetValueOrDefault(-saved.Id) ?? string.Empty;
             }

@@ -11,6 +11,8 @@ etc=/etc/amneziageo-server
 data=${AMNEZIAGEO_DATA:-/var/lib/amneziageo-server}
 unit=${AMNEZIAGEO_UNIT:-amneziageo-server}
 docker_dir=${AMNEZIAGEO_DOCKER_DIR:-/opt/amneziageo-docker}
+instances_dir=/opt/amneziageo-instances
+instance=
 updates_image=ghcr.io/ytreeeeeeeeeeee/amneziageo-updates
 updates_dir=${AMNEZIAGEO_UPDATES_DIR:-/opt/amneziageo-updates}
 updates_data=/var/lib/amneziageo-updates
@@ -51,6 +53,17 @@ ppa_key=75C9DD72C799870E310542E24166F2C257290828
 release_key='-----BEGIN PUBLIC KEY-----
 MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE3N4sNJRbDe6FKfWwWKQb3lat8Gfe
 wMlBlY1vCoI/6vfjDj/wABdlK/64T19FBkaDK9asiH8ZSckPrMPtYNDCGw==
+-----END PUBLIC KEY-----'
+test_release_key='-----BEGIN PUBLIC KEY-----
+MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEA7I5O/67U0PQGZCVi8ATB
+/TN57w8uGM22xdfoM2UI5t7kG/Emnws7htTPKEvxHZ0mXlblwA6dfVMeqEy4y4xF
+4DMtlykBzMbbcq8tJED+bkisfuiAXB3udP7O3uUbrETrYNf8lBgWXOxtNhvdztNd
+gMLIcAJ0l3nReXQqIUlkXcUsihx7VZHBJuYDhTdVK+CdWnfl1YnPISxx5X6nsYXi
+SOInJSyhPVD/z1WM2v2hN8Gk/QdpvD/FEEMnMiDyJ5AnIPE6HblIGbd6pIAboBmE
+eOxepGNbphFTy+Djd+7S/Ib4sEY8+W4RoIf0/88gpazjldQ1WNipZqxlC6I6RI3r
+XajIt0UvxfSTPQ6bmX+VxuYOI5AH6zNPAyrnNWh1I8b06F0eC01bSxpQoVJHd4lf
+czIoUgct9VsNAGGf2NpXXEg/cUT9o+32NYFeKbdfe+KASxSQ/Mj5oAULnXWnqfzS
+pgBeijBtL1sjllpWG1cH1Wk+1cvgmzrQNmxAExmnfMsVAgMBAAE=
 -----END PUBLIC KEY-----'
 
 if [ -t 1 ]; then
@@ -229,7 +242,11 @@ need_panel() {
 
 # Runs docker compose in the directory of the project.
 dcompose() {
-  (cd "$docker_dir" && docker compose "$@")
+  if [ -n "$instance" ]; then
+    (cd "$docker_dir" && docker compose -p "amneziageo-instance-$instance" -f compose.yaml --env-file .env "$@")
+  else
+    (cd "$docker_dir" && docker compose "$@")
+  fi
 }
 
 # Prints the identifier of the container of the panel.
@@ -713,6 +730,7 @@ release_menu() {
 # Takes the menu of the release the panel runs now, onto a host that has none when told new.
 refresh_self() {
   local next=$self.next
+  [ -z "$instance" ] || return 0
   if [ ! -e "$self" ] && [ "${1:-}" != new ]; then
     return 0
   fi
@@ -728,7 +746,7 @@ refresh_self() {
       ;;
   esac
 
-  if [ -s "$next" ] && bash -n "$next" 2> /dev/null; then
+  if [ -s "$next" ] && bash -n "$next" 2> /dev/null && component_menu_compatible "$next"; then
     chmod 755 "$next"
     mv -f "$next" "$self"
   else
@@ -740,7 +758,8 @@ refresh_self() {
 settle_self() {
   if [ "${given[host_menu]:-yes}" = yes ]; then
     refresh_self new
-  elif grep -qs '^# Manages the AmneziaGeo server on this host' "$self"; then
+  elif grep -qs '^# Manages the AmneziaGeo server on this host' "$self" && ! has_standalone_components && [ -z "$(panel_instances)" ]; then
+    remove_boot_tools || return 1
     drop_shortcuts
     rm -f "$self"
   fi
@@ -867,74 +886,136 @@ release_arch() {
   esac
 }
 
-# Prints the tag of the newest release of a channel that carries a signed manifest; fails when GitHub does not answer.
+# Prints the HTTPS address of the test feed.
+test_feed() {
+  bad "Test packages must be built and installed locally" >&2
+  return 1
+}
+
+# Prints a published release tag of the channel.
 release_tag() {
-  local tests=0 list="https://api.github.com/repos/$repo/releases/latest" found
-  if [ "$1" = test ]; then
-    tests=1
+  local channel=$1 list="https://api.github.com/repos/$repo/releases/latest" found feed
+  if [ "$channel" = test ]; then
+    feed=$(test_feed) || return 1
+    found=$(curl -fsS --proto '=https' --compressed --max-time 12 --retry 4 --retry-delay 1 --retry-max-time 60 "$feed/index.json") || return 1
+    printf '%s' "$found" | python3 -c '
+import json, re, sys
+data = json.load(sys.stdin)["releases"]
+if not isinstance(data, list) or not all(isinstance(tag, str) and re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+-test\.[1-9][0-9]*", tag) for tag in data):
+    sys.exit("the test update index has an invalid release list")
+requested = sys.argv[1]
+if requested and requested not in data:
+    sys.exit("the requested release is absent from the test index")
+print(requested or next(iter(data), ""))
+' "${AMNEZIAGEO_TEST_UPDATE_TAG:-}"
+    return
+  fi
+
+  if [ "$channel" = beta ]; then
     list="https://api.github.com/repos/$repo/releases?per_page=5"
   fi
 
   found=$(curl -fsSL --compressed --max-time 12 --retry 4 --retry-delay 1 --retry-max-time 60 "$list" 2>/dev/null) || return 1
   printf '%s' "$found" | python3 -c '
-import json, sys
-tests = sys.argv[1] == "1"
+import json, re, sys
+beta = sys.argv[1] == "beta"
 found = json.load(sys.stdin)
 for release in found if isinstance(found, list) else [found]:
-    if release.get("draft") or (release.get("prerelease") and not tests):
+    if release.get("draft") or (release.get("prerelease") and not beta):
+        continue
+    tag = release.get("tag_name", "")
+    if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(?:-beta(?:\.[0-9]+)?)?", tag):
         continue
     names = {asset.get("name") for asset in release.get("assets", [])}
     if "update.json" in names and "update.json.sig" in names:
-        print(release["tag_name"])
+        print(tag)
         break
-' "$tests"
+' "$channel"
 }
 
 # Downloads one file of a release into a directory.
 fetch() {
-  if ! curl -fsSL --retry 2 -o "$3/$2" "https://github.com/$repo/releases/download/$1/$2"; then
-    bad "$2 of $1 did not download"
-    return 1
+  local feed
+  if [[ $1 =~ -test\.[0-9]+$ ]]; then
+    feed=$(test_feed) || return 1
+    curl -fsS --proto '=https' --retry 2 -o "$3/$2" "$feed/$1/$2" && return 0
+  elif curl -fsSL --retry 2 -o "$3/$2" "https://github.com/$repo/releases/download/$1/$2"; then
+    return 0
   fi
+
+  bad "$2 of $1 did not download"
+  return 1
 }
 
-# Tells whether the manifest in a directory is signed with the key of the releases.
+# Tells whether the manifest is signed with the release channel key.
 signed() {
-  printf '%s\n' "$release_key" > "$1/release.pem"
+  local key=$release_key
+  if [ "$2" = test ]; then
+    key=$test_release_key
+  fi
+
+  printf '%s\n' "$key" > "$1/release.pem"
   openssl dgst -sha256 -verify "$1/release.pem" -signature "$1/update.json.sig" "$1/update.json" > /dev/null 2>&1
 }
 
 # Prints the version a manifest names.
 manifest_version() {
-  sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' "$1" | head -1
+  python3 -c '
+import json, sys
+with open(sys.argv[1]) as file:
+    manifest = json.load(file)
+tag = sys.argv[2]
+channel = sys.argv[3]
+version = tag[1:].split("-", 1)[0]
+if manifest.get("version") != version or (channel == "test" and (manifest.get("channel") != channel or manifest.get("tag") != tag)):
+    sys.exit("the signed manifest does not describe the selected release")
+print(version)
+' "$1" "$2" "$3"
 }
 
-# Downloads and checks the manifest of the newest release of a channel, printing its version.
+# Downloads and checks the manifest of a release, printing its tag and version.
 manifest() {
-  local channel=$1 work=$2 tag
+  local channel=$1 work=$2 tag version
   if ! tag=$(release_tag "$channel"); then
-    bad "GitHub did not answer about the releases of the $channel channel; try again in a minute"
+    bad "the $channel release feed could not be read"
     return 1
   fi
 
   if [ -z "$tag" ]; then
-    bad "GitHub names no release on the $channel channel"
+    bad "there is no release on the $channel channel"
     return 1
   fi
 
   fetch "$tag" update.json "$work" || return 1
   fetch "$tag" update.json.sig "$work" || return 1
-  if ! signed "$work"; then
-    bad "the manifest of $tag is not signed with the key of the releases"
+  if ! signed "$work" "$channel"; then
+    bad "the manifest of $tag is not signed with the key of the $channel channel"
     return 1
   fi
 
-  printf '%s %s' "$tag" "$(manifest_version "$work/update.json")"
+  version=$(manifest_version "$work/update.json" "$tag" "$channel") || return 1
+  printf '%s %s' "$tag" "$version"
 }
 
 # Prints the SHA-256 the manifest of a release gives a file of it.
 manifest_sha() {
-  grep -A3 "\"$2\"" "$1" | sed -n 's/.*"sha256": *"\([0-9a-f]*\)".*/\1/p' | head -1
+  python3 -c '
+import json, re, sys
+def entries(value):
+    if isinstance(value, dict):
+        yield value
+        for child in value.values():
+            yield from entries(child)
+    elif isinstance(value, list):
+        for child in value:
+            yield from entries(child)
+with open(sys.argv[1]) as file:
+    rows = (row.get("sha256") for row in entries(json.load(file)) if row.get("name") == sys.argv[2])
+    for digest in rows:
+        if isinstance(digest, str) and re.fullmatch(r"[a-f0-9]{64}", digest):
+            print(digest)
+            break
+' "$1" "$2"
 }
 
 # Prints the metapackages of the headers that follow the kernel metapackages on the host, else the one of the flavour of
@@ -978,9 +1059,224 @@ dpkg_has() {
   return 1
 }
 
+# Verifies the package index for this host before changing the managed source.
+module_ppa() {
+  local ID='' VERSION_CODENAME='' UBUNTU_CODENAME='' suite
+  # shellcheck disable=SC1090
+  . "$os_release" || return 20
+  case $ID in
+    ubuntu) suite=${UBUNTU_CODENAME:-$VERSION_CODENAME} ;;
+    debian)
+      case $VERSION_CODENAME in
+        bookworm | trixie) suite=noble ;;
+        *) suite= ;;
+      esac
+      ;;
+    *) suite=$UBUNTU_CODENAME ;;
+  esac
+  if ! [[ $suite =~ ^[a-z][a-z0-9-]*$ ]]; then
+    bad "No Amnezia PPA mapping for $ID $VERSION_CODENAME. Install a supported amneziawg module before continuing."
+    return 20
+  fi
+
+  LC_ALL=C DEBIAN_FRONTEND=noninteractive python3 -I - "$1" "$suite" "$ppa_key" <<'PY'
+from pathlib import Path
+from subprocess import CalledProcessError, check_output, run
+from tempfile import TemporaryDirectory, NamedTemporaryFile
+import re
+import sys
+
+mode, suite, fingerprint = sys.argv[1:]
+package = "amneziawg-dkms"
+url = "https://ppa.launchpadcontent.net/amnezia/ppa/ubuntu/"
+apt = Path("/etc/apt")
+parts = apt / "sources.list.d"
+managed = parts / "amnezia-ppa.sources"
+key = apt / "keyrings/amnezia-ppa.asc"
+header = "# written by amneziageo-server\n"
+
+def stop(code, reason):
+    print(reason, file=sys.stderr)
+    sys.exit(code)
+
+def write(path, data):
+    path.parent.mkdir(mode=0o755, exist_ok=True)
+    with NamedTemporaryFile(dir=path.parent, delete=False) as file:
+        file.write(data)
+    tmp = Path(file.name)
+    tmp.chmod(0o644)
+    tmp.replace(path)
+
+def source(name, signer):
+    return f"Types: deb\nURIs: {url}\nSuites: {name}\nComponents: main\nSigned-By: {signer}\n"
+
+def admin_source(work, owned):
+    directory = work / "sources"
+    directory.mkdir()
+    for path in parts.glob("*"):
+        if (path == managed and owned) or path.suffix not in (".sources", ".list"):
+            continue
+        (directory / path.name).symlink_to(path)
+    options = ["-o", f"Dir::Etc::sourceparts={directory}"]
+    targets = check_output(["apt-get", *options, "indextargets", "--no-release-info",
+                            "--format", "$(URI) $(SOURCESENTRY)", "Created-By: Packages"], text=True)
+    other = None
+    for line in targets.splitlines():
+        uri, _, entry = line.partition(" ")
+        match = re.fullmatch(r"https?://ppa\.launchpad(?:content)?\.net/amnezia/ppa/ubuntu/dists/"
+                             r"([^/]+)/main/binary-[^/]+/Packages", uri)
+        if not match:
+            continue
+        if match[1] == suite:
+            filename, _, number = entry.rpartition(":")
+            if not number.isdigit() or not filename:
+                stop(21, f"Check the Amnezia PPA source for {suite}.")
+            return Path(filename), int(number)
+        other = entry.replace(str(directory), str(parts), 1)
+    if other:
+        stop(21, f"Check {other}: the configured Amnezia PPA does not match {suite}.")
+    return None
+
+def signer(work, admin):
+    if admin:
+        path, number = admin
+        lines = path.read_text().splitlines()
+        if not 0 < number <= len(lines):
+            stop(21, f"Cannot read the Amnezia PPA entry in {path.resolve()}.")
+        text = lines[number - 1]
+        if path.suffix == ".sources":
+            text = re.split(r"\n[ \t]*\n", "\n".join(lines[number - 1:]), maxsplit=1)[0]
+        if re.search(r"(?im)^\s*Trusted:\s*yes|\btrusted=yes\b", text):
+            stop(21, f"Enable signature checks in {path.resolve()} before installing {package}.")
+        external = re.search(r"(?im)^\s*Signed-By:\s*(/\S+)|\bsigned-by=(/[^\s\]]+)", text)
+        if external:
+            return external.group(1) or external.group(2)
+        inline = re.search(r"-----BEGIN PGP PUBLIC KEY BLOCK-----.*?-----END PGP PUBLIC KEY BLOCK-----", text, re.S)
+        if inline:
+            path = work / "admin.asc"
+            write(path, ("\n".join("" if s.strip() == "." else s.strip() for s in inline[0].splitlines()) + "\n").encode())
+            return path
+        return ""
+    if key.exists():
+        return key
+    path = work / "amnezia.asc"
+    run(["curl", "-fsSL", "--max-time", "25", "-o", str(path),
+         "https://keyserver.ubuntu.com/pks/lookup?op=get&options=mr&search=0x" + fingerprint], check=True)
+    path.chmod(0o644)
+    return path
+
+def update(work):
+    installed = ""
+    if mode in ("run", "repair"):
+        query = run(["dpkg-query", "-W", "-f", "${db:Status-Abbrev} ${Version}", package],
+                    text=True, capture_output=True)
+        if query.returncode or query.stdout[1:2] not in ("i", "F", "U", "W", "t"):
+            stop(20, f"No installed {package} package.")
+        if query.stdout.startswith("h"):
+            stop(23, f"APT hold on {package}.")
+        installed = query.stdout.split()[-1]
+        if mode == "run" and check_output(["dpkg", "--audit"]).strip():
+            stop(22, "Finish the interrupted package update first.")
+
+    previous = managed.read_text() if managed.exists() and not managed.is_symlink() else ""
+    old_suite = re.search(r"(?m)^Suites: ([a-z0-9-]+)$", previous)
+    owned = (previous in (source("noble", key), source("jammy", key)) or
+             old_suite and previous == header + source(old_suite[1], f"{key} {fingerprint}"))
+    admin = admin_source(work, owned)
+    if not admin and not owned:
+        if managed.exists() or managed.is_symlink():
+            stop(21, f"Review {managed}. The installer will not replace a custom source.")
+        if mode in ("run", "repair"):
+            stop(21, f"Configure the {suite} Amnezia PPA with amneziageo-server module-updates source first.")
+
+    signed_by = signer(work, admin)
+    probe = work / "ppa.sources"
+    write(probe, source(suite, f"{signed_by} {fingerprint}".strip()).encode())
+    options = ["-o", f"Dir::Etc::sourcelist={probe}", "-o", "Dir::Etc::sourceparts=-",
+               "-o", "Dir::Cache::pkgcache=", "-o", "Dir::Cache::srcpkgcache="]
+    run(["apt-get", *options, "-o", "APT::Get::List-Cleanup=false", "-o", "APT::Update::Error-Mode=any",
+         "-o", "Acquire::Retries=1", "-o", "Acquire::https::Timeout=15", "update"], check=True)
+    policy = check_output(["apt-cache", *options, "policy", package], text=True)
+    candidate = re.search(r"(?m)^\s*Candidate:\s*(\S+)", policy)
+    versions = check_output(["apt-cache", *options, "madison", package], text=True)
+    available = {line.split("|")[1].strip() for line in versions.splitlines() if url.rstrip("/") in line and "|" in line}
+    available.discard("")
+    if not available:
+        stop(21, f"No signed {package} in {suite}. Install a compatible module before continuing.")
+    if not candidate or candidate[1] not in available:
+        stop(23, f"No candidate allowed by APT for {package} in {suite}. Check installed versions and pinning.")
+
+    if admin:
+        if owned:
+            managed.unlink()
+    else:
+        if signed_by != key:
+            write(key, signed_by.read_bytes())
+        updated = header + source(suite, f"{key} {fingerprint}")
+        if updated != previous:
+            write(managed, updated.encode())
+    print(f"Amnezia PPA {suite}: {package} {candidate[1]}", flush=True)
+    if mode == "source" or installed == candidate[1]:
+        return
+    if installed and run(["dpkg", "--compare-versions", installed, "gt", candidate[1]]).returncode == 0:
+        stop(23, f"Refusing a downgrade of {package}.")
+    command = ["apt-get", *options, "-y", "--no-remove", "--no-install-recommends"]
+    if installed:
+        command.append("--only-upgrade")
+    plan = run([*command, "-s", "install", package], text=True, capture_output=True)
+    if plan.returncode:
+        stop(22, f"Check package dependencies for {package}: {plan.stderr.strip()}")
+    if any(name.split(":")[0] != package for name in re.findall(r"(?m)^Inst (\S+)", plan.stdout)):
+        stop(23, f"Review additional packages required by {package} before continuing.")
+    if run([*command, "install", package]).returncode:
+        stop(22, f"Failed to install {package}. Check APT and the DKMS make.log.")
+
+try:
+    with TemporaryDirectory(prefix="amnezia-ppa-") as directory:
+        work = Path(directory)
+        work.chmod(0o755)
+        update(work)
+except (OSError, CalledProcessError) as error:
+    stop(21, f"Cannot verify Amnezia PPA for {suite}: {error}. Check its availability, signing key and release.")
+PY
+}
+
+# Offers a separate update of the DKMS package before Ubuntu's scheduled upgrade.
+module_updates() {
+  local drop=/etc/systemd/system/apt-daily-upgrade.service.d/amneziageo.conf
+  local content temporary
+  case ${1:-} in
+    source | run | repair) module_ppa "$1"; return ;;
+    enable | disable) ;;
+    *) bad "Usage: amneziageo-server module-updates enable|disable|source|run"; return 1 ;;
+  esac
+
+  content=$(printf '%s\n[Service]\nExecStartPre=-%s module-updates run' "$override_mark" "$self")
+  if [ -L "$drop" ] || { [ -e "$drop" ] && [ "$(cat "$drop")" != "$content" ]; }; then
+    bad "Review $drop. The installer will not replace a custom unit override."
+    return 1
+  fi
+
+  if [ "$1" = disable ]; then
+    rm -f "$drop" || return 1
+  else
+    if [ ! -x "$self" ] || ! grep -q '^module_updates()' "$self" || ! dpkg_has amneziawg-dkms; then
+      bad "Install the current $self and amneziawg-dkms first."
+      return 1
+    fi
+
+    module_ppa source || return $?
+    [ -d "${drop%/*}" ] || install -d -m 755 "${drop%/*}" || return 1
+    temporary=$(mktemp "$drop.XXXXXX") || return 1
+    printf '%s\n' "$content" > "$temporary" && chmod 644 "$temporary" && mv -f "$temporary" "$drop" || return 1
+  fi
+
+  systemctl daemon-reload
+}
+
 # Builds the amneziawg module from the PPA of Amnezia and loads it at boot.
 install_module() {
-  local suite swap= built= metas=()
+  local swap='' rc=0 metas=()
   apt-get install -y --no-install-recommends dkms gcc make "linux-headers-$(uname -r)" || return 1
   mapfile -t metas < <(headers_metas)
   if [ "${#metas[@]}" -eq 0 ]; then
@@ -989,38 +1285,19 @@ install_module() {
     bad "${metas[*]} did not install: after a kernel upgrade the module builds once linux-headers of the new kernel are on"
   fi
 
-  install -d -m 755 /etc/apt/keyrings
-  curl -fsSL "https://keyserver.ubuntu.com/pks/lookup?op=get&options=mr&search=0x$ppa_key" \
-    -o /etc/apt/keyrings/amnezia-ppa.asc || return 1
-  if command -v gpg > /dev/null 2>&1 \
-    && ! gpg --show-keys --with-colons /etc/apt/keyrings/amnezia-ppa.asc 2>/dev/null | grep -q ":$ppa_key:"; then
-    bad "the key of the Amnezia PPA does not carry the fingerprint $ppa_key"
-    return 1
-  fi
-
   if [ "$(awk '/MemTotal/ {print $2}' /proc/meminfo)" -lt 1000000 ] && [ -z "$(swapon --show --noheadings 2>/dev/null)" ]; then
     swap=/swap-amneziageo-build
     fallocate -l 512M "$swap" && chmod 600 "$swap" && mkswap "$swap" > /dev/null && swapon "$swap"
   fi
 
-  for suite in noble jammy; do
-    printf 'Types: deb\nURIs: https://ppa.launchpadcontent.net/amnezia/ppa/ubuntu/\nSuites: %s\nComponents: main\nSigned-By: /etc/apt/keyrings/amnezia-ppa.asc\n' \
-      "$suite" > /etc/apt/sources.list.d/amnezia-ppa.sources
-    if apt-get update > /dev/null && apt-get install -y --no-install-recommends amneziawg-dkms; then
-      built=1
-      break
-    fi
-  done
+  module_ppa install || rc=$?
 
   if [ -n "$swap" ]; then
     swapoff "$swap"
     rm -f "$swap"
   fi
 
-  if [ -z "$built" ]; then
-    bad "amneziawg-dkms did not install: /var/lib/dkms/amneziawg/*/build/make.log tells why"
-    return 1
-  fi
+  [ "$rc" -eq 0 ] || return "$rc"
 
   printf 'amneziawg\n' > /etc/modules-load.d/amneziawg.conf
   modprobe amneziawg
@@ -1109,6 +1386,9 @@ bbr_disable() {
 # Puts on what the host needs for the endpoints: the amneziawg module, forwarding and, when asked, BBR.
 prepare_host() {
   step "the host"
+  if [ "${given[module_updates]:-no}" = yes ] && dpkg_has amneziawg-dkms && [ -f /etc/apt/sources.list.d/amnezia-ppa.sources ]; then
+    module_updates source || return 1
+  fi
   apt-get update > /dev/null || return 1
   apt-get install -y --no-install-recommends curl ca-certificates nftables openssl python3 || return 1
   if [ "${given[kind]}" = package ]; then
@@ -1260,13 +1540,18 @@ docker_forward() {
 
 # Writes the compose file of the panel the instructions give.
 write_compose() {
+  local project=amneziageo-server network="    network_mode: host"
+  if [ -n "$instance" ]; then
+    project=amneziageo-instance-$instance
+    network=$(instance_network) || return 1
+  fi
   cat > "$docker_dir/compose.yaml" <<EOF
-name: amneziageo-server
+name: $project
 
 services:
   panel:
     image: $image:\${AMNEZIAGEO_TAG:-latest}
-    network_mode: host
+$network
     cap_add:
       - NET_ADMIN
     env_file:
@@ -1304,25 +1589,45 @@ install_package() {
   fi
 
   rc=0
-  tar -xzf "$work/$file" -C "$work" && "$work/amneziageo-server/install.sh" || rc=$?
+  local -a proxy_args=()
+  if [ "$(component_kind proxy)" != none ]; then
+    proxy_args=(--external-proxy)
+  elif [ -z "${given[restore]:-}" ] && [[ ,${given[components]:-all}, = *,proxy,* || ${given[components]:-all} = all ]]; then
+    proxy_args=(--with-proxy)
+  fi
+  tar -xzf "$work/$file" -C "$work" && panel_components && "$work/amneziageo-server/install.sh" "${proxy_args[@]}" || rc=$?
   rm -rf "$work"
   return $rc
 }
 
-# Puts the panel on as a container of the image of the newest release of a channel.
-install_container() {
-  local channel=$1 work found version
+# Puts the panel on as a container of the signed release.
+install_container() (
+  local channel=$1 work found version tag file want
   step "the container"
   work=$(mktemp -d) || return 1
-  found=$(manifest "$channel" "$work") || { rm -rf "$work"; return 1; }
-  rm -rf "$work"
+  trap 'rm -rf -- "$work"' EXIT
+  found=$(manifest "$channel" "$work") || return 1
+  tag=${found%% *}
   version=${found#* }
-  mkdir -p "$docker_dir" "$data" "$etc" "$endpoints"
-  printf 'AMNEZIAGEO_TAG=%s\n' "$version" > "$docker_dir/.env"
-  write_compose
-  dcompose pull && dcompose up -d || return 1
+  if [ "$channel" = test ]; then
+    file=amneziageo-server-$version-linux-$(release_arch).docker.tar.gz
+    want=$(manifest_sha "$work/update.json" "$file")
+    [ -n "$want" ] && component_fetch "$tag" "$file" "$want" "$work" || return 1
+    docker load -i "$work/$file" && docker tag "amneziageo-server-test:$version" "$image:$version" || return 1
+  fi
+
+  mkdir -p "$docker_dir" "$data" "$etc" "$endpoints" || return 1
+  panel_components || return 1
+  printf 'AMNEZIAGEO_TAG=%s\n' "$version" > "$docker_dir/.env" || return 1
+  write_compose || return 1
+  if [ "$channel" = test ]; then
+    dcompose up -d --pull never || return 1
+  else
+    dcompose pull && dcompose up -d || return 1
+  fi
+
   good "the container of $version runs from $docker_dir/compose.yaml"
-}
+)
 
 # Tells whether a person answers the questions on a terminal.
 on_terminal() {
@@ -1384,8 +1689,13 @@ answer_until() {
 
 # Takes answers of the installation from a file of key=value lines.
 load_answers() {
-  local key value
-  while IFS='=' read -r key value; do
+  local line key value
+  while IFS= read -r line || [ -n "$line" ]; do
+    key=${line%%=*}
+    value=
+    if [[ $line == *=* ]]; then
+      value=${line#*=}
+    fi
     case $key in
       '' | \#*) continue ;;
     esac
@@ -1566,6 +1876,10 @@ installation_environment() {
 resume_steps() {
   say "Installation is paused for a reboot; the server is not ready yet."
   say "Answers are saved in $answers_file; no need to download the installer again."
+  if ! host_boot installer; then
+    bad "Reboot stopped. Check the next kernel and initrd before restarting. Run amneziageo-server boot-check."
+    return 1
+  fi
   say "1. Reboot this server. This SSH connection will close."
   say "2. Installation continues automatically at boot with the saved answers."
   say "3. Reconnect over SSH as root: systemctl status $resume_unit"
@@ -2174,9 +2488,11 @@ ask_license() {
     if [ "${1:-panel}" = updates ]; then
       say "The releases this server hands to the apps are yours: you answer for them and for the laws that apply."
       say "The menu asks GitHub for new versions; nothing about this server is sent."
+    elif [ "${1:-panel}" = components ]; then
+      say "The menu checks the selected release source for new versions."
     else
       say "Your clients' traffic passes through this server: you answer for it and for the laws that apply."
-      say "The server asks GitHub for new versions; nothing about this server or its clients is sent."
+      say "The server checks the selected release source for new versions."
     fi
 
     say "Terms of use: https://bor-project.github.io/amneziageo_server/TERMS.html"
@@ -2215,6 +2531,12 @@ ask_installation() {
 
   if [ "${given[kind]}" = package ] || [ "${given[host_menu]:-yes}" = yes ]; then
     ask_shortcut
+    if { on_terminal || [ -n "${given[boot_guard]+set}" ]; } && [ -s /boot/grub/grub.cfg ] && [ ! -e /etc/grub.d/41_amneziageo ]; then
+      answer_yes boot_guard "Keep the running kernel as GRUB fallback if the new kernel or VPN module fails checks?" no || true
+    fi
+    if { on_terminal || [ -n "${given[module_updates]+set}" ]; } && [ ! -f /etc/systemd/system/apt-daily-upgrade.service.d/amneziageo.conf ]; then
+      answer_yes module_updates "Check the Amnezia PPA and update amneziawg-dkms before scheduled OS upgrades?" no || true
+    fi
   else
     given[shortcut]=
   fi
@@ -2226,11 +2548,13 @@ ask_installation() {
   if [ -z "${given[channel]+set}" ]; then
     say "  1. Stable"
     say "  2. Test"
+    say "  3. Beta"
   fi
 
   answer channel "Channel" 1
   case ${given[channel]} in
-    2 | test | beta) given[channel]='test' ;;
+    2 | test) given[channel]=test ;;
+    3 | beta) given[channel]=beta ;;
     *) given[channel]='stable' ;;
   esac
 
@@ -2300,7 +2624,7 @@ routing_defaults_available() {
   local components=${given[components]:-${given[role]:-panel}}
   components=${components//,/ }
   case " $components " in
-    *" proxy "* | ' all ' | ' panel ')
+    *" amnezia "* | *" vpn "* | ' all ' | ' panel ')
       return 0 ;;
   esac
 
@@ -2359,6 +2683,12 @@ plan() {
     fi
   fi
 
+  if [ "${given[boot_guard]:-no}" = yes ]; then
+    say "- add the running kernel fallback to GRUB"
+  fi
+  if [ "${given[module_updates]:-no}" = yes ]; then
+    say "- check amneziawg-dkms before scheduled package upgrades when installed"
+  fi
   say "- put the panel on as a ${given[kind]} of the newest ${given[channel]} release"
   if [ -n "${given[shortcut]:-}" ]; then
     say "- put the short command ${given[shortcut]} on the host, a link to $self"
@@ -2424,6 +2754,504 @@ plan() {
   fi
 }
 
+
+# Checks the next boot and executes a confirmed repair plan.
+host_boot() {
+  local action=$1
+  shift
+  python3 -I - "$action" "$installer_source" "$@" <<'PY_BOOT'
+import fcntl
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+BOOT = Path('/boot')
+GRUB = BOOT / 'grub/grub.cfg'
+MODULES = Path('/lib/modules')
+RUNNING = os.uname().release
+LOCK = '/run/amneziageo-boot-repair.lock'
+VERSION = r'[0-9][0-9A-Za-z._+-]{0,126}'
+GUARD = '# AmneziaGeo fallback '
+os.environ.update(LC_ALL='C', DEBIAN_FRONTEND='noninteractive', NEEDRESTART_MODE='l')
+
+
+def read(path):
+    try:
+        return path.read_text(errors='replace')
+    except OSError:
+        return ''
+
+
+def query(*args, timeout=12):
+    try:
+        proc = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True,
+                              text=True, errors='replace', timeout=timeout)
+        if proc.returncode == 0:
+            return proc.stdout
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return None
+
+
+def entries(config):
+    menus, group, item = [], None, None
+    for line in config.splitlines():
+        stripped = line.strip()
+        if stripped.startswith(('menuentry ', 'submenu ')):
+            words = shlex.split(stripped)
+            if len(words) < 3 or words[-1] != '{' or item:
+                raise ValueError('unsupported GRUB menu')
+            name = words[-2] if any(w in words for w in
+                   ('--id', '$menuentry_id_option', '${menuentry_id_option}')) else ''
+            node = dict(title=words[1], id=name, kernel='', initrd=[], children=[])
+            (group['children'] if group else menus).append(node)
+            if words[0] == 'submenu':
+                if group:
+                    raise ValueError('nested GRUB submenu')
+                group = node
+            else:
+                item = node
+        elif stripped == '}':
+            if item:
+                item = None
+            else:
+                group = None
+        elif item:
+            parts = stripped.split()
+            if len(parts) < 2:
+                continue
+            if parts[0] in ('linux', 'linuxefi'):
+                match = re.fullmatch(r'/(?:boot/)?vmlinuz-(' + VERSION + ')', parts[1])
+                if match:
+                    if item['kernel'] and item['kernel'] != match[1]:
+                        raise ValueError('conditional kernel')
+                    item['kernel'] = match[1]
+            elif parts[0] in ('initrd', 'initrdefi'):
+                item['initrd'].extend(parts[1:])
+    if item or group:
+        raise ValueError('incomplete GRUB menu')
+    return menus
+
+
+def lookup(menus, selection):
+    for part in selection.split('>'):
+        if part.isdecimal() and int(part) < len(menus):
+            chosen = menus[int(part)]
+        else:
+            chosen = next((e for e in menus if part and part in (e['id'], e['title'])), None)
+        if not chosen:
+            return None
+        menus = chosen['children']
+    return chosen if chosen['kernel'] else None
+
+
+def selected(config):
+    env_file = GRUB.with_name('grubenv')
+    env = {}
+    if env_file.exists():
+        values = query('grub-editenv', str(env_file), 'list')
+        if values is None:
+            return None, False
+        env = dict(row.split('=', 1) for row in values.splitlines() if '=' in row)
+    if env.get('initrdfail') == '1':
+        return env.get('prev_entry'), True
+    if env.get('next_entry'):
+        return env['next_entry'], True
+    defaults = re.findall(r'^\s*set\s+default=(.+?)\s*$', config.split(GUARD)[0], re.M)
+    default = defaults[-1].strip('"\'') if defaults else '0'
+    if default in ('$saved_entry', '${saved_entry}'):
+        return env.get('saved_entry'), False
+    if '$' in default or not default:
+        return None, False
+    return default, False
+
+
+def hyperv():
+    return (Path('/sys/bus/vmbus/devices').is_dir() or
+            query('systemd-detect-virt', '--vm') == 'microsoft\n')
+
+
+def disk_drivers():
+    drivers = set()
+    if hyperv():
+        drivers.update(('hv_vmbus', 'hv_storvsc'))
+    dev = os.stat('/').st_dev
+    root = Path('/sys/dev/block') / f'{os.major(dev)}:{os.minor(dev)}'
+    seen = set()
+
+    def walk(device):
+        if not device.exists() or device in seen:
+            return
+        seen.add(device)
+        for path in (device, *device.parents):
+            module = path / 'driver/module'
+            if module.exists():
+                drivers.add(module.resolve().name)
+        for slave in (device / 'slaves').glob('*'):
+            walk(slave.resolve())
+
+    walk(root.resolve())
+    return drivers if drivers or root.exists() else None
+
+
+def image_ok(kernel):
+    try:
+        with (BOOT / ('vmlinuz-' + kernel)).open('rb') as image:
+            header = image.read(1024)
+            return (os.fstat(image.fileno()).st_size > 1024 * 1024 and
+                    (header[514:518] == b'HdrS' or header[56:60] == b'ARM\x64'
+                     or header.startswith((b'MZ', b'\x1f\x8b'))))
+    except OSError:
+        return False
+
+
+def initrd_issues(entry):
+    kernel = entry['kernel']
+    source = BOOT / ('initrd.img-' + kernel)
+    if not source.is_file() or source.stat().st_size == 0:
+        return ['missingInitrd']
+    issues = []
+    if not any(path in ('/' + source.name, '/boot/' + source.name) for path in entry['initrd']):
+        issues.append('unboundInitrd')
+    inspector = shutil.which('lsinitramfs') or shutil.which('lsinitrd')
+    if not inspector:
+        return issues + ['uncheckedDrivers']
+    listing = query(inspector, str(source), timeout=25)
+    if not listing or not re.search(r'(?:^|[ /])init(?:\s|$)', listing, re.M):
+        return issues + ['corruptInitrd']
+    versions = set(re.findall(r'(?:^|/)lib/modules/([^/\s]+)/', listing, re.M))
+    if versions and kernel not in versions:
+        return issues + ['corruptInitrd']
+    modules = listing + '\n' + read(MODULES / kernel / 'modules.builtin')
+    included = {m.replace('-', '_') for m in re.findall(r'/([\w-]+)\.ko\b', modules)}
+    drivers = disk_drivers()
+    if drivers is None:
+        issues.append('uncheckedDrivers')
+    elif drivers - included:
+        issues.append('missingDrivers')
+    return issues
+
+
+def module_issues(kernel, installing=False):
+    installed = query('modinfo', '-k', kernel, '-F', 'filename', 'amneziawg')
+    dkms = (Path('/var/lib/dkms/amneziawg').is_dir() or
+            (query('dpkg-query', '-W', '-f=${db:Status-Abbrev}', 'amneziawg-dkms') or '').startswith('i'))
+    if installed and installed.strip() == '(builtin)':
+        return []
+    if installing and not dkms and not Path('/sys/module/amneziawg').exists():
+        return []
+    issues = [] if installed and installed.strip() else ['missingModule']
+    if dkms:
+        status = query('dkms', 'status', '-m', 'amneziawg', '-k', kernel) or ''
+        if not any(kernel in row and ': installed' in row and 'WARNING' not in row for row in status.splitlines()) or issues:
+            issues.append('dkmsFailed')
+            if not (MODULES / kernel / 'build/Makefile').is_file():
+                issues.append('missingHeaders')
+    return issues
+
+
+def apt_busy():
+    locks = read(Path('/proc/locks')).splitlines()
+    for path in ('/var/lib/dpkg/lock', '/var/lib/dpkg/lock-frontend',
+                 '/var/lib/apt/lists/lock', '/var/cache/apt/archives/lock'):
+        try:
+            file = os.stat(path)
+        except FileNotFoundError:
+            continue
+        key = f'{os.major(file.st_dev):02x}:{os.minor(file.st_dev):02x}:{file.st_ino}'
+        if any(key in line.split() for line in locks):
+            return True
+    return False
+
+
+def space_ok(kernel):
+    path = BOOT / ('initrd.img-' + kernel)
+    size = path.stat().st_size if path.is_file() else 0
+    return (shutil.disk_usage(BOOT).free >= max(size, 64 << 20) and
+            shutil.disk_usage('/var').free >= 256 << 20)
+
+
+def status(state, reasons=(), target='', next_kernel='', plan=()):
+    return dict(state=state, current=RUNNING, next=next_kernel, target=target,
+                reasons=list(reasons), plan=list(plan), canRepair=bool(plan), step='', error='')
+
+
+def container():
+    return (Path('/.dockerenv').exists() or Path('/run/.containerenv').exists()
+            or Path('/run/systemd/container').exists() or bool(os.getenv('container')))
+
+
+def check(installing=False):
+    if container():
+        return status('unavailable', ['unavailable'])
+    if os.geteuid():
+        return status('unavailable', ['noAccess'])
+    if apt_busy():
+        return status('updating', ['aptBusy'])
+    config = read(GRUB)
+    if not config:
+        return status('unknown', ['noGrub'])
+    menus = entries(config)
+    choice, once = selected(config)
+    entry = lookup(menus, choice) if choice else None
+    if not entry:
+        return status('unknown', ['unknownTarget'])
+    kernel = entry['kernel']
+    next_kernel = kernel
+    fallback = re.search(r'^' + GUARD + r'([^\s]+)$', config, re.M)
+    if fallback and choice == '0' and not once:
+        saved = lookup(menus, fallback[1])
+        if not saved:
+            return status('unknown', ['unknownTarget'])
+        next_kernel = saved['kernel']
+        if not image_ok(next_kernel) or initrd_issues(saved):
+            entry = saved
+            kernel = next_kernel
+    audit = query('dpkg', '--audit')
+    if audit is None:
+        return status('unknown', ['noAccess'], kernel, next_kernel)
+    # Detect a failed postinst that never reached update-grub.
+    if choice == '0' and not once and kernel == RUNNING and audit:
+        pending = set(re.findall(r'\blinux-image-(?:unsigned-)?(' + VERSION + r')(?=\s)', audit))
+        pending.discard(kernel)
+        if len(pending) == 1:
+            candidate = pending.pop()
+            if query('dpkg', '--compare-versions', candidate, 'gt', kernel) is not None:
+                kernel = candidate
+                entry = dict(kernel=kernel, initrd=[])
+    if not image_ok(kernel):
+        reason = 'invalidImage' if (BOOT / ('vmlinuz-' + kernel)).exists() else 'missingKernel'
+        return status('bootRisk', [reason] if next_kernel == kernel else [reason, 'fallback'], kernel, next_kernel)
+    issues = initrd_issues(entry)
+    vpn = module_issues(kernel, installing)
+    if apt_busy():
+        return status('updating', ['aptBusy'])
+    reasons = issues + vpn
+    if audit.strip():
+        reasons.append('dpkgPending')
+    package_failure = re.search(r'(?m)^\s*(?:amneziawg-dkms|linux-(?:image|modules|headers|generic|virtual|base)\S*)\s', audit)
+    if kernel != next_kernel:
+        reasons.append('fallback')
+    if not reasons:
+        return status('ready', (), kernel, next_kernel)
+    risk = 'bootRisk' if set(issues) - {'uncheckedDrivers'} or package_failure or 'fallback' in reasons else (
+        'vpnRisk' if vpn else 'unknown')
+    plan = []
+    if 'dkmsFailed' in vpn:
+        plan.append('updateModule')
+    if audit.strip():
+        plan.append('configurePackages')
+    if 'dkmsFailed' in vpn:
+        plan.append('buildModule')
+    rebuild = bool(set(issues) & {'missingInitrd', 'missingDrivers', 'corruptInitrd'})
+    if rebuild:
+        plan.append('rebuildInitrd')
+    if rebuild or 'unboundInitrd' in issues or 'fallback' in reasons:
+        plan.append('updateGrub')
+    if plan and not space_ok(kernel):
+        reasons.append('diskFull')
+        plan.clear()
+    if ((audit.strip() and not package_failure) or 'missingHeaders' in vpn or (vpn and 'dkmsFailed' not in vpn) or
+            'uncheckedDrivers' in issues or (rebuild and kernel == RUNNING) or
+            ('updateGrub' in plan and not shutil.which('update-grub')) or
+            (rebuild and not (shutil.which('dracut') or shutil.which('update-initramfs')))):
+        reasons.append('unsupported')
+        plan.clear()
+    return status(risk, reasons, kernel, next_kernel, plan)
+
+
+def emit_guard():
+    # Use only menu IDs present in the configuration being generated.
+    if container() or os.geteuid():
+        return
+    generated = GRUB.with_name('grub.cfg.new')
+    if not generated.is_file() or not os.path.samestat(generated.stat(), os.fstat(1)):
+        return
+    config = read(generated)
+    menus = entries(config)
+    primary = lookup(menus, '0')
+    if not primary or primary['kernel'] == RUNNING or not image_ok(RUNNING):
+        return
+    if image_ok(primary['kernel']) and not initrd_issues(primary) and not module_issues(primary['kernel']):
+        return
+    for menu in menus:
+        for item in menu['children'] or [menu]:
+            if item['kernel'] != RUNNING or '-recovery-' in item['id']:
+                continue
+            path = menu['id'] + '>' + item['id'] if item != menu else item['id']
+            if (not re.fullmatch(r'gnulinux-[\w.+-]+(?:>gnulinux-[\w.+-]+)?', path)
+                    or initrd_issues(item)):
+                continue
+            print(GUARD + path)
+            print('if [ "$default" = "0" -a -z "$boot_once" ]; then')
+            print("  set default='" + path + "'")
+            print('fi')
+            return
+
+
+def fail(code):
+    print('ERROR:' + code, flush=True)
+    raise SystemExit(1)
+
+
+def apply(*args):
+    try:
+        return subprocess.run(args, stdin=subprocess.DEVNULL, stdout=sys.stderr).returncode
+    except OSError:
+        return 127
+
+
+def rebuild_image(kernel):
+    if kernel == RUNNING:
+        fail('planChanged')
+    image = BOOT / ('initrd.img-' + kernel)
+    if shutil.which('dracut') and (Path('/etc/kernel/postinst.d/dracut').exists()
+                                   or not shutil.which('update-initramfs')):
+        with tempfile.TemporaryDirectory(dir=BOOT, prefix='.ag-initrd-') as workspace:
+            staged = Path(workspace) / image.name
+            if apply('dracut', '--force', str(staged), kernel) or not staged.is_file() or not staged.stat().st_size:
+                fail('rebuildInitrd')
+            staged.replace(image)
+    elif apply('update-initramfs', '-u' if image.is_file() else '-c', '-k', kernel):
+        fail('rebuildInitrd')
+
+
+def execute(target, plan, program):
+    for step in plan:
+        if apt_busy():
+            fail('aptBusy')
+        print('STEP:' + step, flush=True)
+        if step == 'updateModule':
+            result = apply('bash', program, 'module-updates', 'repair')
+            if result:
+                fail('aptBusy' if apt_busy() else {20: 'noCandidate', 21: 'repository', 23: 'held'}.get(result, 'buildModule'))
+        elif step == 'configurePackages':
+            if apply('dpkg', '--force-confold', '--configure', '-a'):
+                fail('aptBusy' if apt_busy() else step)
+        elif step == 'buildModule':
+            if module_issues(target):
+                rows = query('dkms', 'status', '-m', 'amneziawg') or ''
+                versions = set(re.findall(r'^amneziawg(?:/|, )(' + VERSION + r')[:,]', rows, re.M))
+                if len(versions) != 1 or apply('dkms', 'install', '-m', 'amneziawg', '-v', versions.pop(), '-k', target):
+                    fail(step)
+        elif step == 'rebuildInitrd':
+            rebuild_image(target)
+        elif step == 'updateGrub':
+            if apply('update-grub'):
+                fail(step)
+        else:
+            fail('planChanged')
+    print('STEP:recheck', flush=True)
+    after = check()
+    if after['state'] != 'ready' or after['next'] != target:
+        fail('aptBusy' if after['state'] == 'updating' else 'repairFailed')
+
+
+def repair(args, program):
+    if os.geteuid() or container():
+        fail('noAccess')
+    if not args:
+        result = check()
+        print(json.dumps(result), flush=True)
+        if not result['canRepair']:
+            return 0 if result['state'] == 'ready' else 1
+        args = [result['target'], ','.join(result['plan'])]
+        with open('/dev/tty') as terminal:
+            print('Apply these steps without rebooting? [y/N] ', end='', flush=True)
+            if terminal.readline().strip().lower() not in ('y', 'yes'):
+                return 1
+    with open(LOCK, 'a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            fail('aptBusy')
+        result = check()
+        if 'aptBusy' in result['reasons']:
+            fail('aptBusy')
+        if 'diskFull' in result['reasons']:
+            fail('diskFull')
+        if not result['canRepair'] or args != [result['target'], ','.join(result['plan'])]:
+            fail('planChanged')
+        execute(result['target'], result['plan'], program)
+    return 0
+
+
+def main(action, program, *args):
+    if action == 'guard':
+        emit_guard()
+        return 0
+    if action == 'repair':
+        return repair(list(args), program)
+    result = check(action == 'installer')
+    print(json.dumps(result))
+    return int(action == 'installer' and result['state'] != 'ready')
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main(*sys.argv[1:]))
+    except (OSError, ValueError, IndexError) as error:
+        if sys.argv[1] == 'repair':
+            fail('noAccess' if isinstance(error, PermissionError) else 'repairFailed')
+        if sys.argv[1] != 'guard':
+            print(json.dumps(status('unknown', ['unknownTarget'])))
+        sys.exit(int(sys.argv[1] == 'installer'))
+PY_BOOT
+}
+
+# Keeps a working entry available when GRUB regenerates its menu.
+boot_guard() {
+  local hook=/etc/grub.d/41_amneziageo content temporary
+  content=$(printf '%s\n' '#!/bin/sh' "$override_mark" '[ ! -x /usr/local/bin/amneziageo-server ] || /usr/local/bin/amneziageo-server boot-guard emit || :')
+  if [ "$1" = emit ]; then
+    host_boot guard
+    return
+  fi
+  if [ -L "$hook" ] || { [ -e "$hook" ] && [ "$(cat "$hook")" != "$content" ]; }; then
+    bad "Review $hook. A custom GRUB hook will not be overwritten."
+    return 1
+  fi
+  case $1 in
+    enable)
+      if [ ! -x "$self" ] || ! grep -q '^boot_guard()' "$self" || [ ! -s /boot/grub/grub.cfg ] || ! command -v update-grub >/dev/null; then
+        bad "The current host menu and Ubuntu or Debian GRUB are required."
+        return 1
+      fi
+      temporary=$(mktemp "$hook.XXXXXX") || return 1
+      printf '%s\n' "$content" > "$temporary" && chmod 755 "$temporary" && mv -fT "$temporary" "$hook" || return 1
+      ;;
+    disable)
+      [ -e "$hook" ] || return 0
+      rm -f -- "$hook" || return 1
+      ;;
+    *) bad "Usage: amneziageo-server boot-guard enable|disable"; return 1 ;;
+  esac
+  update-grub
+}
+
+# Configures only the host integration selected during installation.
+setup_boot_tools() {
+  if [ "${given[boot_guard]:-no}" = yes ]; then
+    boot_guard enable || bad "Boot fallback was not configured. Check GRUB and run amneziageo-server boot-guard enable."
+  fi
+  if [ "${given[module_updates]:-no}" = yes ] && dpkg_has amneziawg-dkms; then
+    module_updates enable || bad "Automatic module updates were not configured. Check the Amnezia PPA."
+  fi
+}
+
+remove_boot_tools() {
+  if [ -e /etc/systemd/system/apt-daily-upgrade.service.d/amneziageo.conf ]; then
+    module_updates disable || return 1
+  fi
+  boot_guard disable
+}
+
 # Upgrades the system and stops for a reboot when a new kernel comes.
 upgrade_system() {
   local boot
@@ -2454,6 +3282,10 @@ upgrade_system() {
   fi
 
   step "the system"
+  if [ "${given[module_updates]:-no}" = yes ] && dpkg_has amneziawg-dkms; then
+    module_updates source || return 1
+    module_updates run || return 1
+  fi
   apt-get update > /dev/null || return 1
   DEBIAN_FRONTEND=noninteractive apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
     full-upgrade || return 1
@@ -2464,7 +3296,7 @@ upgrade_system() {
 
   given[reboot_boot]=$(installation_boot) || return 1
   keep_installer || { bad "the installation checkpoint could not be saved; not rebooting"; return 1; }
-  resume_steps
+  resume_steps || return 1
   if answer_yes reboot "Reboot now?" yes; then
     reboot || { bad "reboot failed; the saved installation is kept"; return 1; }
   else
@@ -2888,22 +3720,35 @@ final_check() {
   fi
 }
 
-# Asks what the installation puts on the host: the panel, which serves the client updates itself, or the client updates
-# server alone.
+# Selects what to install.
 ask_role() {
   if [ -z "${given[role]+set}" ]; then
     say "  1. Panel"
     say "  2. Client updates server"
+    say "  3. Full installation (AmneziaGeo, updates, subscriptions, proxy)"
+    say "  4. Selected components"
   fi
 
   answer role "What to install" 1
   case ${given[role]} in
+    1 | panel) given[role]=panel ;;
     2 | updates) given[role]=updates ;;
-    *) given[role]=panel ;;
+    3 | full) given[role]=full ;;
+    4 | components) given[role]=components ;;
+    amnezia | proxy | subscriptions | configs)
+      given[components]=${given[role]}
+      given[role]=components ;;
+    *) bad "choose panel, updates, full or components"; return 1 ;;
   esac
 }
 
-# Item 1: asks what goes on the host, the panel or the client updates server alone, and puts it on.
+# Starts a new interactive installation.
+menu_install() {
+  local -A given=() seen=()
+  install_host
+}
+
+# Serializes installations on this host.
 install_host() {
   local lock code=0
   (
@@ -3010,9 +3855,294 @@ install_host_locked() {
   return "$code"
 }
 
+# Accepts names used in both paths and Compose project names.
+instance_name() {
+  [[ $1 =~ ^[a-z][a-z0-9-]{0,30}$ && $1 != main ]]
+}
+
+# Lists the additional panels created by this installer.
+panel_instances() {
+  local dir name
+  [ ! -L "$instances_dir" ] || return 1
+  for dir in "$instances_dir"/*; do
+    name=${dir##*/}
+    if instance_name "$name" && [ ! -L "$dir" ] && [ -f "$dir/compose.yaml" ] && [ ! -L "$dir/compose.yaml" ] &&
+        grep -Fxq "name: amneziageo-instance-$name" "$dir/compose.yaml"; then
+      printf '%s\n' "$name"
+    fi
+  done
+}
+
+# Selects a separate panel without changing the host menu.
+select_instance() {
+  instance_name "$1" || { bad "invalid panel name"; return 1; }
+  instance=$1
+  docker_dir=$instances_dir/$instance
+  data=$docker_dir/data
+  etc=$docker_dir/settings
+  endpoints=$docker_dir/endpoints
+  AMNEZIAGEO_KIND=docker
+  unset AMNEZIAGEO_CLI AMNEZIAGEO_TAG COMPOSE_FILE COMPOSE_PROJECT_NAME COMPOSE_ENV_FILES
+}
+
+# Rejects existing directories and Compose projects.
+new_instance_name() {
+  local project occupied
+  if ! instance_name "$1"; then
+    bad "use 1-31 lowercase letters, digits or hyphens, starting with a letter; main is reserved"
+    return 1
+  fi
+  if [ -e "$instances_dir/$1" ] || [ -L "$instances_dir/$1" ]; then
+    bad "the directory for $1 already exists"
+    return 1
+  fi
+
+  project=amneziageo-instance-$1
+  occupied=$(docker ps -aq --filter "label=com.docker.compose.project=$project" &&
+    docker network ls -q --filter "label=com.docker.compose.project=$project") || return 1
+  if [ -n "$occupied" ]; then
+    bad "Docker already has a project $project"
+    return 1
+  fi
+}
+
+# Checks the ports of running and stopped panels.
+instance_port_free() {
+  local file
+  [[ $1 =~ ^[1-9][0-9]{0,4}$ ]] && [ "$1" -le 65535 ] || return 1
+  for file in "$instances_dir"/*/compose.yaml; do
+    if [ -f "$file" ] && grep -Eq "^[[:space:]]+- \"(127\\.0\\.0\\.1:)?$1:" "$file"; then
+      return 1
+    fi
+  done
+  port_free tcp "$1" || return 1
+  if [ "$2" = vpn ]; then
+    [ "$1" != "${given[port]}" ] && port_free udp "$1"
+  fi
+}
+
+# Suggests the next unused panel or tunnel port.
+instance_port_hint() {
+  local port=$1
+  while [ "$port" -le 65535 ]; do
+    if instance_port_free "$port" "$2"; then
+      printf '%s' "$port"
+      return 0
+    fi
+    port=$((port + 1))
+  done
+  return 1
+}
+
+instance_panel_port() {
+  instance_port_free "$1" panel || { bad "choose a free TCP port for the panel"; return 1; }
+}
+
+instance_vpn_port() {
+  instance_port_free "$1" vpn || { bad "choose a separate free TCP and UDP port for VPN"; return 1; }
+}
+
+# Updates just the panel chosen from the installed projects.
+update_instance() (
+  local primary=$1 name number=0 selected="" target
+  local -a choices=()
+  if [ "$primary" = panel ]; then
+    choices+=(main)
+    say "  1. main ($(kind))"
+  elif [ "$primary" = updates ]; then
+    choices+=(main)
+    say "  1. main (client updates server, $(updates_kind))"
+  fi
+  while read -r name; do
+    choices+=("$name")
+    say "  ${#choices[@]}. $name (Docker, $instances_dir/$name)"
+  done < <(panel_instances)
+
+  if [ -n "$answers_supplied" ] && [ -z "${given[instance]:-}" ]; then
+    bad "specify instance=main or an installed panel name"
+    return 1
+  fi
+  if [ "${#choices[@]}" -eq 1 ] && [ -z "${given[instance]+set}" ]; then
+    selected=${choices[0]}
+  else
+    answer instance "Panel to update (name or number, 0 to cancel)" 0
+    target=${given[instance]}
+    [ "$target" != 0 ] || return 0
+    for name in "${choices[@]}"; do
+      number=$((number + 1))
+      if [ "$name" = "$target" ] || { [ -z "$answers_supplied" ] && [ "$number" = "$target" ]; }; then
+        selected=$name
+        break
+      fi
+    done
+  fi
+  if [ -z "$selected" ]; then
+    bad "select an installed panel"
+    return 1
+  fi
+  if [ "$selected" != main ]; then
+    need_docker
+    select_instance "$selected" || return 1
+  fi
+  if [ "$primary" = updates ] && [ "$selected" = main ]; then
+    answer_yes go "Update the client updates server on its current channel?" no || return 0
+    updates_update "$(updates_channel)"
+    return
+  fi
+  answer_yes go "Update panel $selected on its current channel?" no || return 0
+  update_panel
+)
+
+# Offers the actions available on a host with a panel.
+existing_panel_menu() (
+  local primary=$1
+  say "AmneziaGeo is already installed."
+  if [ -n "${given[restore]:-}" ]; then
+    bad "use amneziageo-server restore <file> to restore a backup to the main panel"
+    return 1
+  fi
+  if [ "$primary" = updates ]; then
+    say "  1. Update the client updates server or a panel"
+  else
+    say "  1. Update an existing panel"
+  fi
+  say "  2. Install an additional panel (Docker Compose)"
+  say "  3. Install other components"
+  say "  0. Cancel"
+  answer action "Choose" 0
+  case ${given[action]} in
+    0 | cancel) return 0 ;;
+    1 | update) update_instance "$primary" ;;
+    2 | add) install_instance ;;
+    3 | components) install_components ;;
+    *) bad "choose update, add, components or cancel"; return 1 ;;
+  esac
+)
+
+# Writes the network settings of an additional panel.
+instance_network() {
+  local port=${given[port]} vpn=${given[endpoint_port]:-}
+  cat <<EOF
+    environment:
+      AMNEZIAGEO_INSTANCE: "$instance"
+      Web__Listen__0: "*:$port"
+    sysctls:
+      net.ipv4.ip_forward: "1"
+      net.ipv6.conf.all.forwarding: "1"
+    ports:
+      - "127.0.0.1:$port:$port/tcp"
+EOF
+  if [ "${given[endpoint]}" = yes ]; then
+    printf '      - "%s:%s/udp"\n      - "%s:%s/tcp"\n' "$vpn" "$vpn" "$vpn" "$vpn"
+  fi
+}
+
+# Releases a failed new project without touching the existing installations.
+discard_instance() {
+  if [ -f "$docker_dir/compose.yaml" ] && ! dcompose down; then
+    bad "inspect the unfinished project at $docker_dir"
+    return 1
+  fi
+  if instance_name "$instance" && [ "$docker_dir" = "$instances_dir/$instance" ] && [ ! -L "$docker_dir" ]; then
+    rm -rf -- "$docker_dir"
+  fi
+}
+
+# Installs a fresh panel in a separate Compose project and network.
+install_instance() (
+  local path
+  if [ "$(kind)" = container ]; then
+    bad "install the additional panel on the Docker host"
+    return 1
+  fi
+  need_docker
+  command -v ss >/dev/null || { bad "install iproute2 to check the available ports"; return 1; }
+  given[kind]=docker
+  given[role]=panel
+  given[components]=all
+  given[generate]=yes
+  given[admin_created]=no
+  given[endpoint_created]=no
+  given[client]=
+  given[endpoint_name]=awg0
+  answer instance "Name of the new panel (empty to cancel)" ""
+  if [ -z "${given[instance]}" ]; then
+    [ -z "$answers_supplied" ] && return 0
+    bad "specify instance in the answers file"
+    return 1
+  fi
+  new_instance_name "${given[instance]}" || return 1
+  select_instance "${given[instance]}" || return 1
+  ask_license || return 1
+  answer channel "Release channel (stable, beta or test)" stable
+  case ${given[channel]} in
+    stable | beta | test) ;;
+    *) bad "choose stable, beta or test"; return 1 ;;
+  esac
+  answer_until login "Login of the first administrator" admin first_login_ok || return 1
+  answer_until port "Local panel port (access over SSH)" "$(instance_port_hint 8443 panel)" instance_panel_port || return 1
+  ask_routing_defaults
+  if answer_yes endpoint "Create the first VPN interface and publish its UDP and TCP port?" no; then
+    module_loaded || { bad "load the amneziawg module on the host first"; return 1; }
+    answer_until endpoint_port "VPN port" "$(instance_port_hint 51820 vpn)" instance_vpn_port || return 1
+    answer_until endpoint_host "Server address for VPN clients" "$(public_address)" host_ok || return 1
+  fi
+
+  say "New panel: $instance, ${given[channel]}, $docker_dir"
+  say "Panel: 127.0.0.1:${given[port]} (Docker socket for panel updates)"
+  if [ "${given[endpoint]}" = yes ]; then
+    say "VPN: ${given[endpoint_host]}:${given[endpoint_port]} (UDP and TCP)"
+  fi
+  answer_yes go "Install this panel?" no || return 0
+  umask 077
+  [ ! -L "$instances_dir" ] && mkdir -p "$instances_dir" && mkdir "$docker_dir" || return 1
+  trap 'discard_instance' EXIT
+  install_container "${given[channel]}" || return 1
+  wait_panel || return 1
+  first_admin || return 1
+  if [ "${given[channel]}" != stable ]; then
+    cli update channel "${given[channel]}" > /dev/null || return 1
+  fi
+  install_routing_defaults || return 1
+  first_endpoint || return 1
+  path=$(setting path) || return 1
+  trap - EXIT
+  good "Panel $instance: http://127.0.0.1:${given[port]}${path:-/}"
+  say "Administrator ${given[login]}, temporary password: $made_password"
+  say "Compose: $docker_dir/compose.yaml"
+  ssh_command
+)
+
 # Runs the selected installation.
 install_host_run() {
-  case $([ -z "$installation_resumed" ] && role) in
+  local existing
+  existing=$([ -z "$installation_resumed" ] && role)
+  if [ -n "$existing" ] && { [ -n "${given[action]+set}" ] || { on_terminal && [ -z "$answers_supplied" ]; }; }; then
+    if [ "$existing" != none ] || [ -n "$(panel_instances)" ]; then
+      existing_panel_menu "$existing"
+      return
+    elif [ -n "${given[action]+set}" ]; then
+      bad "no installed panel to manage"
+      return 1
+    fi
+  fi
+  if [ -n "${given[role]+set}" ] || [ "$existing" = none ] || on_terminal; then
+    ask_role || return 1
+  fi
+
+  case ${given[role]:-} in
+    full)
+      given[components]=all
+      install_components
+      return
+      ;;
+    components)
+      install_components
+      return
+      ;;
+  esac
+
+  case $existing in
     panel)
       say "the panel is already on this host as a $(kind): item 2 updates it"
       return 0
@@ -3023,12 +4153,38 @@ install_host_run() {
       ;;
   esac
 
-  ask_role
-  if [ "${given[role]}" = updates ]; then
+  if [ "${given[role]:-panel}" = updates ]; then
     install_updates
   else
     install_panel
   fi
+}
+
+# Records the embedded roles before the first panel startup.
+panel_components() {
+  local role selection proxy=false subscriptions=false updates=false staged
+  selection=$(component_selection "${given[components]:-all}") || return 1
+  while read -r role; do
+    case $role in
+      amnezia) continue ;;
+      proxy | subscriptions | updates)
+        if [ -n "$instance" ] || [ "$(component_kind "$(component_service_name "$role")")" = none ]; then
+          case $role in
+            proxy) proxy=true ;;
+            subscriptions) subscriptions=true ;;
+            updates) updates=true ;;
+          esac
+        fi ;;
+    esac
+  done <<< "$selection"
+
+  if [ -e "$data/server.db" ] || [ -e "$data/installed-roles.json" ] || [ -n "${given[restore]:-}" ]; then
+    return 0
+  fi
+  mkdir -p "$data" || return 1
+  staged=$(mktemp "$data/.roles.XXXXXXXX") || return 1
+  printf '{"Amnezia":true,"Proxy":%s,"Subscriptions":%s,"Updates":%s}\n' "$proxy" "$subscriptions" "$updates" > "$staged" &&
+    mv -T -- "$staged" "$data/installed-roles.json" || { rm -f -- "$staged"; return 1; }
 }
 
 # Looks the host over, asks everything first, then puts the panel on as a package or a container, fresh or on the
@@ -3061,6 +4217,7 @@ install_panel() {
       settle_self
     fi
 
+    setup_boot_tools
     put_shortcut
     restore_copy "${given[restore]}" || return 1
     installation_complete=1
@@ -3074,12 +4231,13 @@ install_panel() {
     start_panel || return 1
   fi
 
+  setup_boot_tools
   put_shortcut
 
   step "the first administrator"
   first_admin || return 1
-  if [ "${given[channel]}" = test ]; then
-    cli panel set --channel test > /dev/null
+  if [ "${given[channel]}" = beta ]; then
+    cli update channel beta > /dev/null || cli panel set --channel test > /dev/null
   fi
 
   place_panel || return 1
@@ -3091,12 +4249,16 @@ install_panel() {
   installation_complete=1
 }
 
-# Items 2 and 3: moves the panel to the newest release of its channel, of the test channel for a beta.
+# Items 2 and 3: moves the panel to the newest release of its channel, of the beta channel for a beta.
 update_panel() {
   local before rc
   need_panel || return 1
   if [ "$(panel_state)" != running ]; then
-    bad "the panel does not run: item 15 starts it"
+    if [ -n "$instance" ]; then
+      bad "start panel $instance with docker compose -f $docker_dir/compose.yaml up -d"
+    else
+      bad "the panel does not run: item 15 starts it"
+    fi
     return 1
   fi
 
@@ -3408,8 +4570,8 @@ docker_rollback_failed() {
 }
 
 # Item 4: goes back to the release before the current one.
-rollback_panel() {
-  local current previous current_build previous_build dir saved target
+rollback_panel() (
+  local current previous current_build previous_build dir saved target lock
   need_panel || return 1
   host_only "going back to an older image" || return 1
   if [ "$(kind)" = package ]; then
@@ -3437,10 +4599,18 @@ rollback_panel() {
 
   confirm "Restore $previous and its pre-upgrade database? The current database will be saved in $(data_dir)/backup." || return 0
   load_database_handover || { bad 'database handover tools are unavailable; the running image was kept'; return 1; }
+  dir=$(data_dir)
+  if ! { exec {lock}>> "$dir/.update-operation.lock" && flock -n "$lock"; }; then
+    bad 'another panel update operation is running'
+    return 1
+  fi
+  if [ "$(image_tag)" != "$current" ]; then
+    bad 'the running image changed while waiting for confirmation'
+    return 1
+  fi
   current_build=$(docker inspect -f '{{.Image}}' "$(container_id)") || return 1
   previous_build=$(docker image inspect -f '{{.Id}}' "$(panel_repository):$previous") || return 1
   [ -n "$current_build" ] && [ -n "$previous_build" ] || return 1
-  dir=$(data_dir)
   target=$(db_find "$dir" "docker:$previous_build") || {
     bad 'the matching database backup for the preceding image is missing; the running image was kept'
     return 1
@@ -3465,7 +4635,7 @@ rollback_panel() {
   fi
   db_prune "$dir" docker "docker:$current_build" "docker:$previous_build"
   good 'restored the matching database; the database before rollback remains in backup'
-}
+)
 
 # Lists the releases the host keeps.
 list_releases() {
@@ -3500,14 +4670,16 @@ list_backups() {
 # Sets the channel the panel takes its releases from.
 channel_item() {
   local choice channel
-  channel=$(reading setting channel)
+  channel=$(cli update channel) || return 1
   say "the panel takes releases from the $channel channel"
   say "  1. Stable"
-  say "  2. Test"
+  say "  2. Beta"
+  say "  3. Test"
   choice=$(ask "Channel:")
   case $choice in
-    1) cli panel set --channel stable ;;
-    2) cli panel set --channel test ;;
+    1) cli update channel stable ;;
+    2) cli update channel beta ;;
+    3) cli update channel test ;;
   esac
 }
 
@@ -3611,7 +4783,7 @@ uninstall_panel() {
       dcompose down
     fi
 
-    if confirm "Remove the images of the panel too?"; then
+    if [ -z "$(panel_instances)" ] && confirm "Remove the images of the panel too?"; then
       { docker images -q "$repository"; docker images -q "$image"; } | sort -u | xargs -r docker rmi -f > /dev/null
     fi
   fi
@@ -3635,8 +4807,11 @@ uninstall_panel() {
   fi
 
   say "left on the host: the amneziawg module, $forwarding_conf"
-  drop_shortcuts
-  rm -f "$self"
+  if ! has_standalone_components && [ -z "$(panel_instances)" ]; then
+    remove_boot_tools || return 1
+    drop_shortcuts
+    rm -f "$self"
+  fi
   good "the panel is off the host"
   exit 0
 }
@@ -4649,8 +5824,6 @@ install_doors() {
   fi
 }
 
-# The client updates server alone on a host, as a package or a container: the second choice of the installation, its
-# own menu, and item 30 of the panel while a container put on beside the panel by that item stays.
 # Runs docker compose in the directory of the client updates server.
 ucompose() {
   (cd "$updates_dir" && docker compose "$@")
@@ -4660,7 +5833,7 @@ ucompose() {
 updates_kind() {
   if [ -L "$updates_dir/current" ] && [ -f "/etc/systemd/system/$updates_unit.service" ]; then
     printf 'package'
-  elif [ -f "$updates_dir/compose.yaml" ] && command -v docker > /dev/null 2>&1; then
+  elif [ -f "$updates_dir/compose.yaml" ]; then
     printf 'docker'
   else
     printf 'none'
@@ -4686,27 +5859,25 @@ need_updates() {
   fi
 }
 
-# Prints running or stopped for the client updates server, not installed without it.
+# Prints the runtime state of the client updates server.
 updates_state() {
-  case $(updates_kind) in
-    package)
-      if systemctl is-active --quiet "$updates_unit"; then
-        printf 'running'
-      else
-        printf 'stopped'
-      fi
-      ;;
-    docker)
-      if [ "$(docker inspect -f '{{.State.Status}}' amneziageo-updates 2> /dev/null)" = running ]; then
-        printf 'running'
-      else
-        printf 'stopped'
-      fi
-      ;;
-    *)
-      printf 'not installed'
-      ;;
-  esac
+  component_state updates "$(updates_kind)"
+}
+
+# Prints the component state as JSON.
+updates_component_status() {
+  local kind state installed=false autostart=false
+  kind=$(updates_kind)
+  state=$(updates_state)
+  if [ "$kind" != none ]; then
+    installed=true
+  fi
+
+  if [ "$(updates_autostart_state)" = on ]; then
+    autostart=true
+  fi
+
+  printf '{"installed":%s,"kind":"%s","state":"%s","autostart":%s}\n' "$installed" "$kind" "$state" "$autostart"
 }
 
 # Prints the version of the client updates server the host runs.
@@ -4767,8 +5938,9 @@ fresh_path() {
 # Writes the settings of the client updates server, its port and the certificate it answers under, and gives it a token
 # and a path of the web interface where it has none.
 settle_updates() {
-  local port=$1 name=${2:-} catalog
+  local port=$1 name=${2:-} catalog federation
   catalog=$(sed -n '/^Updates__CertificateCatalog=/p' "$updates_env" 2> /dev/null | tail -1 || true)
+  federation=$(sed -nE '/^[[:space:]]*Federation__[[:alnum:]_]+[[:space:]]*=/Ip' "$updates_env" 2> /dev/null || true)
   mkdir -p "$updates_data" "$updates_etc"
   chmod 700 "$updates_etc"
   (
@@ -4790,6 +5962,9 @@ settle_updates() {
       if [ -n "$catalog" ]; then
         printf '%s\n' "$catalog"
       fi
+      if [ -n "$federation" ]; then
+        printf '%s\n' "$federation"
+      fi
     } > "$updates_env"
   )
 }
@@ -4803,18 +5978,33 @@ adopt_updates() {
   settle_updates "$(updates_port)" "$(updates_certificate)"
 }
 
-# Writes the compose project of the client updates server: the network of the host, its settings and directories, and
-# the certificates of the host when it answers under one of them.
+# Prints the restart policy of the updates container.
+updates_restart_policy() {
+  local policy
+  policy=$(docker inspect -f '{{.HostConfig.RestartPolicy.Name}}{{if .HostConfig.RestartPolicy.MaximumRetryCount}}:{{.HostConfig.RestartPolicy.MaximumRetryCount}}{{end}}' amneziageo-updates 2> /dev/null) || policy=
+  if [ -z "$policy" ] && [ -f "$updates_dir/compose.yaml" ]; then
+    policy=$(sed -nE 's/^    restart: "?(no|always|unless-stopped|on-failure(:[0-9]+)?)"?$/\1/p' "$updates_dir/compose.yaml")
+  fi
+
+  printf '%s' "${policy:-no}"
+}
+
+# Writes the compose project of the client updates server.
 write_updates_compose() {
-  local name
+  local name policy reference=${1:-}
+  if [ -z "$reference" ]; then
+    reference=$(sed -nE 's#^    image: (ghcr\.io/ytreeeeeeeeeeee/amneziageo-updates@sha256:[a-f0-9]{64})$#\1#p' "$updates_dir/compose.yaml" 2> /dev/null)
+    reference=${reference:-$updates_image:'${AMNEZIAGEO_UPDATES_TAG:-latest}'}
+  fi
   name=$(updates_certificate)
+  policy=$(updates_restart_policy)
   {
     cat <<EOF
 name: amneziageo-updates
 
 services:
   updates:
-    image: $updates_image:\${AMNEZIAGEO_UPDATES_TAG:-latest}
+    image: $reference
     container_name: amneziageo-updates
     network_mode: host
     env_file:
@@ -4834,8 +6024,8 @@ EOF
       options:
         max-size: 10m
         max-file: "3"
-    restart: unless-stopped
 EOF
+    printf '    restart: "%s"\n' "$policy"
   } > "$updates_dir/compose.yaml"
 }
 
@@ -4844,38 +6034,58 @@ refresh_updates_menu() {
   local work
   work=$(mktemp -d) || return 0
   if docker cp amneziageo-updates:/opt/amneziageo-updates/amneziageo-server "$work/menu" > /dev/null 2>&1 \
-    && bash -n "$work/menu" && ! cmp -s "$work/menu" "$self"; then
+    && bash -n "$work/menu" && ! cmp -s "$work/menu" "$self" && component_menu_compatible "$work/menu"; then
     install -m 755 "$work/menu" "$self"
   fi
 
   rm -rf "$work"
 }
 
-# Puts the client updates server on as a container of the image of the newest release of a channel, or moves it there.
-updates_container() {
-  local channel=$1 work found version
+# Applies the container settings while preserving its running state.
+apply_updates_container() {
+  if [ "$(updates_state)" = running ]; then
+    ucompose up -d
+  else
+    ucompose create
+  fi
+}
+
+# Installs or updates the client updates container.
+updates_container() (
+  local channel=$1 work found tag version file want
   step "the container"
   need_docker
   work=$(mktemp -d) || return 1
-  found=$(manifest "$channel" "$work") || { rm -rf "$work"; return 1; }
-  rm -rf "$work"
+  trap 'rm -rf -- "$work"' EXIT
+  found=$(manifest "$channel" "$work") || return 1
+  tag=${found%% *}
   version=${found#* }
-  if [ "$version" = "$(updates_version)" ] && grep -qs 'network_mode: host' "$updates_dir/compose.yaml"; then
-    say "the host already runs $version"
+  if [ "$version" = "$(updates_version)" ] && grep -qs 'network_mode: host' "$updates_dir/compose.yaml" \
+    && [ "$(docker inspect -f '{{.Config.Image}}' amneziageo-updates 2> /dev/null)" = "$updates_image:$version" ]; then
+    say "the host already has $version"
     return 0
   fi
 
-  mkdir -p "$updates_dir"
-  adopt_updates
-  printf 'AMNEZIAGEO_UPDATES_TAG=%s\n' "$version" > "$updates_dir/.env"
-  write_updates_compose
-  ucompose pull && ucompose up -d || return 1
+  if [ "$channel" = test ]; then
+    file=amneziageo-updates-$version-linux-$(release_arch).docker.tar.gz
+    want=$(manifest_sha "$work/update.json" "$file")
+    [ -n "$want" ] && component_fetch "$tag" "$file" "$want" "$work" || return 1
+    docker load -i "$work/$file" && docker tag "amneziageo-updates-test:$version" "$updates_image:$version" || return 1
+  else
+    docker pull "$updates_image:$version" || return 1
+  fi
+
+  mkdir -p "$updates_dir" || return 1
+  adopt_updates || return 1
+  printf 'AMNEZIAGEO_UPDATES_TAG=%s\n' "$version" > "$updates_dir/.env" || return 1
+  write_updates_compose "$updates_image:"'${AMNEZIAGEO_UPDATES_TAG:-latest}' || return 1
+  apply_updates_container || return 1
   if [ "$(role)" = updates ]; then
     refresh_updates_menu
   fi
 
-  good "the container of $version runs from $updates_dir/compose.yaml"
-}
+  good "the container of $version is installed from $updates_dir/compose.yaml"
+)
 
 # Downloads the client updates server of the newest release of a channel, checks it against the key of the releases and
 # puts it on as a package.
@@ -4908,10 +6118,32 @@ updates_package() {
   fi
 
   rc=0
-  tar -xzf "$work/$file" -C "$work" && "$work/amneziageo-updates/install.sh" || rc=$?
+  tar -xzf "$work/$file" -C "$work" && install_updates_archive "$work/amneziageo-updates" || rc=$?
   rm -rf "$work"
-  return $rc
+  return "$rc"
 }
+
+# Installs the verified updates package.
+install_updates_archive() (
+  local rc=0 autostart saved_menu=
+  autostart=$(updates_autostart_state)
+  if grep -qs '^components_main() {' "$self"; then
+    saved_menu=$(mktemp) || return 1
+    trap 'rm -f -- "$saved_menu"' EXIT
+    cp -- "$self" "$saved_menu" || return 1
+  fi
+
+  bash "$1/install.sh" || rc=$?
+  if [ -n "$saved_menu" ] && ! component_menu_compatible "$self" "$saved_menu"; then
+    install -m 755 "$saved_menu" "$self" || rc=1
+  fi
+
+  if [ "$autostart" = off ] && systemctl is-enabled --quiet "$updates_unit"; then
+    systemctl disable --quiet "$updates_unit" || return 1
+  fi
+
+  return "$rc"
+)
 
 # Waits up to a minute for the client updates server to answer.
 wait_updates() {
@@ -4967,6 +6199,13 @@ updates_restart() {
   wait_updates
 }
 
+# Applies settings to a running updates server.
+apply_updates_settings() {
+  if [ "$(updates_state)" = running ]; then
+    updates_restart
+  fi
+}
+
 # Prints how many releases the client updates server keeps, their size and the room left, from its own answer.
 updates_releases_line() {
   local answer
@@ -4997,8 +6236,8 @@ updates_autostart_state() {
       fi
       ;;
     docker)
-      policy=$(docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' amneziageo-updates 2> /dev/null)
-      if [ -n "$policy" ] && [ "$policy" != no ]; then
+      policy=$(updates_restart_policy)
+      if [ "$policy" != no ]; then
         printf 'on'
       else
         printf 'off'
@@ -5096,11 +6335,13 @@ ask_updates() {
   if [ -z "${given[channel]+set}" ]; then
     say "  1. Stable"
     say "  2. Test"
+    say "  3. Beta"
   fi
 
   answer channel "Channel" 1
   case ${given[channel]} in
-    2 | test | beta) given[channel]='test' ;;
+    2 | test) given[channel]=test ;;
+    3 | beta) given[channel]=beta ;;
     *) given[channel]='stable' ;;
   esac
 
@@ -5142,7 +6383,7 @@ plan_updates() {
     *) say "- answer under a certificate of its own" ;;
   esac
 
-  say "- answer on TCP ${given[port]} on every address: the releases at the root, the web interface under a path of its own"
+  say "- set TCP ${given[port]} for releases and the web interface, leaving the server stopped"
   if [ "${given[ufw]:-no}" = yes ]; then
     if [ "${seen[ufw]}" = active ]; then
       say "- open $(updates_ports) in ufw"
@@ -5214,10 +6455,8 @@ install_updates() {
     updates_container "${given[channel]}" || return 1
   else
     updates_package "${given[channel]}" || return 1
-    systemctl start "$updates_unit" || return 1
   fi
 
-  wait_updates || return 1
   put_shortcut
   guard_updates || bad "ufw did not take the port: item 18 of the menu opens it"
   step "done"
@@ -5234,29 +6473,536 @@ install_updates() {
   fi
 
   say "the menu: amneziageo-server${made_shortcut:+, or $made_shortcut}"
+  if [ "$(updates_state)" = stopped ]; then
+    say "the client updates server is stopped. Open Client Updates Service and choose 10. Start."
+  fi
+
   installation_complete=1
 }
 
-# Items 2 and 3: moves the client updates server to the newest release of its channel, of the test channel for a beta.
-updates_update() {
-  case $(updates_kind) in
+# Detects the installed backend of one standalone role.
+component_kind() {
+  local name=amneziageo-$1
+  if [ "$1" = updates ]; then
+    updates_kind
+  elif [ "$1" = amnezia ]; then
+    printf none
+  elif [ -L "/opt/$name/current" ] && [ -f "/etc/systemd/system/$name.service" ]; then
+    printf package
+  elif [ -f "/opt/$name/compose.yaml" ]; then
+    printf docker
+  else
+    printf none
+  fi
+}
+
+# Reads the state reported by the panel for a local role.
+component_local_setting() {
+  local role=$1 backend dir file
+  case $role in
+    amnezia | updates | subscriptions | configs | proxy) ;;
+    *) return 1 ;;
+  esac
+
+  backend=$(kind)
+  [ "$backend" != none ] || return 1
+  if [ "$backend" = package ] && [ -d "$base/current" ] &&
+      ! grep -qs '^managed_component_kind() {' "$base/current/amneziageo-server"; then
+    return 1
+  fi
+
+  dir=$(data_dir)
+  file=$dir/local-components
+  [ -f "$file" ] && [ ! -L "$file" ] && [ ! "$file" -ot "$dir/health" ] || return 1
+  sed -nE "s/^$role (running|stopped|unknown)$/\\1/p" "$file" | head -1
+}
+
+# Detects the installed role shown to the operator.
+managed_component_kind() {
+  local backend
+  backend=$(component_kind "$1")
+  if [ "$backend" = none ] && [ -n "$(component_local_setting "$1")" ]; then
+    printf local
+  else
+    printf '%s' "$backend"
+  fi
+}
+
+# Prints the runtime state of a local role.
+component_local_state() {
+  local state panel
+  state=$(component_local_setting "$1")
+  case $(kind) in
+    package) panel=$(systemctl is-active "$unit" 2> /dev/null) || panel=${panel:-unknown} ;;
+    docker) panel=$(container_state) ;;
+    container) panel=$(panel_state) ;;
+    *) panel=unknown ;;
+  esac
+
+  case $panel in
+    active | running) printf '%s' "${state:-unknown}" ;;
+    inactive | failed | stopped | created | exited | dead) printf stopped ;;
+    *) printf unknown ;;
+  esac
+}
+
+# Checks whether the host has a standalone role.
+has_standalone_components() {
+  [ "$(updates_kind)" != none ] || [ "$(component_kind subscriptions)" != none ] ||
+    [ "$(component_kind configs)" != none ] || [ "$(component_kind proxy)" != none ]
+}
+
+# Retains component management when refreshing an older command.
+component_menu_compatible() {
+  local incoming=$1 held=${2:-$self} feature
+  for feature in components_main component_management_menu managed_component_kind panel_components panel_instances; do
+    if grep -qs "^$feature() {" "$held" && ! grep -qs "^$feature() {" "$incoming"; then
+      return 1
+    fi
+  done
+}
+
+# Prints the runtime state of one role.
+component_state() {
+  local name=amneziageo-$1 state
+  case $2 in
     package)
-      updates_package "$1" || return 1
-      if [ "$(updates_state)" = running ]; then
-        wait_updates
+      if [ "$1" = updates ]; then
+        name=$updates_unit
+      fi
+      if systemctl is-active --quiet "$name"; then
+        printf running
+      else
+        printf stopped
       fi
       ;;
-    docker) updates_container "$1" && wait_updates ;;
+    docker)
+      state=$(docker inspect -f '{{.State.Status}}' "$name" 2> /dev/null) || state=
+      case $state in
+        running) printf running ;;
+        created | exited | dead) printf stopped ;;
+        *) printf unknown ;;
+      esac
+      ;;
+    local) component_local_state "$1" ;;
+    none) printf 'not installed' ;;
+  esac
+}
+
+# Locates the subscription listener of a previous installation.
+component_service_name() {
+  if [ "$1" = subscriptions ] && [ "$(managed_component_kind subscriptions)" = none ] &&
+      [ "$(component_kind configs)" != none ]; then
+    printf configs
+  else
+    printf '%s' "$1"
+  fi
+}
+
+# Prints installation and runtime state of one role.
+component_status() {
+  local component backend name installed=true autostart=false policy
+  component=$(component_service_name "$1")
+  name=amneziageo-$component
+  backend=$(managed_component_kind "$component")
+  if [ "$component" = updates ] && [ "$backend" != local ]; then
+    updates_component_status
+    return
+  fi
+
+  case $backend in
+    package)
+      if systemctl is-enabled --quiet "$name" 2> /dev/null; then
+        autostart=true
+      fi
+      ;;
+    docker)
+      policy=$(docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' "$name" 2> /dev/null) ||
+        policy=$(sed -n 's/^AMNEZIAGEO_COMPONENT_RESTART=//p' "/opt/$name/.env" 2> /dev/null | tail -1)
+      if [ -n "$policy" ] && [ "$policy" != no ]; then
+        autostart=true
+      fi
+      ;;
+    none) installed=false ;;
+  esac
+
+  printf '{"installed":%s,"kind":"%s","state":"%s","autostart":%s}\n' \
+    "$installed" "$backend" "$(component_state "$component" "$backend")" "$autostart"
+}
+
+# Reads the role catalog and controls standalone roles.
+components_main() {
+  local action=${1:-} component=${2:-}
+  if [ "$#" -eq 2 ] && [ "$action" = status ] && [ "$component" = --json ]; then
+    printf '{"updates":%s,"subscriptions":%s,"configs":%s,"amnezia":%s,"proxy":%s}\n' \
+      "$(component_status updates)" "$(component_status subscriptions)" "$(component_status configs)" "$(component_status amnezia)" "$(component_status proxy)"
+    return
+  fi
+
+  if [ "$#" -ne 2 ]; then
+    usage
+    return 1
+  fi
+
+  case $action:$component in
+    start:updates | stop:updates | start:subscriptions | stop:subscriptions | start:configs | stop:configs | start:proxy | stop:proxy) ;;
+    *) usage; return 1 ;;
+  esac
+
+  component=$(component_service_name "$component")
+  if [ "$(managed_component_kind "$component")" = local ]; then
+    bad "manage the $component component in the panel settings"
+    return 1
+  fi
+
+  case $action:$component in
+    start:updates) updates_start ;;
+    stop:updates) updates_stop ;;
+    *) component_service "$action" "$component" ;;
+  esac
+}
+
+# Starts or stops one standalone service.
+component_service() (
+  local action=$1 component=$2 name=amneziageo-$2 project
+  install -d -m 700 /run/amneziageo-components || return 1
+  exec 9>"/run/amneziageo-components/$component.lock" || return 1
+  flock 9 || return 1
+  case $(component_kind "$component") in
+    package) systemctl "$action" "$name" 9>&- ;;
+    docker)
+      project=/opt/$name
+      (
+        cd "$project" || exit 1
+        unset AMNEZIAGEO_COMPONENT_IMAGE AMNEZIAGEO_COMPONENT_RESTART
+        case $action in
+          start) docker compose --env-file .env -f compose.yaml -p "$name" up -d --wait --wait-timeout 60 "$component" ;;
+          stop) docker compose --env-file .env -f compose.yaml -p "$name" stop "$component" ;;
+        esac
+      )
+      ;;
+    *) bad "the $component component is not installed"; return 1 ;;
+  esac
+)
+
+# Orders and validates the selected roles.
+component_selection() {
+  local input=$1 item option
+  local -a parts
+  local -A selected=() seen_roles=()
+
+  if [ "$input" = all ]; then
+    printf '%s\n' amnezia updates subscriptions proxy
+    return
+  fi
+
+  if [[ ! $input =~ ^[a-z]+(,[a-z]+)*$ ]]; then
+    bad "enter amnezia, updates, subscriptions, proxy or a comma-separated selection"
+    return 1
+  fi
+
+  IFS=, read -r -a parts <<< "$input"
+  for item in "${parts[@]}"; do
+    if [ -n "${seen_roles[$item]+set}" ]; then
+      bad "the $item component was selected twice"
+      return 1
+    fi
+    seen_roles[$item]=1
+    case $item in
+      amnezia | updates | subscriptions | proxy) ;;
+      configs) item=subscriptions ;;
+      *) bad "unknown component: $item"; return 1 ;;
+    esac
+
+    selected[$item]=1
+  done
+
+  for option in amnezia updates subscriptions proxy; do
+    if [ -n "${selected[$option]+set}" ]; then
+      printf '%s\n' "$option"
+    fi
+  done
+}
+
+# Reads the verified manifest entries for the selected roles.
+component_artifacts() {
+  python3 - "$@" <<'PYTHON'
+import json
+import re
+import sys
+
+path, mode, version, arch, *components = sys.argv[1:]
+if not re.fullmatch(r"[0-9]+(?:\.[0-9]+){3}", version):
+    sys.exit("invalid component release version")
+
+def digest(value):
+    return isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value)
+
+try:
+    with open(path, encoding="utf-8") as file:
+        manifest = json.load(file)
+
+    if mode in ("docker", "test-docker") and any(role != "updates" for role in components):
+        helper = manifest["componentsInstaller"]
+        if helper["name"] != "components-docker.sh" or not digest(helper["sha256"]):
+            sys.exit("invalid Docker installer in the component release")
+        print("installer", helper["name"], helper["sha256"])
+
+    for role in components:
+        product = "server" if role == "proxy" else role
+        entry = manifest if role == "proxy" else manifest[role]
+        if mode in ("package", "test-docker"):
+            extension = "docker.tar.gz" if mode == "test-docker" else "tar.gz"
+            packages = "dockerPackages" if mode == "test-docker" else "packages"
+            filename = f"amneziageo-{product}-{version}-linux-{arch}.{extension}"
+            matches = [item for item in entry[packages] if item["name"] == filename and item["arch"] == arch]
+            if len(matches) != 1 or not digest(matches[0]["sha256"]):
+                sys.exit(f"invalid {role} package in the component release")
+            print(role, filename, matches[0]["sha256"])
+        else:
+            image = entry["image"]
+            pattern = f"ghcr\\.io/ytreeeeeeeeeeee/amneziageo-{product}@sha256:[a-f0-9]{{64}}"
+            if not isinstance(image, str) or not re.fullmatch(pattern, image):
+                sys.exit(f"invalid {role} image in the component release")
+            print(role, image, "-")
+except (KeyError, TypeError, ValueError):
+    sys.exit("the signed release does not provide the selected components in this installation mode")
+PYTHON
+}
+
+# Downloads and verifies a release asset.
+component_fetch() {
+  local tag=$1 file=$2 hash=$3 work=$4
+  fetch "$tag" "$file" "$work" || return 1
+  if ! printf '%s  %s\n' "$hash" "$work/$file" | sha256sum --check --status; then
+    bad "$file does not match the manifest of $tag"
+    return 1
+  fi
+}
+
+# Installs the management command.
+install_component_menu() {
+  if [ -f "$self" ] && grep -qs '^panel_components() {' "$self"; then
+    return 0
+  fi
+
+  local next
+  next=$(mktemp "$self.XXXXXX") || return 1
+  if ! install -m 755 "$installer_source" "$next" || ! mv -fT "$next" "$self"; then
+    rm -f -- "$next"
+    return 1
+  fi
+}
+
+# Installs a fresh updates role with its existing package or compose layout.
+install_component_updates() {
+  local mode=$1 artifact=$2 version=$3 channel=$4 result
+  if [ ! -f "$updates_env" ]; then
+    settle_updates "$(free_port 8445 tcp)" || return 1
+  fi
+
+  if [ "$mode" = package ]; then
+    install_updates_archive "$artifact" || return 1
+  else
+    mkdir -p "$updates_dir" || return 1
+    if [ -f "$updates_dir/.env" ]; then
+      bad "$updates_dir/.env exists without a compose project"
+      return 1
+    fi
+
+    result=0
+    printf 'AMNEZIAGEO_UPDATES_TAG=%s\n' "$version" > "$updates_dir/.env" &&
+      write_updates_compose "$artifact" &&
+      ucompose create || result=$?
+    if [ "$result" -ne 0 ]; then
+      if [ -z "$(ucompose ps -aq updates 2> /dev/null)" ]; then
+        rm -f -- "$updates_dir/compose.yaml" "$updates_dir/.env"
+      fi
+      return "$result"
+    fi
+  fi
+
+  printf '%s\n' "$channel" > "$updates_etc/channel"
+}
+
+# Prepares all artifacts and installs missing roles.
+components_apply() (
+  local mode=$1 channel=$2 work found tag version items component artifact hash selection
+  local -A artifacts=()
+  shift 2
+
+  work=$(mktemp -d) || return 1
+  trap 'rm -rf -- "$work"' EXIT
+  found=$(manifest "$channel" "$work") || return 1
+  tag=${found%% *}
+  version=${found#* }
+  selection=$mode
+  if [ "$mode:$channel" = docker:test ]; then
+    selection=test-docker
+  fi
+  items=$(component_artifacts "$work/update.json" "$selection" "$version" "$(release_arch)" "$@") || return 1
+  while read -r component artifact hash; do
+    if [ "$component" = installer ]; then
+      component_fetch "$tag" "$artifact" "$hash" "$work" || return 1
+      bash -n "$work/$artifact" || return 1
+    elif [ "$mode" = package ]; then
+      component_fetch "$tag" "$artifact" "$hash" "$work" || return 1
+      tar --no-same-owner -xzf "$work/$artifact" -C "$work" || return 1
+      artifact=$work/amneziageo-$component
+      if [ "$component" = proxy ]; then artifact=$work/amneziageo-server; fi
+      if [ ! -f "$artifact/install.sh" ] || ! bash -n "$artifact/install.sh"; then
+        bad "the $component package has no usable installer"
+        return 1
+      fi
+    elif [ "$selection" = test-docker ]; then
+      component_fetch "$tag" "$artifact" "$hash" "$work" || return 1
+      docker load -i "$work/$artifact" || return 1
+      artifact=amneziageo-$component-test:$version
+      if [ "$component" = proxy ]; then artifact=amneziageo-server-test:$version; fi
+      docker image inspect "$artifact" > /dev/null 2>&1 || return 1
+      if [ "$component" = updates ]; then
+        docker tag "$artifact" "$updates_image:$version" || return 1
+        artifact="$updates_image:"'${AMNEZIAGEO_UPDATES_TAG:-latest}'
+      fi
+    elif ! docker image inspect "$artifact" > /dev/null 2>&1; then
+      docker pull "$artifact" || return 1
+    fi
+
+    artifacts[$component]=$artifact
+  done <<< "$items"
+
+  if [ -n "${artifacts[installer]:-}" ]; then
+    # shellcheck disable=SC1090
+    . "$work/${artifacts[installer]}" || return 1
+  fi
+
+  install_component_menu || return 1
+  for component in "$@"; do
+    artifact=${artifacts[$component]}
+    if [ "$component" = updates ]; then
+      install_component_updates "$mode" "$artifact" "$version" "$channel" || return 1
+    elif [ "$mode:$component" = package:proxy ]; then
+      bash "$artifact/install.sh" --proxy-only || return 1
+    elif [ "$mode" = package ]; then
+      AMNEZIAGEO_COMPONENT_PORT=$(free_port 2096 tcp) bash "$artifact/install.sh" "$component" || return 1
+    else
+      AMNEZIAGEO_COMPONENT_PORT=$(free_port 2096 tcp) component_docker_install "$component" "$artifact" || return 1
+    fi
+
+    good "installed $component ($mode)"
+  done
+)
+
+# Installs the requested standalone roles.
+install_components() {
+  local selected component backend program
+  local -a pending=()
+  if [ "$(kind)" = container ]; then
+    bad "run component installation on the Docker host"
+    return 1
+  fi
+  answer components "Components (amnezia,updates,subscriptions,proxy or all)" ""
+  selected=$(component_selection "${given[components]}") || return 1
+  if grep -qx amnezia <<< "$selected" && [ "$(kind)" = none ]; then
+    given[components]=${selected//$'\n'/,}
+    given[role]=panel
+    install_panel
+    return
+  fi
+  if [ -n "${given[restore]:-}" ]; then
+    bad "a panel backup can only be restored with the panel installation"
+    return 1
+  fi
+  answer kind "Install as (package or docker)" package
+  case ${given[kind]} in
+    1 | package) given[kind]=package ;;
+    2 | docker) given[kind]=docker ;;
+    *) bad "choose package or docker"; return 1 ;;
+  esac
+
+  while read -r component; do
+    if [ "$component" = amnezia ]; then
+      backend=$(kind)
+    else
+      if [ "$component" = subscriptions ] && [[ ,${given[components]}, = *,configs,* ]] &&
+          [ "$(component_kind configs)" != none ]; then
+        component=configs
+      fi
+      backend=$(managed_component_kind "$(component_service_name "$component")")
+    fi
+    if [ "$backend" = local ]; then
+      say "$component is already installed in the panel"
+    elif [ "$backend" = none ]; then
+      pending+=("$component")
+    elif [ "$backend" = "${given[kind]}" ]; then
+      if [ "$component" = configs ]; then
+        pending+=(configs)
+      else
+        say "$component is already installed ($backend)"
+      fi
+    else
+      bad "$component is already installed as $backend"
+      return 1
+    fi
+  done <<< "$selected"
+
+  if [ "${#pending[@]}" -eq 0 ]; then
+    return 0
+  fi
+
+  ask_license components || return 1
+  answer channel "Release channel (stable, beta or test)" stable
+  case ${given[channel]} in
+    1 | stable) given[channel]=stable ;;
+    2 | test) given[channel]=test ;;
+    3 | beta) given[channel]=beta ;;
+    *) bad "choose stable, beta or test"; return 1 ;;
+  esac
+
+  say "Components to install (${given[kind]}): ${pending[*]}"
+  answer_yes go "Go on?" yes || return 0
+  if [ -z "$(release_arch)" ]; then
+    bad "there are no releases for $(uname -m)"
+    return 1
+  fi
+
+  for program in curl openssl python3 sha256sum tar; do
+    if ! command -v "$program" > /dev/null 2>&1; then
+      bad "install $program and run the installer again"
+      return 1
+    fi
+  done
+
+  if [ "${given[kind]}" = docker ]; then
+    need_docker
+  fi
+
+  components_apply "${given[kind]}" "${given[channel]}" "${pending[@]}" || return 1
+  say "Run amneziageo-server components status --json to view the installed roles."
+  installation_complete=1
+}
+
+# Items 2 and 3: moves the client updates server to the newest release of its channel, of the beta channel for a beta.
+updates_update() {
+  local state
+  state=$(updates_state)
+  case $(updates_kind) in
+    package) updates_package "$1" || return 1 ;;
+    docker) updates_container "$1" || return 1 ;;
     *)
       bad "the client updates server is not on this host"
       return 1
       ;;
   esac
+
+  if [ "$state" = running ]; then
+    wait_updates
+  fi
 }
 
 # Item 4: goes back to the release before the current one.
 updates_rollback() {
-  local current previous
+  local current previous state
   need_updates || return 1
   if [ "$(updates_kind)" = package ]; then
     if [ ! -L "$updates_dir/previous" ]; then
@@ -5278,8 +7024,12 @@ updates_rollback() {
   fi
 
   confirm "Go back from $current to $previous?" || return 0
-  printf 'AMNEZIAGEO_UPDATES_TAG=%s\n' "$previous" > "$updates_dir/.env"
-  ucompose up -d > /dev/null && wait_updates
+  printf 'AMNEZIAGEO_UPDATES_TAG=%s\n' "$previous" > "$updates_dir/.env" || return 1
+  state=$(updates_state)
+  apply_updates_container > /dev/null || return 1
+  if [ "$state" = running ]; then
+    wait_updates
+  fi
 }
 
 # Item 5: takes the client updates server off the host, its releases, token and settings too when asked.
@@ -5312,10 +7062,11 @@ updates_uninstall() {
     say "the releases stay in $updates_data, the token and the settings in $updates_etc"
   fi
 
-  drop_shortcuts
-  rm -f "$self"
+  if [ "$(kind)" = none ] && ! has_standalone_components && [ -z "$(panel_instances)" ]; then
+    drop_shortcuts
+    rm -f "$self"
+  fi
   good "the client updates server is off the host"
-  exit 0
 }
 
 # Item 6: gives the client updates server a new token and prints it once.
@@ -5326,7 +7077,7 @@ updates_new_token() {
     umask 077
     openssl rand -hex 24 > "$updates_etc/token"
   ) || return 1
-  updates_restart > /dev/null || return 1
+  apply_updates_settings > /dev/null || return 1
   say "the new token, shown once: $(cat "$updates_etc/token")"
 }
 
@@ -5337,7 +7088,7 @@ updates_new_path() {
     umask 077
     fresh_path > "$updates_etc/web-path"
   ) || return 1
-  updates_restart > /dev/null || return 1
+  apply_updates_settings > /dev/null || return 1
   good "the web interface: $(updates_window)"
 }
 
@@ -5367,7 +7118,7 @@ updates_change_port() {
     write_updates_compose
   fi
 
-  updates_restart || return 1
+  apply_updates_settings || return 1
   if ufw_active && ! ufw_lets "$port/tcp" && agree "Open TCP port $port in ufw?"; then
     ufw allow "$port/tcp" > /dev/null
   fi
@@ -5410,7 +7161,6 @@ updates_view() {
 updates_check() {
   local port name
   need_updates || return 1
-  port=$(updates_port)
   step "the client updates server"
   if [ "$(updates_kind)" = package ]; then
     systemctl status "$updates_unit" --no-pager -n 0 2> /dev/null | head -4
@@ -5418,6 +7168,12 @@ updates_check() {
     docker ps -a --filter name='^amneziageo-updates$' --format '{{.Names}}  {{.Status}}  {{.Image}}'
   fi
 
+  if [ "$(updates_state)" != running ]; then
+    updates_status_block
+    return
+  fi
+
+  port=$(updates_port)
   if curl -fsk --max-time 5 -o /dev/null "https://127.0.0.1:$port/health"; then
     good "answers on TCP $port, version $(updates_version)"
   else
@@ -5484,17 +7240,21 @@ updates_logs_menu() {
 
 # Items 15 and 16: lets the client updates server start with the host or not.
 updates_autostart() {
+  local policy=no
   need_updates || return 1
   if [ "$(updates_kind)" = package ]; then
     if [ "$1" = on ]; then
-      systemctl enable "$updates_unit" 2> /dev/null
+      systemctl enable "$updates_unit" 2> /dev/null || return 1
     else
-      systemctl disable "$updates_unit" 2> /dev/null
+      systemctl disable "$updates_unit" 2> /dev/null || return 1
     fi
-  elif [ "$1" = on ]; then
-    docker update --restart unless-stopped amneziageo-updates > /dev/null
   else
-    docker update --restart no amneziageo-updates > /dev/null
+    if [ "$1" = on ]; then
+      policy=unless-stopped
+    fi
+
+    docker update --restart "$policy" amneziageo-updates > /dev/null || return 1
+    sed -i "s/^    restart: .*/    restart: \"$policy\"/" "$updates_dir/compose.yaml" || return 1
   fi
 
   good "autostart $(updates_autostart_state)"
@@ -5514,7 +7274,7 @@ updates_use_certificate() {
     write_updates_compose
   fi
 
-  updates_restart || return 1
+  apply_updates_settings || return 1
   good "the releases: $(updates_address)"
   good "the web interface: $(updates_window)"
 }
@@ -5626,16 +7386,58 @@ updates_firewall_menu() {
   done
 }
 
-# Draws the menu of the client updates server and runs the item chosen until the menu is left.
+# Configures GitHub release defaults.
+github_defaults() {
+  local dir=$1 mode=${2:-show} url=${3:-} channel=${4:-} sync=${5:-} file tmp slug
+  local -a current=(https://github.com/ytreeeeeeeeeeee/amneziageo stable auto)
+  file=$dir/github-defaults
+  if [ -f "$file" ]; then
+    mapfile -t current < "$file"
+  fi
+  case $mode in
+    show) printf '%s\n' "${current[@]}"; return ;;
+    menu)
+      printf '%s\n' "${current[@]}"
+      url=$(ask "GitHub repository URL (empty to cancel):") || return
+      [ -n "$url" ] || return 0
+      channel=$(ask "Channel (stable/beta/both):") || return
+      sync=$(ask "Synchronization (auto/manual):") || return
+      ;;
+    set) ;;
+    *) return 1 ;;
+  esac
+  url=${url,,}
+  url=${url%/}
+  url=${url%.git}
+  slug=${url##*/}
+  if [[ ! $url =~ ^https://github[.]com/([a-z0-9-]{1,39})/([a-z0-9._-]{1,100})$ ||
+        ! ${BASH_REMATCH[1]} =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ||
+        $slug = . || $slug = .. || $slug = *.git ||
+        ! $channel =~ ^(stable|beta|both)$ || ! $sync =~ ^(auto|manual)$ ]]; then
+    bad "Expected a GitHub repository URL, stable/beta/both and auto/manual"
+    return 1
+  fi
+  tmp=$(mktemp "$dir/.github-defaults.XXXXXX") || return 1
+  if ! printf '%s\n' "$url" "$channel" "$sync" > "$tmp" || ! chmod 644 "$tmp" || ! mv -fT "$tmp" "$file"; then
+    rm -f "$tmp"
+    return 1
+  fi
+  good "Saved GitHub defaults"
+}
+
 updates_main_menu() {
-  local choice hold
+  local choice hold back=${1:-}
   while true; do
     printf '\n%s\n' '╔───────────────────────────────────────────────╗'
     row "AmneziaGeo Client Updates Server"
     rule
-    entry 0 "Exit Script"
+    if [ "$back" = back ]; then
+      entry 0 "Back"
+    else
+      entry 0 "Exit Script"
+    fi
     rule
-    entry 1 "Install"
+    entry 1 "Install or update"
     entry 2 "Update"
     entry 3 "Update Beta"
     entry 4 "Roll Back"
@@ -5657,17 +7459,23 @@ updates_main_menu() {
     rule
     entry 17 "SSL Certificate Management"
     entry 18 "Firewall Management"
+    entry 19 "GitHub release defaults"
     printf '%s\n' '╚───────────────────────────────────────────────╝'
     reading updates_status_block
-    choice=$(ask "Choose [0-18]:") || exit 0
+    choice=$(ask "Choose [0-19]:") || return 0
     hold=1
     case $choice in
-      0) exit 0 ;;
-      1) install_host ;;
+      0) return 0 ;;
+      1) menu_install ;;
       2) updates_update "$(updates_channel)" ;;
-      3) updates_update test ;;
+      3) updates_update beta ;;
       4) updates_rollback ;;
-      5) updates_uninstall ;;
+      5)
+        updates_uninstall
+        if [ "$(updates_kind)" = none ]; then
+          return 0
+        fi
+        ;;
       6) updates_new_token ;;
       7) updates_new_path ;;
       8) updates_change_port ;;
@@ -5681,6 +7489,7 @@ updates_main_menu() {
       16) updates_autostart off ;;
       17) updates_ssl_menu && hold= ;;
       18) updates_firewall_menu && hold= ;;
+      19) github_defaults "$updates_data" menu ;;
       "") hold= ;;
       *) bad "there is no item $choice" ;;
     esac
@@ -5716,7 +7525,7 @@ updates_main() {
     update)
       case ${2:-} in
         "") updates_update "$(updates_channel)" ;;
-        beta) updates_update test ;;
+        beta | test) updates_update "$2" ;;
         *)
           usage
           return 1
@@ -5748,34 +7557,118 @@ updates_main() {
   esac
 }
 
-# Takes the container of the client updates server off a host of the panel, leaving its releases and its token.
-updates_remove() {
-  agree "Take the service off this host? Its releases in $updates_data stay." || return 1
-  ucompose down > /dev/null 2>&1
-  rm -rf "$updates_dir"
-  good "the service is off; the releases stay in $updates_data, the token in $updates_etc"
+# Prints the menu label of a role.
+component_title() {
+  case $1 in
+    updates) printf 'Client Updates Service' ;;
+    subscriptions) printf 'Subscriptions Server' ;;
+    configs) printf 'Legacy Subscriptions' ;;
+    proxy) printf 'Proxy Server' ;;
+  esac
 }
 
-# Item 30 of the panel: the client updates server put on beside the panel by this item before, while it stays.
-updates_menu() {
-  local choice
-  host_only "the service of the client releases" || return 1
-  need_updates || return 1
+# Draws an installed role with its runtime state.
+component_entry() {
+  local index=$1 component=$2 backend=$3
+  if [ "$backend" != none ]; then
+    entry "$index" "$(component_title "$component") ($(component_state "$component" "$backend"))"
+  fi
+}
+
+# Displays the log of one role.
+component_logs() {
+  local name=amneziageo-$1
+  case $2 in
+    package) journalctl -u "$name" -n 100 --no-pager ;;
+    docker) docker logs --tail 100 "$name" ;;
+  esac
+}
+
+# Manages an installed role.
+component_management_menu() {
+  local component=$1 backend choice
+  backend=$(managed_component_kind "$component")
+  if [ "$backend" = local ]; then
+    step "$(component_title "$component")"
+    say "state: $(component_local_state "$component"), local"
+    say "settings: the panel"
+    if [ "$component" = updates ]; then
+      say "  1. GitHub release defaults"
+      choice=$(ask "Choose [0 to go back]:") || return 0
+      if [ "$choice" = 1 ]; then
+        github_defaults "$(data_dir)" menu
+      fi
+    fi
+    pause
+    return
+  fi
+  if [ "$component" = updates ]; then
+    host_only "the service of the client releases" || return 1
+    need_updates || return 1
+    updates_main_menu back
+    return
+  fi
+
   while true; do
-    step "Client Updates Service"
-    say "state: $(updates_state), port $(updates_port)"
-    say "  1. Update the service"
-    say "  2. New token"
-    say "  3. Logs of the service"
-    say "  4. Remove the service"
+    backend=$(component_kind "$component")
+    if [ "$backend" = none ]; then
+      bad "the $component component is not installed"
+      return 1
+    fi
+
+    step "$(component_title "$component")"
+    say "state: $(component_state "$component" "$backend"), $backend"
+    say "  1. Start"
+    say "  2. Stop"
+    say "  3. Logs"
     say "  0. Back"
     choice=$(ask "Choose:") || return 0
     case $choice in
-      1) updates_update "$(updates_channel)" ;;
-      2) updates_new_token ;;
-      3) ucompose logs --tail 100 -f ;;
-      4) updates_remove && return 0 ;;
+      1) component_service start "$component" ;;
+      2) component_service stop "$component" ;;
+      3) component_logs "$component" "$backend" ;;
       0 | "") return 0 ;;
+      *) bad "there is no item $choice" ;;
+    esac
+    pause
+  done
+}
+
+# Draws the menu of a host with standalone components.
+standalone_menu() {
+  local choice updates subscriptions configs proxy
+  while true; do
+    updates=$(component_kind updates)
+    subscriptions=$(component_kind subscriptions)
+    configs=$(component_kind configs)
+    proxy=$(component_kind proxy)
+
+    printf '\n%s\n' '╔───────────────────────────────────────────────╗'
+    row "AmneziaGeo Server Components"
+    rule
+    entry 0 "Exit Script"
+    entry 1 "Install"
+    component_entry 2 updates "$updates"
+    component_entry 3 subscriptions "$subscriptions"
+    component_entry 4 configs "$configs"
+    component_entry 5 proxy "$proxy"
+    printf '%s\n' '╚───────────────────────────────────────────────╝'
+    choice=$(ask "Choose:") || return 0
+    case $choice in
+      0) return 0 ;;
+      1)
+        menu_install
+        pause
+        if [ "$(kind)" != none ]; then
+          menu
+          return
+        fi
+        ;;
+      2) component_management_menu updates ;;
+      3) component_management_menu subscriptions ;;
+      4) component_management_menu configs ;;
+      5) component_management_menu proxy ;;
+      "") ;;
       *) bad "there is no item $choice" ;;
     esac
   done
@@ -5833,19 +7726,19 @@ status_block() {
 
 # Draws the menu and runs the item chosen until the menu is left.
 menu() {
-  local choice hold last
+  local choice hold updates subscriptions configs proxy
   while true; do
-    last=29
-    if [ "$(updates_kind)" != none ]; then
-      last=30
-    fi
+    updates=$(managed_component_kind updates)
+    subscriptions=$(managed_component_kind subscriptions)
+    configs=$(managed_component_kind configs)
+    proxy=$(managed_component_kind proxy)
 
     printf '\n%s\n' '╔───────────────────────────────────────────────╗'
     row "AmneziaGeo Server Management"
     rule
     entry 0 "Exit Script"
     rule
-    entry 1 "Install"
+    entry 1 "Install or update"
     entry 2 "Update"
     entry 3 "Update Beta"
     entry 4 "Roll Back"
@@ -5880,18 +7773,21 @@ menu() {
     rule
     entry 28 "Update Geo Files"
     entry 29 "DNS for Clients"
-    if [ "$last" = 30 ]; then
+    if [ "$updates" != none ] || [ "$subscriptions" != none ] || [ "$configs" != none ] || [ "$proxy" != none ]; then
       rule
-      entry 30 "Client Updates Service"
+      component_entry 30 updates "$updates"
+      component_entry 31 subscriptions "$subscriptions"
+      component_entry 32 configs "$configs"
+      component_entry 33 proxy "$proxy"
     fi
 
     printf '%s\n' '╚───────────────────────────────────────────────╝'
     reading status_block
-    choice=$(ask "Choose [0-$last]:") || exit 0
+    choice=$(ask "Choose:") || exit 0
     hold=1
     case $choice in
       0) exit 0 ;;
-      1) install_host ;;
+      1) menu_install ;;
       2) update_panel ;;
       3) update_panel beta ;;
       4) rollback_panel ;;
@@ -5920,13 +7816,10 @@ menu() {
       27) bbr_item ;;
       28) need_panel && cli geo update ;;
       29) resolver_item ;;
-      30)
-        if [ "$last" = 30 ]; then
-          updates_menu && hold=
-        else
-          bad "there is no item $choice"
-        fi
-        ;;
+      30) component_management_menu updates && hold= ;;
+      31) component_management_menu subscriptions && hold= ;;
+      32) component_management_menu configs && hold= ;;
+      33) component_management_menu proxy && hold= ;;
       "") hold= ;;
       *) bad "there is no item $choice" ;;
     esac
@@ -5943,15 +7836,23 @@ usage() {
 usage:
   amneziageo-server                    open the menu
   amneziageo-server install [--restore <file>] [--answers <file>] [--resume]
-                                       ask what goes on the host, the panel or the client updates
-                                       server alone, look the host over, ask what it needs and put
-                                       it on, the panel on a backup downloaded from a panel, with
-                                       answers of a file
+                                       install full or selected components; read saved answers
+                                       on a host with a panel, update one or add an isolated Docker panel
+  amneziageo-server components status --json
+                                       read installation and runtime state of all roles
+  amneziageo-server components start | stop <updates|subscriptions|proxy>
+                                       start or stop one standalone role
   amneziageo-server install --resume   continue the unfinished installation with its saved answers
   amneziageo-server restore <file>     put a backup downloaded from a panel in place of the database
-  amneziageo-server update [beta]      move the panel to the newest release, of the test channel for beta
+  amneziageo-server update [beta]      move the panel to the newest release, of the beta channel for beta
   amneziageo-server rollback           go back to the release before
   amneziageo-server uninstall          take the panel off this host
+  amneziageo-server boot-check         inspect the next GRUB boot and AmneziaWG
+  amneziageo-server boot-repair        review and confirm a repair without rebooting
+  amneziageo-server boot-guard enable|disable
+                                       keep a working kernel when the default is incomplete
+  amneziageo-server module-updates source|enable|disable|run
+                                       manage the Amnezia PPA and DKMS updates
   amneziageo-server settings           what the panel answers under
   amneziageo-server start | stop | restart | status
   amneziageo-server log                follow the log of the panel
@@ -5959,13 +7860,18 @@ usage:
   amneziageo-server bbr [on | off]     BBR with the fq queue for TCP
   amneziageo-server dns [on | off]     the resolver of the clients: on runs it whenever the routing needs it
   amneziageo-server dns open           let the clients of the endpoints reach the resolver through ufw
-  amneziageo-server updates            the client updates server item 30 put on beside the panel
+  amneziageo-server updates            open the installed client updates server menu
+  amneziageo-server updates status --json
+                                       read the state of the standalone updates component
+  amneziageo-server updates defaults [show | set URL stable|beta|both auto|manual]
   amneziageo-server <command>          a command of the utility: user, role, token, panel, endpoint,
                                        import, device, family, geo, dns, init, login, whoami, update status
 
-on a host of the client updates server alone:
-  amneziageo-server                    open its menu
-  amneziageo-server update [beta]      move it to the newest release, of the test channel for beta
+on a host with standalone components and no panel:
+  amneziageo-server                    open the installed components menu
+
+on a host of the client updates server without a panel:
+  amneziageo-server update [beta|test] move it to the newest release of the chosen channel
   amneziageo-server rollback | uninstall | settings
   amneziageo-server start | stop | restart | status | log | enable | disable
   amneziageo-server token              give it a new token
@@ -5982,17 +7888,50 @@ main() {
       ;;
   esac
 
+  if [ "${1:-}" = boot-check ]; then
+    host_boot check
+    return
+  fi
   need_root
+  case ${1:-} in
+    boot-repair) shift; host_boot repair "$@"; return ;;
+    boot-guard) boot_guard "${2:-}"; return ;;
+    module-updates) module_updates "${2:-}"; return ;;
+  esac
+  if [ "$#" -eq 3 ] && [ "$1" = updates ] && [ "$2" = status ] && [ "$3" = --json ]; then
+    updates_component_status
+    return
+  fi
+
   locate_compose
-  if [ "${1:-}" != install ] && [ "$(role)" = updates ]; then
+  if [ "${1:-}" = updates ] && [ "${2:-}" = defaults ]; then
+    shift 2
+    if [ "$(managed_component_kind updates)" = local ] || [ "$(updates_kind)" = none ]; then
+      github_defaults "$(data_dir)" "$@"
+    else
+      github_defaults "$updates_data" "$@"
+    fi
+    return
+  fi
+  if [ "${1:-}" = components ]; then
+    shift
+    components_main "$@"
+    return
+  fi
+
+  if [ -n "${1:-}" ] && [ "$1" != install ] && [ "$1" != updates ] && [ "$(role)" = updates ]; then
     updates_main "$@"
     return
   fi
 
   case ${1:-} in
     "")
-      follow_release
-      menu
+      if [ "$(kind)" = none ]; then
+        standalone_menu
+      else
+        follow_release
+        menu
+      fi
       ;;
     install)
       shift
@@ -6057,7 +7996,7 @@ main() {
         *) cli_in "$@" ;;
       esac
       ;;
-    updates) updates_menu ;;
+    updates) component_management_menu updates ;;
     *) cli_in "$@" ;;
   esac
 }

@@ -1,5 +1,6 @@
 using System.Net.Sockets;
 using AmneziaGeo.Server.Api.Auth;
+using AmneziaGeo.Server.Api.Status;
 using AmneziaGeo.Server.Api.Proxies;
 using AmneziaGeo.Server.Api.Configs;
 using AmneziaGeo.Server.Api.Dns;
@@ -34,15 +35,15 @@ public static class OutboundEndpoints
             var proxies = await store.ForOutboundAsync(host, port, ct).ConfigureAwait(false);
             return Results.Ok(proxies.Select(one => new { one.Id, one.Name, one.Host, one.Port, one.AllowAnonymous }));
         });
-        writing.MapPost("/cps/quic", ConfigEndpoints.QuicProfile);
-        writing.MapPost("/", AddAsync).AddEndpointFilter<UdpChangesFilter>();
-        writing.MapPut("/{id:long}", ChangeAsync).AddEndpointFilter<UdpChangesFilter>();
-        writing.MapPost("/{id:long}/switch", SwitchAsync);
+        writing.MapPost("/cps/{profile}", ConfigEndpoints.SignatureProfile);
+        writing.MapPost("/", AddAsync).AddEndpointFilter<UdpChangesFilter>().Recheck(ServiceChanges.Routing);
+        writing.MapPut("/{id:long}", ChangeAsync).AddEndpointFilter<UdpChangesFilter>().Recheck(ServiceChanges.Routing);
+        writing.MapPost("/{id:long}/switch", SwitchAsync).Recheck(ServiceChanges.Routing);
         writing.MapPost("/{id:long}/move", MoveAsync);
-        writing.MapPost("/{id:long}/apply", ApplyAsync);
-        writing.MapPost("/{id:long}/probe", ProbeAsync);
-        writing.MapPost("/apply", SyncAsync);
-        writing.MapDelete("/{id:long}", RemoveAsync);
+        writing.MapPost("/{id:long}/apply", ApplyAsync).Recheck(ServiceChanges.Routing);
+        writing.MapPost("/{id:long}/probe", ProbeAsync).Recheck(ServiceChanges.Routing);
+        writing.MapPost("/apply", SyncAsync).Recheck(ServiceChanges.Routing);
+        writing.MapDelete("/{id:long}", RemoveAsync).Recheck(ServiceChanges.Routing);
 
         return routes;
     }
@@ -394,8 +395,11 @@ public static class OutboundEndpoints
 
     private static bool Secrets(HttpContext context) => context.Caller()?.Holds(Scopes.ManageRouting) == true;
 
-    private static IResult Explain(OutboundResult result) =>
-        Refuse(Status(result.Outcome), result.Code, result.Message);
+    private static IResult Explain(OutboundResult result) => result.AddressConflict is { } conflict
+        ? AddressRefusal(conflict) : Refuse(Status(result.Outcome), result.Code, result.Message);
+
+    internal static IResult AddressRefusal(TunnelAddressConflict conflict) =>
+        Results.Conflict(new { error = TunnelAddressConflict.Error, message = conflict.Describe(), conflict });
 
     private static int Status(OutboundOutcome outcome) => outcome switch
     {

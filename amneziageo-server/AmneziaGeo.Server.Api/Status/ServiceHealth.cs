@@ -1,9 +1,13 @@
 using System.Globalization;
+using System.Net;
 using System.Text.Json.Serialization;
+using AmneziaGeo.Server.Api.Components;
 using AmneziaGeo.Server.Api.Services;
+using AmneziaGeo.Server.Api.Web;
 using AmneziaGeo.Server.Awg.Config;
 using AmneziaGeo.Server.Core.Panel;
 using AmneziaGeo.Server.Core.Proxy;
+using AmneziaGeo.Server.Routing.Dns;
 using AmneziaGeo.Server.Routing.Firewall;
 
 namespace AmneziaGeo.Server.Api.Status;
@@ -26,7 +30,11 @@ public sealed record ServicePort(string Protocol, int Port)
 /// </summary>
 /// <param name="Code">What failed, as the panel names it.</param>
 /// <param name="Detail">What the host said about it, or the port it is about.</param>
-public sealed record ServiceFault(string Code, string Detail);
+public sealed record ServiceFault(string Code, string Detail)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public TunnelFirewallCheck? Firewall { get; init; }
+}
 
 /// <summary>
 /// Whether one service the server runs for its clients works.
@@ -81,10 +89,16 @@ public sealed record ServicesReport(DateTimeOffset? Checked, IReadOnlyList<Servi
     /// </summary>
     public static readonly ServicesReport None = new(null, []);
 
+    internal LocalRoles? Installation { get; init; }
+
     /// <summary>
     /// The port the panel answers on, zero before the first check.
     /// </summary>
     public int PanelPort { get; init; }
+
+    public string[] Checking { get; init; } = [];
+
+    public IReadOnlyList<DnsRouteFailure> DnsFailures { get; init; } = [];
 }
 
 /// <summary>
@@ -103,8 +117,7 @@ public sealed record FrontFacts(bool IsRunning, string Message, long Fell, bool 
 /// <param name="IsRunning">Whether it takes questions.</param>
 /// <param name="Port">The port it answers on.</param>
 /// <param name="Fault">Why it does not run.</param>
-/// <param name="Way">What is wrong with the way out its questions take.</param>
-public sealed record ResolverFacts(bool IsEnabled, bool IsRunning, int Port, string Fault, string Way);
+public sealed record ResolverFacts(bool IsEnabled, bool IsRunning, int Port, string Fault);
 
 /// <summary>
 /// What the file of a certificate says.
@@ -166,6 +179,8 @@ public sealed record ServiceFacts(
     public IReadOnlyList<ProxyFacts> Proxies { get; init; } = [];
 
     public bool TunnelRunning { get; init; } = true;
+
+    public ListenPlan? PanelListeners { get; init; }
 
     public IReadOnlyList<TunnelFirewallCheck> TunnelFirewall { get; init; } = [];
 }
@@ -258,11 +273,6 @@ public static class ServiceChecks
     /// The resolver does not run.
     /// </summary>
     public const string ResolverDown = "resolver-down";
-
-    /// <summary>
-    /// The way out of the resolver is broken.
-    /// </summary>
-    public const string ResolverWay = "resolver-way";
 
     /// <summary>
     /// The file of the certificate does not read.
@@ -484,10 +494,6 @@ public static class ServiceChecks
         {
             faults.Add(new ServiceFault(ResolverDown, resolver.Fault));
         }
-        else if (resolver.Way.Length > 0)
-        {
-            faults.Add(new ServiceFault(ResolverWay, resolver.Way));
-        }
 
         var notes = firewall.Where(check => check.Kind == "dns" && TunnelFirewall.NeedsAttention(check.State))
             .Select(TunnelFirewallNote).ToArray();
@@ -503,7 +509,7 @@ public static class ServiceChecks
         var detail = check.Kind == "dns"
             ? $"{check.Interface}, {check.Source} → {check.Destination}, {check.Protocol}/{check.Port}"
             : $"{check.Interface} → {check.Destination}, {check.Source}";
-        return new ServiceFault($"ufw-{check.Kind}-{mode}", detail);
+        return new ServiceFault($"ufw-{check.Kind}-{mode}", detail) { Firewall = check };
     }
 
     private static ServiceHealth OfProxy(ProxyFacts proxy, int panelPort, DateTimeOffset now) =>
@@ -535,15 +541,39 @@ public static class ServiceChecks
             faults.Add(new ServiceFault(updates.Fault == UpdatesDirectory ? UpdatesDirectory : PortRefused, updates.Fault));
         }
 
-        if (updates.Shared)
+        var notes = new HashSet<ServiceFault>();
+        foreach (var check in facts.TunnelFirewall.Where(item => item.Kind == "updates" && item.Port == updates.Port))
         {
-            return new ServiceHealth(Updates, string.Empty, [], true, [], faults, now);
+            if (!IPAddress.TryParse(check.Destination, out var address))
+            {
+                continue;
+            }
+
+            var code = updates.Shared && facts.PanelListeners?.Accepts(address, updates.Port) == false
+                ? "updates-vpn-unbound"
+                : TunnelFirewall.NeedsAttention(check.State) ? "updates-vpn-closed"
+                : check.State == PortState.Unknown ? "updates-vpn-unknown" : null;
+            if (code is not null)
+            {
+                var family = address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork ? 4 : 6;
+                var detail = $"{check.Interface} {check.Port} {family}";
+                var note = new ServiceFault(code, detail);
+                notes.Add(note);
+            }
         }
 
-        var port = new ServicePort(FirewallPlan.Tcp, updates.Port);
-        Wall(facts, port, faults);
+        var ports = new List<ServicePort>();
+        if (!updates.Shared)
+        {
+            var port = new ServicePort(FirewallPlan.Tcp, updates.Port);
+            Wall(facts, port, faults);
+            ports.Add(port);
+        }
 
-        return new ServiceHealth(Updates, string.Empty, [port], false, [], faults, now);
+        return new ServiceHealth(Updates, string.Empty, ports, updates.Shared, [], faults, now)
+        {
+            Notes = [.. notes],
+        };
     }
 
     private static ServiceHealth OfCertificate(CertificateFacts certificate, DateTimeOffset now)

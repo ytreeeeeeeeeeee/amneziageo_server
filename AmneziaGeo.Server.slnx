@@ -8,6 +8,11 @@
     <Project Path="amneziageo-server/AmneziaGeo.Server.Routing/AmneziaGeo.Server.Routing.csproj" />
     <Project Path="amneziageo-server/AmneziaGeo.Server.Updates/AmneziaGeo.Server.Updates.csproj" />
     <Project Path="amneziageo-server/AmneziaGeo.Server.Updates.Host/AmneziaGeo.Server.Updates.Host.csproj" />
+    <Project Path="amneziageo-server/AmneziaGeo.Server.Subscriptions/AmneziaGeo.Server.Subscriptions.csproj" />
+    <Project Path="amneziageo-server/AmneziaGeo.Server.Subscriptions.Host/AmneziaGeo.Server.Subscriptions.Host.csproj" />
+    <Project Path="amneziageo-server/AmneziaGeo.Server.Configs.Host/AmneziaGeo.Server.Configs.Host.csproj" />
+    <Project Path="amneziageo-server/AmneziaGeo.Server.Proxy.Host/AmneziaGeo.Server.Proxy.Host.csproj" />
+    <Project Path="amneziageo-server/AmneziaGeo.Server.Federation/AmneziaGeo.Server.Federation.csproj" />
     <Project Path="amneziageo-server/AmneziaGeo.Server.Api/AmneziaGeo.Server.Api.csproj" />
     <Project Path="amneziageo-server/AmneziaGeo.Server.Cli/AmneziaGeo.Server.Cli.csproj" />
   </Folder>

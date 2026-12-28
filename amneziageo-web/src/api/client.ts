@@ -24,6 +24,11 @@ export function whenSessionLost(handler: () => void): void {
   lost = handler
 }
 
+export function expireSession(): void {
+  drop()
+  lost?.()
+}
+
 export function renew(): Promise<boolean> {
   const token = refresh()
   if (!token) {
@@ -66,8 +71,7 @@ client.interceptors.response.use(
 
     config.retried = true
     if (!(await renew())) {
-      drop()
-      lost?.()
+      expireSession()
       throw error
     }
 

@@ -1,23 +1,51 @@
+import { FieldError } from "@/components/FormValidation"
+import { FormFooter } from "@/components/FormFooter"
+import type { Removal } from "@/components/FormFooter"
 import { useState } from "react"
 import { Link } from "react-router-dom"
 import { EditorClose, useEditorExit } from "@/components/EditorExit"
 import type { EditorNavigation } from "@/components/EditorExit"
-import { complaint } from "@/api/auth"
 import type { BalanceStrategy, BalancerDraft } from "@/api/balancers"
 import { useDnsDefaults } from "@/api/trafficRules"
 import { DnsPolicyView } from "@/components/EffectiveDns"
 import { dnsPolicy } from "@/components/dnsPolicy"
-import { useOutbounds } from "@/api/outbounds"
+import { useOutbounds, type Outbound } from "@/api/outbounds"
 import { ChannelState } from "@/components/RouteStates"
-import { LinkedProxy } from "@/components/LinkedProxy"
-import { connectionCaption, connectionRoot, connectionsOf } from "@/components/outboundConnections"
+import { connectionRoot, connectionsOf, proxyAddress } from "@/components/outboundConnections"
 import { Line, ListLine, Part, Switch } from "@/components/fields"
 import { WayUse } from "@/components/Holders"
 import { wayTo } from "@/components/members"
-import { danger, field, footer, label, primary, quiet, secondary } from "@/components/styles"
-import { useLanguage, useText } from "@/i18n"
-import type { TextKey } from "@/i18n"
+import { field, label, primary, quiet, secondary } from "@/components/styles"
+import { useLanguage, useText, type Text } from "@/i18n"
 import { same } from "@/store/draftSlice"
+
+function pathKey(one: Outbound, proxy: string) {
+  return JSON.stringify([one.id, proxy])
+}
+
+function memberPaths(t: Text, one: Outbound, choice?: string) {
+  const prefix = one.parentId == null ? "" : one.name + " · "
+  const path = (proxy: string, title: string, disabled = false) =>
+    ({ key: pathKey(one, proxy), outbound: one, proxy, title: prefix + title, disabled })
+  if (one.kind === "local") {
+    return [path("", t("rules.actionDirect") + " (" + one.name + ")")]
+  }
+
+  const paths = [path("", t("outbounds.mainConnection"))]
+  if (one.kind === "ws") {
+    const endpoint = URL.canParse(one.proxy) ? new URL(one.proxy).host : ""
+    paths.push(path("configured", endpoint ? t("proxies.main") + " " + endpoint + " WebSocket" : t("outbounds.configuredProxy")))
+  }
+  for (const offer of one.discovery?.offers ?? []) {
+    if (offer.compatible) {
+      paths.push(path(offer.id, t("proxies.main") + " " + proxyAddress(offer)))
+    }
+  }
+  if (choice && !paths.some((item) => item.proxy === choice)) {
+    paths.push(path(choice, t("error.outboundProxyUnavailable"), true))
+  }
+  return paths
+}
 
 export function BalancerForm({
   start,
@@ -27,7 +55,7 @@ export function BalancerForm({
   onSave,
   onCancel,
   onClose,
-  onRemove,
+  removal,
 }: {
   start: BalancerDraft
   self?: string
@@ -36,7 +64,7 @@ export function BalancerForm({
   onSave: (draft: BalancerDraft, leave: EditorNavigation) => void
   onCancel: () => void
   onClose: () => void
-  onRemove?: () => void
+  removal?: Removal
 }) {
   const t = useText()
   const language = useLanguage()
@@ -46,6 +74,29 @@ export function BalancerForm({
   const all = outbounds.data ?? []
   const roots = all.filter((one) => one.parentId == null)
   const free = (name: string) => !draft.members.includes(name)
+  const paths = new Map(all.map((one) => [one.id, memberPaths(t, one, free(one.name) ? undefined : currentPath(one))]))
+
+  function currentPath(one: Outbound) {
+    return draft.proxyChoices?.[one.name] ?? one.discovery?.active ?? (one.kind === "ws" ? "configured" : "")
+  }
+
+  function pathOptions(connections: Outbound[]) {
+    return connections.flatMap((one) => (paths.get(one.id) ?? []).map((item) =>
+      <option key={item.key} value={item.key} disabled={item.disabled}>{item.title}</option>))
+  }
+
+  function choosePath(key: string, at = draft.members.length) {
+    const selected = [...paths.values()].flat().find((item) => item.key === key)
+    if (!selected || selected.disabled) { return }
+    const members = [...draft.members]
+    members[at] = selected.outbound.name
+    const proxyChoices = { ...draft.proxyChoices }
+    if (selected.outbound.kind !== "local") {
+      proxyChoices[selected.outbound.name] = selected.proxy
+    }
+    put({ members, proxyChoices })
+  }
+
   const edited = !same(draft, start)
   const { leave, prompt } = useEditorExit(edited, pending)
   const previewName = draft.name || self || "balance"
@@ -89,6 +140,7 @@ export function BalancerForm({
 
         <Line
           id="balancer-name"
+          fault={edited && !draft.name ? t("error.interfaceNameEmpty") : ""}
           caption={t("balancers.name")}
           value={draft.name}
           onChange={(name) => put({ name })}
@@ -123,9 +175,9 @@ export function BalancerForm({
               return <div key={name} className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-3 py-2 text-sm text-ink last:border-b-0">
                 {to === undefined ? <span>{title}</span> : <Link to={to} className="text-brand-ink hover:text-brand-lit">{title}</Link>}
                 {root !== undefined && root.kind !== "local" &&
-                  <select aria-label={t("outbounds.connection")} value={name} className={"min-w-0 flex-1 " + field}
-                    onChange={(event) => put({ members: draft.members.map((member, index) => index === at ? event.target.value : member) })}>
-                    {options.map((one) => <option key={one.id} value={one.name}>{connectionCaption(t, one)}</option>)}
+                  <select aria-label={t("outbounds.connection")} value={selected && pathKey(selected, currentPath(selected))} className={"min-w-0 flex-1 " + field}
+                    onChange={(event) => choosePath(event.target.value, at)}>
+                    {pathOptions(options)}
                   </select>}
                 {selected !== undefined && <span className="text-xs"><ChannelState outbound={selected} t={t} language={language} /></span>}
                 <span className="flex gap-1">
@@ -138,8 +190,6 @@ export function BalancerForm({
                   <button type="button" onClick={() => shift(at, 1)} disabled={at === draft.members.length - 1} className={quiet}>↓</button>
                   <button type="button" onClick={() => put({ members: draft.members.filter((one) => one !== name) })} className={quiet}>✕</button>
                 </span>
-                {selected && <div className="basis-full"><LinkedProxy outbound={selected} value={draft.proxyChoices?.[name]}
-                  onChange={(value) => put({ proxyChoices: { ...draft.proxyChoices, [name]: value } })} /></div>}
               </div>
             })}
 
@@ -149,44 +199,36 @@ export function BalancerForm({
                 <select
                   id="balancer-member"
                   value=""
-                  onChange={(e) => put({ members: [...draft.members, e.target.value] })}
+                  onChange={(e) => choosePath(e.target.value)}
                   className={`mt-1 ${field}`}
                 >
                   <option value="">{t("balancers.pick")}</option>
                   {roots.map((root) => {
                     if (root.kind === "local") {
-                      return free(root.name) && <option key={root.id} value={root.name}>{t("rules.actionDirect")} ({root.name})</option>
+                      return free(root.name) && pathOptions([root])
                     }
 
                     const options = connectionsOf(root, all).filter((one) => free(one.name))
                     return options.length > 0 && <optgroup key={root.id} label={root.name}>
-                      {options.map((one) => <option key={one.id} value={one.name}>{connectionCaption(t, one)}</option>)}
+                      {pathOptions(options)}
                     </optgroup>
                   })}
                 </select>
               </div>
             )}
           </div>
+          {edited && !draft.members.length && <FieldError>{t("error.noMembers")}</FieldError>}
         </div>
       </Part>
 
       <Part title={t("tab.dns")}>
         <div className="sm:col-span-2"><ListLine id="balancer-dns" caption={<>{t("routing.balancerDns")}<span className="mt-1 block font-normal">{t("balancers.dnsHint")}</span></>} value={draft.dns} onChange={(dns) => put({ dns })} /></div>
-        <div className="sm:col-span-2"><DnsPolicyView policy={policy} /></div>
+        {draft.members.length > 0 && <div className="sm:col-span-2"><DnsPolicyView policy={policy} /></div>}
       </Part>
 
       {self !== undefined && <WayUse name={self} ruleLinks={draft.ruleLinks} onRuleLinks={(ruleLinks) => put({ ruleLinks })} />}
 
-      {error !== null && error !== undefined && (
-        <div className="text-sm text-alarm">{t(complaint(error) as TextKey)}</div>
-      )}
-
-      <div className={footer}>
-        {onRemove !== undefined && (
-          <button type="button" onClick={onRemove} className={`mr-auto ${danger}`}>
-            {t("balancers.remove")}
-          </button>
-        )}
+      <FormFooter removal={removal} leave={leave} busy={pending} error={error}>
         <button type="button" onClick={onCancel} disabled={!edited || pending} className={secondary}>
           {t("balancers.cancel")}
         </button>
@@ -198,7 +240,7 @@ export function BalancerForm({
         >
           {pending ? t("balancers.busy") : t("balancers.save")}
         </button>
-      </div>
+      </FormFooter>
       {prompt}
     </div>
   )

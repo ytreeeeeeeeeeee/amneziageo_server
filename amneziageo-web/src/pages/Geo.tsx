@@ -1,7 +1,8 @@
+import { RequestProblem } from "@/components/RequestProblem"
 import { Link, useNavigate, useSearchParams } from "react-router-dom"
-import { complaint } from "@/api/auth"
+import { AdminDetails } from "@/components/AdminDetails"
 import { useFailure } from "@/api/failure"
-import { useGeoKeys, useGeoSources, useMoveGeoSource, useUpdateGeo } from "@/api/geo"
+import { useGeoKeys, useGeoSources, useMoveGeoSource, useRestoreGeoDefaults, useUpdateGeo } from "@/api/geo"
 import type { GeoSource } from "@/api/geo"
 import { scopes } from "@/api/scopes"
 import { Move } from "@/components/Move"
@@ -28,6 +29,7 @@ export function Geo() {
   const keys = useGeoKeys()
   const move = useMoveGeoSource()
   const updateAll = useUpdateGeo()
+  const restore = useRestoreGeoDefaults()
   const may = holds(user, scopes.manageRouting)
   const find = params.get("find") ?? ""
   const all = sources.data ?? []
@@ -56,10 +58,19 @@ export function Geo() {
         </Box>
       </div>
 
+      {may && (
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          {restore.isError && <span role="alert" className="text-sm text-alarm"><RequestProblem error={restore.error} /></span>}
+          <button type="button" className={secondary} disabled={restore.isPending || updateAll.isPending}
+            onClick={() => restore.mutate()}>
+            {t(restore.isPending ? "geo.restoringDefaults" : "geo.restoreDefaults")}
+          </button>
+        </div>
+      )}
       <div className={card}>
         {sources.isPending && failed === null && <div className="px-4 py-6 text-sm text-muted">{t("geo.loading")}</div>}
         {failed !== null && (
-          <div className={all.length === 0 ? alarmLine : alarmBar}>{t(complaint(failed))}</div>
+          <div className={all.length === 0 ? alarmLine : alarmBar}><RequestProblem error={failed} /></div>
         )}
         {sources.isSuccess && all.length === 0 && <div className="px-4 py-6 text-sm text-muted">{t("geo.empty")}</div>}
 
@@ -80,8 +91,8 @@ export function Geo() {
                 {may && (
                   <button
                     type="button"
-                    onClick={() => void updateAll.mutateAsync()}
-                    disabled={updateAll.isPending}
+                    onClick={() => updateAll.mutate()}
+                    disabled={updateAll.isPending || restore.isPending}
                     className={`shrink-0 ${secondary}`}
                   >
                     {updateAll.isPending ? t("geo.updating") : t("geo.updateAll")}
@@ -143,6 +154,7 @@ export function Geo() {
               },
               {
                 key: "updated",
+                wrap: true,
                 width: 188,
                 caption: t("geo.updated"),
                 sort: (one) => (one.updatedUtc === null ? null : Date.parse(one.updatedUtc)),
@@ -150,8 +162,12 @@ export function Geo() {
                   <>
                     {stamp(t, language, one)}
                     {one.lastError.length > 0 && (
-                      <div className="max-w-72 truncate text-xs text-alarm" title={one.lastError}>
-                        {one.lastError}
+                      <div className="text-xs text-alarm">
+                        {t(one.updatedUtc ? "geo.stale" : "geo.unavailable")}{" "}
+                        {may ? <Link to={`/settings/geo/${one.id}/edit`} className="text-brand-ink hover:underline">
+                          {t("geo.review")}
+                        </Link> : t("admin.send")}
+                        <AdminDetails text={t("geo.admin", { id: one.id })} />
                       </div>
                     )}
                   </>
@@ -185,7 +201,8 @@ export function Geo() {
           />
         )}
       </div>
-      {move.error && <div className="text-sm text-alarm">{t(complaint(move.error))}</div>}
+      {updateAll.error && <div role="alert" className="text-sm text-alarm"><RequestProblem error={updateAll.error} /></div>}
+      {move.error && <div className="text-sm text-alarm"><RequestProblem error={move.error} /></div>}
     </div>
   )
 }

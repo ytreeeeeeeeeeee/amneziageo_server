@@ -3,6 +3,7 @@ import { client } from "./client"
 import type { AccessSummary } from "./access"
 import type { TrafficLimits, TrafficLimitsState } from "./trafficLimits"
 import type { ClientTrafficTotal } from "./clients"
+import type { InboundAccess } from "./inboundAccess"
 
 export interface ClientInformation {
   id: number
@@ -59,6 +60,7 @@ export interface ClientInformation {
     keepalive: number
     keepaliveSource: "template" | "interface"
     inbound: string
+    inboundAccess?: InboundAccess | null
     presets: { id: number; name: string }[]
     presetsOnly: boolean
     proxyIds: number[]

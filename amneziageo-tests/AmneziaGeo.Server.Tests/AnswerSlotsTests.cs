@@ -1,4 +1,5 @@
 using System.Net;
+using AmneziaGeo.Server.Api.Status;
 using AmneziaGeo.Server.Api.Web;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -13,6 +14,44 @@ namespace AmneziaGeo.Server.Tests;
 public class AnswerSlotsTests
 {
     private static readonly TimeSpan Patience = TimeSpan.FromSeconds(20);
+
+    [Fact]
+    public async Task OpenServiceStreamLetsSavesThroughAndOnlySignalsSuccess()
+    {
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.Configuration.Sources.Clear();
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(kestrel => kestrel.Listen(IPAddress.Loopback, 0));
+        var changes = new ServiceChanges();
+        builder.Services.AddSingleton(changes);
+        builder.Services.AddSingleton(_ => new AnswerSlots(1));
+        await using var app = builder.Build();
+        app.UseAnswerSlots();
+        app.MapGet("/api/overview/services/events", (HttpContext http) =>
+            Results.ServerSentEvents(changes.Events(http.RequestAborted)));
+        app.MapPut("/save", (bool valid) => valid ? Results.Ok() : Results.BadRequest()).Recheck(ServiceChanges.Routing);
+        await app.StartAsync().ConfigureAwait(false);
+        var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First();
+        using var client = new HttpClient { BaseAddress = new Uri(address), Timeout = Patience };
+        using (var stream = await client.GetAsync("/api/overview/services/events", HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false))
+        {
+            using var reader = new StreamReader(await stream.Content.ReadAsStreamAsync().ConfigureAwait(false));
+            var before = await reader.ReadLineAsync().WaitAsync(Patience).ConfigureAwait(false);
+            Assert.StartsWith("data:", before);
+            Assert.Equal("", await reader.ReadLineAsync().WaitAsync(Patience).ConfigureAwait(false));
+            using var invalid = await client.PutAsync("/save?valid=false", null).ConfigureAwait(false);
+            Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+            Assert.Empty(changes.Checking);
+            using var saved = await client.PutAsync("/save?valid=true", null).ConfigureAwait(false);
+            Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
+            Assert.Equal(["routes", "dns"], changes.Checking);
+            var after = await reader.ReadLineAsync().WaitAsync(Patience).ConfigureAwait(false);
+            Assert.StartsWith("data:", after);
+            Assert.NotEqual(before, after);
+        }
+
+        await app.StopAsync().ConfigureAwait(false);
+    }
 
     [Fact]
     public async Task ARequestOverTheBoundWaitsUntilASlotIsFree()

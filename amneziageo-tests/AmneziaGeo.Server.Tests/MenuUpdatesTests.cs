@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 namespace AmneziaGeo.Server.Tests;
 
 public sealed class MenuUpdatesTests : IDisposable
@@ -100,19 +102,23 @@ public sealed class MenuUpdatesTests : IDisposable
     }
 
     [Fact]
-    public async Task ChangingThePortAndLegacyCertificateKeepsTheCertificateCatalog()
+    public async Task ChangingThePortAndLegacyCertificateKeepsCatalogAndFederationSettings()
     {
         Skip.IfNot(OperatingSystem.IsLinux());
         var (exit, told, _) = await MenuQuestionsTests.RunAsync(
             Layout + "settle_updates 8445 updates.example.org; " +
-            "printf 'Updates__CertificateCatalog=/etc/amneziageo-updates/tls.json\\n' >> \"$updates_env\"; " +
+            "printf '%s\\n' 'Updates__CertificateCatalog=/etc/amneziageo-updates/tls.json' " +
+            "'Federation__AllowedPrivateAddresses__0=192.168.1.10' 'FEDERATION__ALLOWEDPRIVATEADDRESSES__1=fd12:3456::1' " +
+            ">> \"$updates_env\"; " +
             "settle_updates 9445 new.example.org; cat \"$updates_env\"",
-            string.Empty).ConfigureAwait(true);
+            string.Empty).ConfigureAwait(false);
 
         Assert.Equal(0, exit);
         Assert.Contains("Updates__Listen__0=*:9445", told, StringComparison.Ordinal);
         Assert.Contains("Updates__Certificate=/etc/letsencrypt/live/new.example.org/fullchain.pem", told, StringComparison.Ordinal);
         Assert.Contains("Updates__CertificateCatalog=/etc/amneziageo-updates/tls.json", told, StringComparison.Ordinal);
+        Assert.Contains("Federation__AllowedPrivateAddresses__0=192.168.1.10", told, StringComparison.Ordinal);
+        Assert.Contains("FEDERATION__ALLOWEDPRIVATEADDRESSES__1=fd12:3456::1", told, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -217,21 +223,160 @@ public sealed class MenuUpdatesTests : IDisposable
     }
 
     [Theory]
-    [InlineData("running", true)]
-    [InlineData("stopped", false)]
-    public async Task AnUpdateOfThePackage_WaitsForTheServerOnlyWhileItRuns(string state, bool waited)
+    [InlineData("none", "not installed", "off", false, false)]
+    [InlineData("package", "stopped", "off", true, false)]
+    [InlineData("docker", "running", "on", true, true)]
+    public async Task TheComponentStatus_DistinguishesInstallationFromRunningAndAutostart(
+        string kind, string state, string autostart, bool installed, bool startsAutomatically)
     {
         Skip.IfNot(OperatingSystem.IsLinux());
 
-        var (exit, told, _) = await MenuQuestionsTests.RunAsync(
-            $"updates_kind() {{ printf package; }}; updates_package() {{ echo \"package $1\"; }}; updates_state() {{ printf {state}; }}; " +
-            "wait_updates() { echo waited; }; updates_update stable; echo code $?",
-            string.Empty);
+        var command = $$"""
+            updates_kind() { printf '%s' '{{kind}}'; }
+            updates_state() { printf '%s' '{{state}}'; }
+            updates_autostart_state() { printf '%s' '{{autostart}}'; }
+            updates_component_status
+            """;
+        var (exit, told, _) = await MenuQuestionsTests.RunAsync(command, string.Empty).ConfigureAwait(true);
 
         Assert.Equal(0, exit);
-        Assert.StartsWith("package stable\n", told, StringComparison.Ordinal);
+        using var status = JsonDocument.Parse(told);
+        Assert.Equal(installed, status.RootElement.GetProperty("installed").GetBoolean());
+        Assert.Equal(kind, status.RootElement.GetProperty("kind").GetString());
+        Assert.Equal(state, status.RootElement.GetProperty("state").GetString());
+        Assert.Equal(startsAutomatically, status.RootElement.GetProperty("autostart").GetBoolean());
+    }
+
+    [Theory]
+    [InlineData("package")]
+    [InlineData("docker")]
+    public async Task AStandaloneInstallation_LeavesTheServerStopped(string kind)
+    {
+        Skip.IfNot(OperatingSystem.IsLinux());
+
+        var command = Layout + $$"""
+            given[kind]={{kind}}
+            given[channel]=stable
+            given[certificate]=none
+            given[port]=8445
+            assess_updates_host() { :; }
+            ask_updates() { :; }
+            plan_updates() { :; }
+            answer_yes() { :; }
+            upgrade_system() { :; }
+            apt-get() { :; }
+            updates_kind() { printf none; }
+            updates_state() { printf stopped; }
+            updates_package() { echo 'installed package'; }
+            updates_container() { echo 'installed docker'; }
+            systemctl() { echo "systemctl $*"; }
+            wait_updates() { echo waited; }
+            put_shortcut() { :; }
+            guard_updates() { :; }
+            updates_address() { printf 'https://updates.example.org:8445/'; }
+            updates_window() { printf 'https://updates.example.org:8445/admin/'; }
+            install_updates
+            """;
+        var (exit, told, _) = await MenuQuestionsTests.RunAsync(command, string.Empty).ConfigureAwait(true);
+
+        Assert.Equal(0, exit);
+        Assert.Contains($"installed {kind}\n", told, StringComparison.Ordinal);
+        Assert.DoesNotContain("systemctl start", told, StringComparison.Ordinal);
+        Assert.DoesNotContain("waited\n", told, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("none", "not installed", "create")]
+    [InlineData("docker", "stopped", "create")]
+    [InlineData("docker", "running", "up -d")]
+    public async Task TheContainerOfARelease_PreservesTheRunningState(string kind, string state, string action)
+    {
+        Skip.IfNot(OperatingSystem.IsLinux());
+
+        var command = Layout + $$"""
+            need_docker() { :; }
+            manifest() { printf 'v1.0.2.0 1.0.2.0'; }
+            role() { printf updates; }
+            updates_kind() { printf '%s' '{{kind}}'; }
+            updates_state() { printf '%s' '{{state}}'; }
+            updates_autostart_state() { printf off; }
+            refresh_updates_menu() { :; }
+            docker() { if [ "$1" = pull ]; then echo "docker $*"; else return 1; fi; }
+            ucompose() { echo "compose $*"; }
+            updates_container stable
+            """;
+        var (exit, told, _) = await MenuQuestionsTests.RunAsync(command, string.Empty).ConfigureAwait(true);
+
+        Assert.Equal(0, exit);
+        Assert.Contains("docker pull ghcr.io/ytreeeeeeeeeeee/amneziageo-updates:1.0.2.0\n", told, StringComparison.Ordinal);
+        Assert.Contains($"compose {action}", told, StringComparison.Ordinal);
+        Assert.Equal(state == "running", told.Contains("compose up ", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("running", "restarted\n")]
+    [InlineData("stopped", "")]
+    public async Task ChangingSettings_RestartsOnlyARunningServer(string state, string expected)
+    {
+        Skip.IfNot(OperatingSystem.IsLinux());
+
+        var command = $$"""
+            updates_state() { printf '%s' '{{state}}'; }
+            updates_restart() { echo restarted; }
+            apply_updates_settings
+            """;
+        var (exit, told, _) = await MenuQuestionsTests.RunAsync(command, string.Empty).ConfigureAwait(true);
+
+        Assert.Equal(0, exit);
+        Assert.Equal(expected, told);
+    }
+
+    [Theory]
+    [InlineData("package", "running", "running", true)]
+    [InlineData("package", "stopped", "stopped", false)]
+    [InlineData("docker", "running", "running", true)]
+    [InlineData("docker", "running", "stopped", true)]
+    [InlineData("docker", "stopped", "stopped", false)]
+    public async Task AnUpdate_WaitsForAPreviouslyRunningServer(string kind, string before, string after, bool waited)
+    {
+        Skip.IfNot(OperatingSystem.IsLinux());
+
+        var command = $$"""
+            updates_kind() { printf '%s' '{{kind}}'; }
+            fixture_state={{before}}
+            updates_package() { echo "package $1"; fixture_state={{after}}; }
+            updates_container() { echo "docker $1"; fixture_state={{after}}; }
+            updates_state() { printf '%s' "$fixture_state"; }
+            wait_updates() { echo waited; }
+            updates_update stable
+            """;
+        var (exit, told, _) = await MenuQuestionsTests.RunAsync(command, string.Empty).ConfigureAwait(true);
+
+        Assert.Equal(0, exit);
+        Assert.StartsWith($"{kind} stable\n", told, StringComparison.Ordinal);
         Assert.Equal(waited, told.Contains("waited\n", StringComparison.Ordinal));
-        Assert.EndsWith("code 0\n", told, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task CheckingAStoppedContainer_ShowsItsExitStatusWithoutProbingThePort()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux());
+
+        var command = """
+            updates_kind() { printf docker; }
+            updates_version() { printf 0.0.3.59; }
+            updates_state() { printf stopped; }
+            updates_autostart_state() { printf off; }
+            docker() { echo 'amneziageo-updates Exited (1)'; }
+            curl() { echo probed; }
+            updates_check
+            """;
+        var (exit, told, _) = await MenuQuestionsTests.RunAsync(command, string.Empty).ConfigureAwait(true);
+
+        Assert.Equal(0, exit);
+        Assert.Contains("Exited (1)", told, StringComparison.Ordinal);
+        Assert.Contains("stopped", told, StringComparison.Ordinal);
+        Assert.DoesNotContain("probed", told, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -261,7 +406,7 @@ public sealed class MenuUpdatesTests : IDisposable
     }
 
     [Fact]
-    public async Task TheMenuOfAHostOfTheServerAlone_ListsItsEighteenItems()
+    public async Task TheStandaloneUpdatesMenuIncludesReleaseDefaults()
     {
         Skip.IfNot(OperatingSystem.IsLinux());
 
@@ -271,7 +416,7 @@ public sealed class MenuUpdatesTests : IDisposable
         Assert.Contains("AmneziaGeo Client Updates Server", told, StringComparison.Ordinal);
         Assert.Contains("   7. Reset UI Path", told, StringComparison.Ordinal);
         Assert.Contains("  18. Firewall Management", told, StringComparison.Ordinal);
-        Assert.DoesNotContain("19.", told, StringComparison.Ordinal);
+        Assert.Contains("  19. GitHub release defaults", told, StringComparison.Ordinal);
     }
 
     [Theory]

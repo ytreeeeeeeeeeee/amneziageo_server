@@ -81,7 +81,7 @@ public sealed class ClientInfoTests
     {
         var config = Endpoint();
         var client = Member();
-        var template = new ClientTemplate { Name = "names", StandIns = true };
+        var template = new ClientTemplate { Name = "names", Entries = ["domain:example.com"], StandIns = true };
 
         var unavailable = ClientText.Dns(config, client, template);
         var fallback = ClientInformation.Configuration(config, client, template, unavailable, []);

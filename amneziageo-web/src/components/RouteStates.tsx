@@ -2,11 +2,11 @@ import type { Balancer, BalancerMember } from "@/api/balancers"
 import { useOutbounds } from "@/api/outbounds"
 import { connectionCaption, connectionRoot, connectionsOf } from "@/components/outboundConnections"
 import { useText } from "@/i18n"
-import type { Outbound } from "@/api/outbounds"
+import type { TunnelSummary } from "@/api/outbounds"
 import type { Text, TextKey } from "@/i18n"
 
 type ChannelStatus = { text: TextKey; tone: string; rank: number }
-export function ChannelState({ outbound, t, language }: { outbound: Outbound; t: Text; language: string }) {
+export function ChannelState({ outbound, t, language }: { outbound: TunnelSummary; t: Text; language: string }) {
   const status = channelStatus(outbound)
   return (
     <span className={status.tone} title={channelTitle(outbound, status, t, language)}>
@@ -15,7 +15,7 @@ export function ChannelState({ outbound, t, language }: { outbound: Outbound; t:
   )
 }
 
-function channelStatus(outbound: Outbound): ChannelStatus {
+function channelStatus(outbound: TunnelSummary): ChannelStatus {
   if (!outbound.isEnabled) {
     return { text: "outbounds.off", tone: "text-muted", rank: 7 }
   }
@@ -66,18 +66,18 @@ function channelStatus(outbound: Outbound): ChannelStatus {
     : { text: "outbounds.unknown", tone: "text-muted", rank: 3 }
 }
 
-function channelTitle(outbound: Outbound, status: ChannelStatus, t: Text, language: string): string | undefined {
+function channelTitle(outbound: TunnelSummary, status: ChannelStatus, t: Text, language: string): string | undefined {
   const state = outbound.state
   const handshake = outbound.kind === "wg" || outbound.kind === "ws" ? outbound.state?.lastHandshake : undefined
   if (status.text === "outbounds.faulted") {
-    return state?.fault
+    return t("outbounds.checkConnection")
   }
 
   if (status.text === "outbounds.probeDegraded" || status.text === "outbounds.noProbe") {
     const probe = state?.probe
     return probe?.attempts !== undefined && probe.missed !== undefined && probe.attempts > 0
       ? t("outbounds.probeMissed", { missed: probe.missed, attempts: probe.attempts })
-      : undefined
+      : t("outbounds.checkConnection")
   }
 
   if (status.text === "outbounds.unknown" && state?.hasLink && outbound.probe.trim() !== "") {

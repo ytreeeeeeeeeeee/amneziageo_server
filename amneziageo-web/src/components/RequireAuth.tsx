@@ -8,7 +8,7 @@ export function RequireAuth() {
   const status = useAppSelector((s) => s.auth.status)
 
   if (status === "must-change") {
-    return <Navigate to="/password" replace />
+    return <Navigate to="/password" state={{ temporaryLogin: true }} replace />
   }
 
   return status === "active" ? (

@@ -21,7 +21,7 @@ private key: whoever reads a subscription takes the private keys of its clients.
 
 ## The settings
 
-The subscriptions are set on the **Subscriptions** tab of **Settings**. `Save` takes hold at once: the panel
+Open **Subscriptions** from the sidebar where the subscription component is installed. The settings below apply to the built-in service. `Save` takes hold at once: the panel
 binds the port of the subscriptions anew and, when the host refuses it, keeps the settings it had before and
 says why. `Cancel` drops what is not saved yet.
 
@@ -34,7 +34,7 @@ says why. `Cancel` drops what is not saved yet.
 | Base path | what follows the port and goes before the path of a subscription, `/sub/` by default |
 | Certificate | the chain and the key the subscriptions answer under, empty for the certificate of the panel |
 | Update interval | how often a client reads the subscription again, 12 hours by default, 1 to 720 |
-| Profile title | the name a client gives the subscription, empty for the host of its address |
+| Subscription name | The name sent to clients and shown on the subscription page. If left blank, the page shows the host name and the server omits the `Profile-Title` header. |
 
 On the port of the panel the listen addresses of the subscriptions do not count, and their path may not be
 `api`, `assets` or the path of the panel. A port of their own has to be let through the firewall of the host: by the
@@ -112,3 +112,144 @@ file and the link.
 | `bad-client-subscription` | the subscription of a client takes letters the rules do not or is too long |
 
 A port the host refuses at start is written down in the log, and the tab shows the reason under its buttons.
+
+## Standalone subscription server
+
+The standalone host serves published subscriptions from its own SQLite store. It runs with the local store and
+TLS certificate. The settings above continue to apply to subscriptions served by the panel.
+
+Use the [component installer](install.md#install-standalone-components) to install the role as a
+native package or Docker service.
+
+### Build and run
+
+Build the package from a source checkout with .NET 10 and the web dependencies installed.
+
+```bash
+staging=$(mktemp -d)
+bash deploy/publish.sh --subscriptions "$staging/amneziageo-subscriptions"
+```
+
+The resulting tarball contains a self-contained executable and the browser page. Run the host from the
+extracted directory as the account that owns the subscription data.
+
+```bash
+export Subscriptions__Directory=/srv/amneziageo-subscriptions
+export Subscriptions__Certificate=/etc/ssl/subscriptions/fullchain.pem
+export Subscriptions__CertificateKey=/etc/ssl/subscriptions/privkey.pem
+./AmneziaGeo.Server.Subscriptions.Host
+```
+
+Both TLS paths must be absolute PEM paths readable by that account. The certificate must cover the name
+clients use in the subscription URL.
+
+| Environment setting | Default and purpose |
+|---|---|
+| `Subscriptions__Directory` | `/var/lib/amneziageo-subscriptions`, the directory holding `subscriptions.db` |
+| `Subscriptions__Listen__0` | `127.0.0.1`, the first local IP address to bind. Set `Subscriptions__Listen__1` and subsequent entries for more addresses |
+| `Subscriptions__Port` | `2096`, the HTTPS port |
+| `Subscriptions__Path` | `sub`, the path prefix |
+| `Subscriptions__Domains__0` | Optional first accepted HTTP host. Use `Subscriptions__Domains__1` and subsequent entries for more names. An empty list accepts any host |
+| `Subscriptions__UpdateHours` | `12`, the refresh interval sent to clients, from 1 to 720 hours |
+| `Subscriptions__Title` | Empty. Sets the subscription title for this listener |
+
+`GET /health` returns HTTP 204 over TLS. To receive connections from other machines, set a listen address
+reachable by those clients. Use `0.0.0.0` for all IPv4 addresses or `::` for both IPv4 and IPv6.
+
+### Publish a version locally
+
+Use the same account and `Subscriptions__Directory` for the server and the local publish command. Give the
+account sole write access to the store directory and keep publication files private. The database and its
+backups contain the subscription secrets and exported configurations.
+
+```bash
+./AmneziaGeo.Server.Subscriptions.Host publish /path/to/private/publication.json
+```
+
+A publication contains one complete subscription. The following example uses placeholders for profile material.
+Replace them with a matching `.conf` export, `vpn://` link and client public key before publishing.
+
+```json
+{
+  "format": 1,
+  "id": "replace-with-a-private-subscription-id",
+  "version": 1,
+  "isEnabled": true,
+  "configs": [
+    {
+      "memberId": 1,
+      "endpointId": 1,
+      "name": "Office",
+      "interface": "awg0",
+      "endpoint": "vpn.example.net:443",
+      "fileName": "Office.conf",
+      "text": "REPLACE_WITH_EXPORTED_CONFIG_TEXT",
+      "link": "vpn://REPLACE_WITH_EXPORTED_LINK_PAYLOAD",
+      "updated": "2026-12-04T10:00:00Z",
+      "default": false,
+      "required": false
+    }
+  ],
+  "publicKeys": ["REPLACE_WITH_BASE64_CLIENT_PUBLIC_KEY"],
+  "upload": 0,
+  "download": 0,
+  "total": 0
+}
+```
+
+- `id` is the case-sensitive URL secret. Use up to 64 Latin letters, digits, hyphens or underscores.
+- `version` is a positive integer scoped to that ID. Publish a higher version for every change. Repeating the
+  current version with identical content succeeds without updating it. The store rejects older versions and
+  different content for the current number.
+- `configs` contains the ordered profiles exposed to clients. Use distinct positive `memberId` values and keep
+  them stable between versions. Put the client-facing VPN endpoint in the export and use the exact `.conf` and
+  `vpn://` pair for each profile. `endpointId`, `updated`, `default` and `required` carry the source metadata.
+- `publicKeys` lists the WireGuard client public keys permitted to take a device hold, as base64 of 32 bytes each.
+  List a key here if it should retain that permission even while its profile is absent from `configs`.
+- `upload`, `download` and `total` are the published usage snapshot. Supply byte counts, with `total` set to zero
+  for unlimited usage. The host serves these values until another version is published.
+
+Publication replaces the served version in one transaction. An enabled subscription with no profiles has an
+empty feed. To revoke access, publish a higher version with `"isEnabled": false` and empty `configs` and
+`publicKeys`. The URL then returns 404. Publishing a higher enabled version restores the subscription at the
+same URL. Previous versions remain private in the local database.
+
+### Read a publication
+
+Use `https://subscriptions.example.net:2096/sub/<id>` with the configured host, port and path. The usual feed
+format, browser page and response headers are shared with the panel. `GET /sub/<id>/<memberId>` returns the
+profile's plain-text `vpn://` link. The feed's `ETag` changes when the feed body changes. A device takes or
+releases a hold with `POST` or `DELETE /sub/<id>/hold`, an `X-Hwid` header and the member public key in
+`{"key":"<publicKey>"}`.
+
+### Watch a subscription
+
+The panel, standalone service and authorized full replicas support conditional `HEAD` requests
+at the HTTPS subscription URL. Send the previous strong `ETag` in `If-None-Match`. The server
+checks access and waits up to 25 seconds. A change returns HTTP 200 with the new `ETag` and
+`X-AmneziaGeo-Subscription: 1`. An unchanged subscription returns HTTP 304. Neither response
+contains configuration data. A client can then use `GET` and verify the downloaded content
+against the announced revision.
+
+After a disconnect, repeat the request with the last applied revision. A different revision
+is reported immediately. Clients with public access to individual profiles use the signed
+[linked server requests](outbounds.md) instead. A public copy cannot restore a lost private key.
+
+### Replicate a publication
+
+Link this service under the **Subscriptions** role using the [federation CLI](configurations.md#replicate-with-linked-servers).
+Use `grant-public` to share public details for every profile in a publication. In **Partial** trust mode,
+the server can only receive these details. Full copies require **Full** on both ends and a separate
+`grant` for the publication. The recipient tracks updates and can serve the last accepted snapshot
+for up to 24 hours during an outage. The original URL and device hold access remain with the issuer.
+
+The public URL returns a JSON object with `view`, `role` and an ordered `profiles` array. Append
+`/{memberId}` to a public subscription URL to read a single entry by its stable ID. A client needs
+a matching local profile and keys to apply public updates. Initial setup requires a full profile
+from an authorized owner.
+
+In the panel, open the recipient under **Subscriptions** and enable **From us**. Use **Subscriptions
+to share** to grant **Without keys** or **With keys** access. A full grant requires **Full** trust on
+both sides. An entire-subscription grant includes future members and follows the source order.
+Individual grants apply to the selected profiles. Enable **Publish to clients** with a public grant
+to advertise its backup address to the app. See [the two views and their permissions](outbounds.md#replicate-subscriptions-and-configurations).

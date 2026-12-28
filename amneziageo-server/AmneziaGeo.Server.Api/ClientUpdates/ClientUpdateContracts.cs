@@ -24,6 +24,8 @@ namespace AmneziaGeo.Server.Api.ClientUpdates;
 /// <param name="PanelPort">The port of the panel.</param>
 /// <param name="DefaultDirectory">The directory the store takes when the settings name none.</param>
 /// <param name="Url">The address the clients read the releases at.</param>
+/// <param name="AdditionalSources">Additional release sources advertised to clients.</param>
+/// <param name="LinkedOnly">Restricts downloads to linked servers.</param>
 public sealed record ClientUpdateResponse(
     bool IsEnabled,
     string Source,
@@ -41,10 +43,12 @@ public sealed record ClientUpdateResponse(
     StoreStatus? Status,
     int PanelPort,
     string DefaultDirectory,
-    string Url);
+    string Url,
+    IReadOnlyList<ClientUpdateSource> AdditionalSources,
+    bool LinkedOnly = false);
 
 /// <summary>
-/// The settings the releases of the client are changed with; a token left out keeps the one held.
+/// Changes the release service settings.
 /// </summary>
 public sealed record ClientUpdateRequest(
     bool IsEnabled,
@@ -54,7 +58,9 @@ public sealed record ClientUpdateRequest(
     string? Directory,
     int? Port,
     string? Path,
-    bool? Default);
+    bool? Default,
+    IReadOnlyList<ClientUpdateSource?>? AdditionalSources = null,
+    bool? LinkedOnly = null);
 
 /// <summary>
 /// Turns the settings of the releases into what the panel reads and back.
@@ -87,27 +93,39 @@ public static class ClientUpdateAnswers
             status,
             panel.Port,
             ClientUpdateServer.DefaultDirectory,
-            Url(settings, panel, host));
+            Url(settings, panel, host),
+            settings.AdditionalSources,
+            settings.LinkedOnly);
     }
 
     /// <summary>
-    /// Returns what a request asks the releases to become; a request without a token keeps the one held.
+    /// Retains the management token only for the same service.
     /// </summary>
     public static ClientUpdateSettings Draft(ClientUpdateRequest request, ClientUpdateSettings held)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(held);
 
+        var source = Trim(request.Source) is { Length: > 0 } selected ? selected : ClientUpdateDefaults.Own;
+        var address = Trim(request.Address);
+        var sameService = source == held.Source && (held.Own || address.TrimEnd('/') == held.Address.TrimEnd('/'));
+        var token = request.Token?.Trim() ?? (sameService ? held.Token : string.Empty);
+
         return new ClientUpdateSettings
         {
             IsEnabled = request.IsEnabled,
-            Source = Trim(request.Source) is { Length: > 0 } source ? source : ClientUpdateDefaults.Own,
-            Address = Trim(request.Address),
-            Token = request.Token is null ? held.Token : request.Token.Trim(),
+            LinkedOnly = request.LinkedOnly ?? held.LinkedOnly,
+            DownloadTokenHash = held.DownloadTokenHash,
+            Source = source,
+            Address = address,
+            Token = token,
             Directory = Trim(request.Directory),
             Port = request.Port ?? 0,
             Path = Trim(request.Path).Trim('/'),
             Default = request.Default ?? true,
+            AdditionalSources = request.AdditionalSources?
+                .Select(source => new ClientUpdateSource(Trim(source?.Url), Trim(source?.Pin).ToLowerInvariant()))
+                .ToArray() ?? held.AdditionalSources,
         };
     }
 
@@ -120,7 +138,7 @@ public static class ClientUpdateAnswers
         ArgumentNullException.ThrowIfNull(panel);
         ArgumentNullException.ThrowIfNull(host);
 
-        if (!settings.IsEnabled)
+        if (!settings.IsEnabled || (settings.Own && settings.LinkedOnly))
         {
             return string.Empty;
         }
@@ -130,7 +148,8 @@ public static class ClientUpdateAnswers
             return settings.Address.Length > 0 ? settings.Address.TrimEnd('/') + "/" : string.Empty;
         }
 
-        var named = host.Contains(':', StringComparison.Ordinal) ? $"[{host}]" : host;
+        var bare = host.Trim('[', ']');
+        var named = bare.Contains(':', StringComparison.Ordinal) ? $"[{bare}]" : bare;
 
         return string.Create(CultureInfo.InvariantCulture, $"https://{named}:{settings.PortOr(panel.Port)}{settings.Prefix}/");
     }

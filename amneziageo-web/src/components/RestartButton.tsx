@@ -1,3 +1,4 @@
+import { useInstalled } from "@/api/components"
 import { useResolver, useRestartResolver } from "@/api/dns"
 import { usePanel, useRestartPanel } from "@/api/panel"
 import { scopes } from "@/api/scopes"
@@ -9,11 +10,12 @@ export function RestartButton() {
   const t = useText()
   const user = useAppSelector((s) => s.auth.user)
   const panel = usePanel().data
-  const resolver = useResolver(false).data
+  const vpn = useInstalled()("amnezia")
+  const resolver = useResolver(false, vpn).data
   const panelRestart = useRestartPanel()
   const resolverRestart = useRestartResolver()
   const panelDue = holds(user, scopes.manageAccess) && panel?.pending === true
-  const resolverDue = holds(user, scopes.manageRouting) && resolver?.pending === true
+  const resolverDue = vpn && holds(user, scopes.manageRouting) && resolver?.pending === true
   const busy = panelRestart.isPending || resolverRestart.isPending
 
   if (!panelDue && !resolverDue && !busy) {

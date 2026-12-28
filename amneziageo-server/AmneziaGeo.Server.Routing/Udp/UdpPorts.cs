@@ -14,7 +14,7 @@ public sealed class UdpPorts : IDisposable
     private readonly Dictionary<IPAddress, IPAddress> _relayAddresses = [];
     private volatile IReadOnlyDictionary<string, int> _vpn = new Dictionary<string, int>();
     private volatile IReadOnlyDictionary<int, int> _quic = new Dictionary<int, int>();
-    private Func<IPEndPoint, IPEndPoint?>? _resolve;
+    private Func<string, IPEndPoint, IPEndPoint?>? _resolve;
 
     public IReadOnlyDictionary<string, int> Vpn => _vpn;
 
@@ -22,9 +22,9 @@ public sealed class UdpPorts : IDisposable
 
     public Task<IDisposable> HoldAsync(CancellationToken ct) => _changes.HoldAsync(ct);
 
-    public IPEndPoint Public(IPEndPoint endpoint) => _resolve?.Invoke(endpoint) ?? endpoint;
+    public IPEndPoint Public(string name, IPEndPoint endpoint) => _resolve?.Invoke(name, endpoint) ?? endpoint;
 
-    public void SetResolver(Func<IPEndPoint, IPEndPoint?>? resolve) => _resolve = resolve;
+    public void SetResolver(Func<string, IPEndPoint, IPEndPoint?>? resolve) => _resolve = resolve;
 
     public ServerConfig Runtime(ServerConfig config) => _vpn.TryGetValue(config.Name, out var port)
         ? config with { ListenPort = port, UdpPrivate = true } : config;

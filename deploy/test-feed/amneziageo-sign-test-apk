@@ -1,0 +1,17 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+if [ "$#" -ne 2 ] || [ ! -f "$1" ] || [ -e "$2" ] || [ -L "$2" ]; then
+    echo 'Usage: amneziageo-sign-test-apk INPUT_APK NEW_OUTPUT_APK' >&2
+    exit 2
+fi
+name=$(basename -- "$2")
+if [ "$(basename -- "$1")" != "$name" ]; then
+    echo 'Input and output APK names must match' >&2
+    exit 2
+fi
+staging=$(mktemp --tmpdir="$(dirname -- "$2")" .amneziageo-signed.XXXXXXXX)
+trap 'rm -f -- "$staging"' EXIT
+sudo -n /usr/bin/python3 -I /usr/local/lib/amneziageo-test/sign-apk.py "$name" < "$1" > "$staging"
+mv -T --no-clobber -- "$staging" "$2"
+test ! -e "$staging"

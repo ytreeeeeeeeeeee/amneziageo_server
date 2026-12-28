@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using AmneziaGeo.Server.Awg.Config;
 using AmneziaGeo.Server.Awg.Device;
+using AmneziaGeo.Server.Awg.Netlink;
 using AmneziaGeo.Server.Core.Crypto;
 using AmneziaGeo.Server.Routing.Host;
 using AmneziaGeo.Server.Routing.Udp;
@@ -21,7 +22,7 @@ public sealed class SharedUdpHost(UdpPorts ports, IHostNetwork network, IAwgDevi
     private readonly Dictionary<int, UdpBackend[]> _backends = [];
     private volatile UdpFront[] _visible = [];
     private string _stamp = "";
-    private IReadOnlyDictionary<string, string> _remembered = new Dictionary<string, string>();
+    private readonly SharedUdpRelays _relays = new();
     private readonly CancellationTokenSource _stopping = new();
     private Task _writing = Task.CompletedTask;
     private bool _loaded;
@@ -43,13 +44,15 @@ public sealed class SharedUdpHost(UdpPorts ports, IHostNetwork network, IAwgDevi
         _gate.Wait();
         try
         {
-            if (Resolve(endpoint) is not null)
+            var backend = "vpn:" + name;
+            if (_visible.Any(one => one.Client(endpoint, backend) is not null))
             {
                 return endpoint;
             }
 
-            var front = _visible.FirstOrDefault(one => one.HasBackend("vpn:" + name));
-            return front?.Relay("vpn:" + name, endpoint) ?? endpoint;
+            var front = _visible.FirstOrDefault(one => one.HasBackend(backend));
+            var client = _relays.Client(endpoint, backend) ?? endpoint;
+            return front?.Relay(backend, client) ?? client;
         }
         finally
         {
@@ -156,15 +159,14 @@ public sealed class SharedUdpHost(UdpPorts ports, IHostNetwork network, IAwgDevi
                 {
                     if (_fronts.TryGetValue(port, out var failed) && !failed.IsRunning)
                     {
-                        _remembered = _remembered.Concat(failed.Mappings).GroupBy(one => one.Key)
-                            .ToDictionary(group => group.Key, group => group.Last().Value);
                         _fronts.Remove(port);
                         await failed.DisposeAsync().ConfigureAwait(false);
                     }
 
                     if (!_fronts.TryGetValue(port, out var front))
                     {
-                        front = new UdpFront(port, logger, OperatingSystem.IsLinux() ? ports.QuicRelayAddress : null);
+                        var relay = OperatingSystem.IsLinux() ? ports.QuicRelayAddress : default(Func<IPAddress, IPAddress?>);
+                        front = new UdpFront(port, logger, relay, _relays.Reserve, _relays.Retire);
                         _fronts[port] = front;
                         created.Add(port);
                     }
@@ -263,9 +265,9 @@ public sealed class SharedUdpHost(UdpPorts ports, IHostNetwork network, IAwgDevi
                 _backends[port] = targets;
             }
             _visible = [.. _fronts.Values];
-            ports.SetResolver(endpoint => Resolve(endpoint));
+            ports.SetResolver((name, endpoint) => Resolve(endpoint, name));
             _stamp = stamp;
-            if (directory is not null && _writing.IsCompleted)
+            if (_writing.IsCompleted)
             {
                 _writing = WatchMappingsAsync();
             }
@@ -281,10 +283,14 @@ public sealed class SharedUdpHost(UdpPorts ports, IHostNetwork network, IAwgDevi
     /// </summary>
     public IPEndPoint? Resolve(IPEndPoint endpoint, string? backend = null)
     {
-        var current = _visible.Select(one => one.Client(endpoint)).FirstOrDefault(one => one is not null);
-        return current ?? (backend is not null && (_remembered.TryGetValue("vpn:" + backend + "|" + endpoint, out var text)
-                || _remembered.TryGetValue(backend + "|" + endpoint, out text))
-            && IPEndPoint.TryParse(text, out var original) ? original : null);
+        if (backend is not null)
+        {
+            var name = "vpn:" + backend;
+            return _relays.Client(endpoint, name);
+        }
+
+        var active = _visible.Select(one => one.Client(endpoint)).FirstOrDefault(one => one is not null);
+        return active ?? _relays.Client(endpoint);
     }
 
     private async Task LoadMappingsAsync(CancellationToken ct)
@@ -304,9 +310,9 @@ public sealed class SharedUdpHost(UdpPorts ports, IHostNetwork network, IAwgDevi
 
             var saved = JsonSerializer.Deserialize<SavedRelays>(await File.ReadAllTextAsync(file, ct).ConfigureAwait(false), ProxyCatalog.Json);
             if (saved is { Version: 1, Mappings: not null } && saved.Created <= DateTimeOffset.UtcNow && DateTimeOffset.UtcNow - saved.Created < TimeSpan.FromMinutes(10)
-                && saved.Mappings.Count <= 16384)
+                && saved.Mappings.Count <= SharedUdpRelays.MaximumSaved)
             {
-                _remembered = saved.Mappings;
+                _relays.Restore(saved.Mappings);
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
@@ -340,6 +346,7 @@ public sealed class SharedUdpHost(UdpPorts ports, IHostNetwork network, IAwgDevi
 
     private async Task WriteMappingsAsync(CancellationToken ct)
     {
+        _relays.Prune(HeldRelays);
         if (directory is null)
         {
             return;
@@ -347,12 +354,29 @@ public sealed class SharedUdpHost(UdpPorts ports, IHostNetwork network, IAwgDevi
 
         try
         {
-            var mappings = _visible.SelectMany(one => one.Mappings).Take(16384).ToDictionary(one => one.Key, one => one.Value);
-            await ProxyCatalog.WriteAsync(Path.Combine(directory, "peers.json"), new SavedRelays(1, DateTimeOffset.UtcNow, mappings), ct).ConfigureAwait(false);
+            var mappings = _relays.Save();
+            var file = Path.Combine(directory, "peers.json");
+            var saved = new SavedRelays(1, DateTimeOffset.UtcNow, mappings);
+            await ProxyCatalog.WriteAsync(file, saved, ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             logger.LogWarning(ex, "The UDP peer mappings could not be saved");
+        }
+    }
+
+    private HashSet<IPEndPoint>? HeldRelays(string backend)
+    {
+        try
+        {
+            var name = backend["vpn:".Length..];
+            var device = devices.Find(name);
+            return device is null ? [] : device.Peers.Select(one => one.Endpoint).OfType<IPEndPoint>().ToHashSet();
+        }
+        catch (Exception ex) when (ex is NetlinkException or IOException or SocketException or InvalidOperationException)
+        {
+            logger.LogWarning(ex, "The UDP relays held by {Backend} could not be checked", backend);
+            return null;
         }
     }
 

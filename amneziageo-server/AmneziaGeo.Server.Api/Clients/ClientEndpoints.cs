@@ -1,9 +1,11 @@
 using AmneziaGeo.Server.Core.Tls;
 using System.Net;
 using AmneziaGeo.Server.Api.Auth;
+using AmneziaGeo.Server.Api.Status;
 using AmneziaGeo.Server.Api.Dns;
 using AmneziaGeo.Server.Api.Rules;
 using AmneziaGeo.Server.Api.Subscriptions;
+using AmneziaGeo.Server.Subscriptions;
 using AmneziaGeo.Server.Api.Web;
 using AmneziaGeo.Server.Auth;
 using AmneziaGeo.Server.Awg.Client;
@@ -33,25 +35,26 @@ public static partial class ClientEndpoints
         reading.MapGet("/{id:long}/statistics", StatisticsAsync).RequireScope(Scopes.ManageAccess);
 
         var writing = routes.MapGroup("/api/clients").RequireScope(Scopes.ManageClients);
+        writing.AddEndpointFilter(InboundAccessApplication.CheckAsync);
         writing.MapGet("/draft", DraftAsync);
         writing.MapGet("/{id:long}/config", TextAsync);
-        var changing = writing.MapGroup(string.Empty).AddEndpointFilter(async (context, next) =>
+        var changing = writing.MapGroup(string.Empty).NotifyPeers("amnezia", "subscriptions").AddEndpointFilter(async (context, next) =>
         {
             var host = context.HttpContext.RequestServices.GetRequiredService<EndpointKeeper>();
             using var hold = await host.HoldAsync(context.HttpContext.RequestAborted).ConfigureAwait(false);
 
             return await next(context).ConfigureAwait(false);
         });
-        changing.MapPost("/", AddAsync);
-        changing.MapPost("/apply", ApplyAsync);
+        changing.MapPost("/", AddAsync).Recheck(ServiceChecks.Resolver);
+        changing.MapPost("/apply", ApplyAsync).Recheck(ServiceChecks.Resolver);
         changing.MapPost("/import", ImportAsync);
-        changing.MapPost("/switch", SwitchAllAsync);
-        changing.MapPost("/remove", RemoveAllAsync);
-        changing.MapPut("/{id:long}", ChangeAsync);
+        changing.MapPost("/switch", SwitchAllAsync).Recheck(ServiceChecks.Resolver);
+        changing.MapPost("/remove", RemoveAllAsync).Recheck(ServiceChecks.Resolver);
+        changing.MapPut("/{id:long}", ChangeAsync).Recheck(ServiceChecks.Resolver);
         changing.MapPost("/{id:long}/limits/reset", ResetLimitsAsync);
         changing.MapPost("/{id:long}/traffic/reset", ResetTrafficAsync);
-        changing.MapPost("/{id:long}/switch", SwitchAsync);
-        changing.MapDelete("/{id:long}", RemoveAsync);
+        changing.MapPost("/{id:long}/switch", SwitchAsync).Recheck(ServiceChecks.Resolver);
+        changing.MapDelete("/{id:long}", RemoveAsync).Recheck(ServiceChecks.Resolver);
 
         return routes;
     }
@@ -67,16 +70,24 @@ public static partial class ClientEndpoints
         ClientSignals signals,
         CancellationToken ct)
     {
-        var endpoints = await configs.ListAsync(ct).ConfigureAwait(false);
-        var clients = config is null
-            ? await store.ListAsync(ct).ConfigureAwait(false)
-            : await store.ListAsync(config.Value, ct).ConfigureAwait(false);
+        var selected = config.HasValue ? await configs.FindAsync(config.Value, ct).ConfigureAwait(false) : null;
+        if (config.HasValue && selected is null)
+        {
+            var empty = Array.Empty<ClientResponse>();
+            return Results.Ok(empty);
+        }
+
+        var endpoints = selected is null ? await configs.ListAsync(ct).ConfigureAwait(false) : new[] { selected };
+        var clients = config.HasValue
+            ? await store.ListAsync(config.Value, ct).ConfigureAwait(false)
+            : await store.ListAsync(ct).ConfigureAwait(false);
+        var grouped = clients.GroupBy(client => client.ConfigId)
+            .ToDictionary(group => group.Key, group => group.ToArray());
         var secrets = Secrets(context);
         var answers = new List<ClientResponse>(clients.Count);
         foreach (var endpoint in endpoints)
         {
-            var mine = clients.Where(client => client.ConfigId == endpoint.Id).ToArray();
-            if (mine.Length == 0)
+            if (!grouped.TryGetValue(endpoint.Id, out var mine))
             {
                 continue;
             }
@@ -84,15 +95,13 @@ public static partial class ClientEndpoints
             var states = host.States(endpoint, mine);
             for (var index = 0; index < mine.Length; index++)
             {
-                answers.Add(Told(
-                    ClientAnswers.Client(
-                        mine[index],
-                        endpoint.Name,
-                        Seen(states[index], endpoint, mine[index], guard),
-                        secrets,
-                        guard.Cut(endpoint.Name, mine[index].PublicKey),
-                        ledger.Of(mine[index])),
-                    signals));
+                var client = mine[index];
+                var seen = Seen(states[index], endpoint, client, guard);
+                var cut = guard.Cut(endpoint.Name, client.PublicKey);
+                var traffic = ledger.Of(client);
+                var response = ClientAnswers.Client(client, endpoint.Name, seen, secrets, cut, traffic);
+                var announced = Told(response, signals);
+                answers.Add(announced);
             }
         }
 
@@ -287,10 +296,12 @@ public static partial class ClientEndpoints
 
         var proxyList = await AmneziaGeo.Server.Api.Services.ProxyOffer.ConfigAsync(
             context.RequestServices, endpoint, client, template, host, ct).ConfigureAwait(false);
+        var updateSources = await AmneziaGeo.Server.Api.Services.UpdatesOffer.ConfigAsync(
+            context.RequestServices, panel, host, [endpoint], client, ct).ConfigureAwait(false);
         return Results.Ok(new ClientConfigResponse(
             ClientText.FileName(endpoint, client, naming, host),
-            ClientText.Text(endpoint, client, template, names, picked, held.Files, servicesTls, proxyList),
-            ClientLink.Link(endpoint, client, template, names, ClientText.Title(endpoint, client, naming, host), picked, held.Files, servicesTls, proxyList),
+            ClientText.Text(endpoint, client, template, names, picked, held.Files, servicesTls, proxyList, updateSources),
+            ClientLink.Link(endpoint, client, template, names, ClientText.Title(endpoint, client, naming, host), picked, held.Files, servicesTls, proxyList, updateSources),
             address,
             Miss(subscriptions.Current, client),
             carried.Fault,
@@ -357,6 +368,7 @@ public static partial class ClientEndpoints
             return Explain(result);
         }
 
+        http.Items[InboundAccessApplication.CreatedId] = result.Record!.Id;
         var endpoint = await SettleAsync(result.Record!.ConfigId, [], configs, store, host, endpoints, ct)
             .ConfigureAwait(false);
 
@@ -388,6 +400,12 @@ public static partial class ClientEndpoints
         if (held is null)
         {
             return Refuse(StatusCodes.Status404NotFound, "unknown-client", $"there is no client under the number {id}");
+        }
+
+        if (held.InboundAccess is not null && request.InboundAccess is null && request.Inbound is not null
+            && InboundName.Read(request.Inbound, held.Inbound) != held.Inbound)
+        {
+            return Refuse(400, "inbound-access-required", "change the structured access sources instead of the legacy inbound mode");
         }
 
         if (await RuleNaming.RefuseAsync(http, rules, RuleSide.Clients, held.Name, request.Rules, ct).ConfigureAwait(false) is { } refused)
@@ -690,7 +708,7 @@ public static partial class ClientEndpoints
                 sync.Message));
         }
 
-        await FirewallAsync(configs, store, endpoints, ct).ConfigureAwait(false);
+        await InboundAccessApplication.RequireAsync(configs, store, endpoints, ct).ConfigureAwait(false);
 
         return Results.Ok(answers);
     }
@@ -712,7 +730,7 @@ public static partial class ClientEndpoints
 
         var clients = await store.ListAsync(configId, ct).ConfigureAwait(false);
         await host.SyncAsync(endpoint, clients, gone, ct).ConfigureAwait(false);
-        await FirewallAsync(configs, store, endpoints, ct).ConfigureAwait(false);
+        await InboundAccessApplication.RequireAsync(configs, store, endpoints, ct).ConfigureAwait(false);
 
         return endpoint;
     }
@@ -750,7 +768,7 @@ public static partial class ClientEndpoints
 
         if (touched.Count > 0)
         {
-            await FirewallAsync(configs, store, endpoints, ct).ConfigureAwait(false);
+            await InboundAccessApplication.RequireAsync(configs, store, endpoints, ct).ConfigureAwait(false);
         }
 
         return unsynced;
@@ -792,10 +810,12 @@ public static partial class ClientEndpoints
         ClientSignals signals,
         CancellationToken ct)
     {
-        var held = new List<TunnelClient>(ids.Count);
-        foreach (var id in ids.Distinct())
+        var unique = ids.Distinct().ToArray();
+        var clients = await store.ByIdsAsync(unique, ct).ConfigureAwait(false);
+        var held = new List<TunnelClient>(clients.Count);
+        foreach (var id in unique)
         {
-            if (await store.FindAsync(id, ct).ConfigureAwait(false) is { IsEnabled: true } client)
+            if (clients.TryGetValue(id, out var client) && client.IsEnabled)
             {
                 held.Add(client);
             }
@@ -803,7 +823,8 @@ public static partial class ClientEndpoints
 
         if (held.Count > 0)
         {
-            await signals.SendAsync(held, await configs.ListAsync(ct).ConfigureAwait(false), ct).ConfigureAwait(false);
+            var endpoints = await configs.ListAsync(ct).ConfigureAwait(false);
+            await signals.SendAsync(held, endpoints, ct).ConfigureAwait(false);
         }
     }
 
@@ -821,7 +842,9 @@ public static partial class ClientEndpoints
     private static IResult Missing(long id) =>
         Refuse(StatusCodes.Status404NotFound, "unknown-config", $"there is no endpoint under the number {id}");
 
-    private static IResult Explain(ClientResult result) => Refuse(Status(result.Outcome), result.Code, result.Message);
+    private static IResult Explain(ClientResult result) => result.AddressConflict is { } conflict
+        ? Results.Conflict(new { error = result.Code, result.Message, conflict })
+        : Refuse(Status(result.Outcome), result.Code, result.Message);
 
     private static int Status(ClientOutcome outcome) => outcome switch
     {

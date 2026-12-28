@@ -239,10 +239,12 @@ public sealed partial class TemplateStore
             return await RenewDefaultAsync(renewed, ct).ConfigureAwait(false);
         }
 
+        var snapshot = SnapshotJson(renewed);
         var count = await _db.Templates
             .Where(template => template.Id == renewed.Id && template.UpdatedUtc == renewed.UpdatedUtc)
             .ExecuteUpdateAsync(setters => setters
                 .SetProperty(template => template.AllowedIps, string.Join(", ", renewed.AllowedIps))
+                .SetProperty(template => template.DnsSnapshotJson, snapshot)
                 .SetProperty(template => template.Missed, string.Join(", ", renewed.Missed))
                 .SetProperty(template => template.RefreshedUtc, renewed.RefreshedUtc), ct)
             .ConfigureAwait(false);
@@ -438,6 +440,8 @@ public sealed partial class TemplateStore
         ProxyFailover = entity.ProxyFailover,
         PresetsOnly = entity.PresetsOnly,
         Limits = TrafficLimitsData.Read(entity.LimitsJson),
+        DnsSnapshot = entity.DnsSnapshotJson is null ? null
+            : JsonSerializer.Deserialize<TemplateDnsSnapshot>(entity.DnsSnapshotJson, DefaultJson),
         RoutingDns = entity.RoutingDnsJson.Length == 0 ? null
             : JsonSerializer.Deserialize<TemplateRoutingDns>(entity.RoutingDnsJson, DefaultJson),
         RefreshedUtc = entity.RefreshedUtc,
@@ -461,10 +465,14 @@ public sealed partial class TemplateStore
         entity.ProxyFailover = template.ProxyFailover;
         entity.PresetsOnly = template.PresetsOnly;
         entity.LimitsJson = TrafficLimitsData.Write(template.Limits);
+        entity.DnsSnapshotJson = SnapshotJson(template);
         entity.RoutingDnsJson = template.RoutingDns is null ? string.Empty
             : JsonSerializer.Serialize(template.RoutingDns, DefaultJson);
         entity.RefreshedUtc = template.RefreshedUtc;
     }
+
+    private static string? SnapshotJson(ClientTemplate template) =>
+        template.DnsSnapshot is null ? null : JsonSerializer.Serialize(template.DnsSnapshot, DefaultJson);
 
     private static ClientTemplate Whole(ClientTemplate draft) => draft with
     {

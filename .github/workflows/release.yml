@@ -3,11 +3,11 @@ name: release
 
 on:
   push:
-    tags: ['v*']
+    tags: ['v*', '!v*-test*']
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag: vX.Y.Z.0, vX.Y.Z.W-beta.N or vX.Y.Z.W-test.N'
+        description: 'Release tag: vX.Y.Z.0 or vX.Y.Z.W-beta.N'
         required: true
         type: string
 
@@ -17,7 +17,7 @@ permissions:
 
 env:
   IMAGE: ghcr.io/${{ github.repository_owner }}/amneziageo-server
-  UPDATES_IMAGE: ghcr.io/${{ github.repository_owner }}/amneziageo-updates
+  COMPONENT_IMAGE_PREFIX: ghcr.io/${{ github.repository_owner }}/amneziageo
 
 jobs:
   version:
@@ -96,14 +96,16 @@ jobs:
           for kind in tar.gz pack files; do
             mv "out/amneziageo-server.$kind" "dist/amneziageo-server-$VERSION-linux-${{ matrix.arch }}.$kind"
           done
-      - name: Package of the client updates server
+      - name: Package standalone components
         shell: bash
         env:
           VERSION: ${{ needs.version.outputs.version }}
           RUNTIME: ${{ matrix.runtime }}
         run: |
-          deploy/publish.sh --updates
-          mv out/amneziageo-updates.tar.gz "dist/amneziageo-updates-$VERSION-linux-${{ matrix.arch }}.tar.gz"
+          for component in updates subscriptions configs; do
+            deploy/publish.sh "--$component"
+            mv "out/amneziageo-$component.tar.gz" "dist/amneziageo-$component-$VERSION-linux-${{ matrix.arch }}.tar.gz"
+          done
       - uses: actions/upload-artifact@v7
         with:
           name: package-${{ matrix.arch }}
@@ -214,24 +216,30 @@ jobs:
           digest=$(docker buildx imagetools inspect "$IMAGE:${RELEASE_TAG#v}" --format '{{json .Manifest}}' | jq -r .digest)
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
-  # The service of the client releases, an image of its own from the same tag.
-  updates-image:
-    env:
-      RELEASE_VERSION: ${{ needs.version.outputs.version }}
-      RELEASE_TAG: ${{ needs.version.outputs.release_tag }}
-      SOURCE_COMMIT: ${{ needs.version.outputs.source_commit }}
-      TAG_EXISTS: ${{ needs.version.outputs.tag_exists }}
+  component-images:
     needs: version
     strategy:
       matrix:
+        component: [updates, subscriptions, configs]
+        platform: [linux/amd64, linux/arm64]
         include:
           - platform: linux/amd64
             runner: ubuntu-24.04
-            name: amd64
+            arch: amd64
           - platform: linux/arm64
             runner: ubuntu-24.04-arm
-            name: arm64
+            arch: arm64
+          - component: updates
+            dockerfile: deploy/docker/Dockerfile.updates
+          - component: subscriptions
+            dockerfile: deploy/docker/components.Dockerfile
+            target: subscriptions
+          - component: configs
+            dockerfile: deploy/docker/components.Dockerfile
+            target: configs
     runs-on: ${{ matrix.runner }}
+    env:
+      COMPONENT_IMAGE: ghcr.io/${{ github.repository_owner }}/amneziageo-${{ matrix.component }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -246,41 +254,40 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           context: .
-          file: deploy/docker/Dockerfile.updates
+          file: ${{ matrix.dockerfile }}
+          target: ${{ matrix.target }}
           platforms: ${{ matrix.platform }}
           build-args: VERSION=${{ needs.version.outputs.version }}
-          cache-from: type=registry,ref=${{ env.UPDATES_IMAGE }}:buildcache-${{ matrix.name }}
-          cache-to: type=registry,ref=${{ env.UPDATES_IMAGE }}:buildcache-${{ matrix.name }},mode=max,ignore-error=true
+          cache-from: type=registry,ref=${{ env.COMPONENT_IMAGE }}:buildcache-${{ matrix.arch }}
+          cache-to: type=registry,ref=${{ env.COMPONENT_IMAGE }}:buildcache-${{ matrix.arch }},mode=max,ignore-error=true
           provenance: false
-          outputs: type=image,name=${{ env.UPDATES_IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          outputs: type=image,name=${{ env.COMPONENT_IMAGE }},push-by-digest=true,name-canonical=true,push=true
       - name: Keep the digest
         shell: bash
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
         run: |
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
           mkdir -p digests
-          digest='${{ steps.build.outputs.digest }}'
-          touch "digests/${digest#sha256:}"
+          touch "digests/${DIGEST#sha256:}"
       - uses: actions/upload-artifact@v7
         with:
-          name: updates-digest-${{ matrix.name }}
+          name: component-digest-${{ matrix.component }}-${{ matrix.arch }}
           path: digests/*
           if-no-files-found: error
 
-  updates-manifest:
-    env:
-      RELEASE_VERSION: ${{ needs.version.outputs.version }}
-      RELEASE_TAG: ${{ needs.version.outputs.release_tag }}
-      SOURCE_COMMIT: ${{ needs.version.outputs.source_commit }}
-      TAG_EXISTS: ${{ needs.version.outputs.tag_exists }}
-    needs: [version, updates-image]
+  component-manifests:
+    needs: [version, component-images]
     runs-on: ubuntu-24.04
     outputs:
-      digest: ${{ steps.merge.outputs.digest }}
+      updates: ${{ steps.merge.outputs.updates }}
+      subscriptions: ${{ steps.merge.outputs.subscriptions }}
+      configs: ${{ steps.merge.outputs.configs }}
     steps:
       - uses: actions/download-artifact@v8
         with:
-          pattern: updates-digest-*
+          pattern: component-digest-*
           path: digests
-          merge-multiple: true
       - uses: docker/setup-buildx-action@v4
       - uses: docker/login-action@v4
         with:
@@ -293,23 +300,37 @@ jobs:
         env:
           VERSION: ${{ needs.version.outputs.version }}
           CHANNEL: ${{ needs.version.outputs.channel }}
+          RELEASE_TAG: ${{ needs.version.outputs.release_tag }}
         run: |
-          tags=(-t "$UPDATES_IMAGE:$VERSION")
-          if [ "${RELEASE_TAG#v}" != "$VERSION" ]; then
-            tags+=(-t "$UPDATES_IMAGE:${RELEASE_TAG#v}")
-          fi
-          if [ "$CHANNEL" = stable ]; then
-            tags+=(-t "$UPDATES_IMAGE:latest")
-          fi
+          shopt -s nullglob
+          for component in updates subscriptions configs; do
+            image=$COMPONENT_IMAGE_PREFIX-$component
+            tags=(-t "$image:$VERSION")
+            if [ "${RELEASE_TAG#v}" != "$VERSION" ]; then
+              tags+=(-t "$image:${RELEASE_TAG#v}")
+            fi
+            if [ "$CHANNEL" = stable ]; then
+              tags+=(-t "$image:latest")
+            fi
 
-          sources=()
-          for digest in *; do
-            sources+=("$UPDATES_IMAGE@sha256:$digest")
+            sources=()
+            for arch in amd64 arm64; do
+              files=(component-digest-"$component"-"$arch"/*)
+              if [ "${#files[@]}" -ne 1 ]; then
+                echo "expected one $component digest for $arch" >&2
+                exit 1
+              fi
+
+              digest=${files[0]##*/}
+              [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
+              sources+=("$image@sha256:$digest")
+            done
+
+            docker buildx imagetools create "${tags[@]}" "${sources[@]}"
+            digest=$(docker buildx imagetools inspect "$image:${RELEASE_TAG#v}" --format '{{json .Manifest}}' | jq -r .digest)
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+            printf '%s=%s\n' "$component" "$image@$digest" >> "$GITHUB_OUTPUT"
           done
-
-          docker buildx imagetools create "${tags[@]}" "${sources[@]}"
-          digest=$(docker buildx imagetools inspect "$UPDATES_IMAGE:${RELEASE_TAG#v}" --format '{{json .Manifest}}' | jq -r .digest)
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
   publish:
     env:
@@ -317,7 +338,7 @@ jobs:
       RELEASE_TAG: ${{ needs.version.outputs.release_tag }}
       SOURCE_COMMIT: ${{ needs.version.outputs.source_commit }}
       TAG_EXISTS: ${{ needs.version.outputs.tag_exists }}
-    needs: [version, package, manifest, updates-manifest]
+    needs: [version, package, manifest, component-manifests]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -325,6 +346,8 @@ jobs:
           ref: ${{ needs.version.outputs.source_commit }}
           sparse-checkout: |
             deploy/amneziageo-server
+            deploy/components-settings.sh
+            deploy/components-docker.sh
             deploy/compose
             docs/compose.md
             docs/ru/compose.md
@@ -352,7 +375,9 @@ jobs:
           VERSION: ${{ needs.version.outputs.version }}
           CHANNEL: ${{ needs.version.outputs.channel }}
           DIGEST: ${{ needs.manifest.outputs.digest }}
-          UPDATES_DIGEST: ${{ needs.updates-manifest.outputs.digest }}
+          UPDATES_IMAGE: ${{ needs.component-manifests.outputs.updates }}
+          SUBSCRIPTIONS_IMAGE: ${{ needs.component-manifests.outputs.subscriptions }}
+          CONFIGS_IMAGE: ${{ needs.component-manifests.outputs.configs }}
           SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
         run: |
           set -euo pipefail
@@ -380,17 +405,33 @@ jobs:
             done | jq -s .
           )
 
-          updates=$(
-            for file in amneziageo-updates-*.tar.gz; do
-              base=${file%.tar.gz}
+          component_packages() {
+            local component=$1 arch file
+            for arch in x64 arm64; do
+              file=amneziageo-$component-$VERSION-linux-$arch.tar.gz
+              if [ ! -s "$file" ]; then
+                echo "missing $file" >&2
+                return 1
+              fi
               jq -n \
                 --arg name "$file" \
-                --arg arch "${base##*-linux-}" \
+                --arg arch "$arch" \
                 --argjson size "$(stat -c %s "$file")" \
                 --arg sha256 "$(sha256sum "$file" | cut -d' ' -f1)" \
                 '{name: $name, arch: $arch, size: $size, sha256: $sha256}'
             done | jq -s .
-          )
+          }
+
+          updates=$(component_packages updates)
+          subscriptions=$(component_packages subscriptions)
+          configs=$(component_packages configs)
+
+          {
+            cat ../deploy/components-settings.sh
+            printf '\n'
+            cat ../deploy/components-docker.sh
+          } > components-docker.sh
+          bash -n components-docker.sh
 
           jq -n \
             --arg version "$VERSION" \
@@ -399,11 +440,20 @@ jobs:
             --arg commit "$SOURCE_COMMIT" \
             --arg image "$IMAGE@$DIGEST" \
             --argjson packages "$packages" \
-            --arg updatesImage "$UPDATES_IMAGE@$UPDATES_DIGEST" \
+            --arg updatesImage "$UPDATES_IMAGE" \
             --argjson updates "$updates" \
+            --arg subscriptionsImage "$SUBSCRIPTIONS_IMAGE" \
+            --argjson subscriptions "$subscriptions" \
+            --arg configsImage "$CONFIGS_IMAGE" \
+            --argjson configs "$configs" \
+            --arg installerSha256 "$(sha256sum components-docker.sh | cut -d' ' -f1)" \
             --slurpfile compose compose-asset.json \
             '{version: $version, channel: $channel, published: $published, commit: $commit, image: $image, packages: $packages,
-              updates: {image: $updatesImage, packages: $updates}, compose: $compose[0]}' \
+              updates: {image: $updatesImage, packages: $updates},
+              subscriptions: {image: $subscriptionsImage, packages: $subscriptions},
+              configs: {image: $configsImage, packages: $configs},
+              componentsInstaller: {name: "components-docker.sh", sha256: $installerSha256},
+              compose: $compose[0]}' \
             > update.json
 
           key=$RUNNER_TEMP/update-signing.pem
@@ -428,5 +478,6 @@ jobs:
 
           cp ../deploy/amneziageo-server amneziageo-server
           gh release create "$RELEASE_TAG" "${flags[@]}" amneziageo-server-*.tar.gz amneziageo-server-*.pack \
-            amneziageo-server-*.files amneziageo-updates-*.tar.gz amneziageo-server-compose-*.zip \
-            update.json update.json.sig amneziageo-server
+            amneziageo-server-*.files amneziageo-updates-*.tar.gz amneziageo-subscriptions-*.tar.gz \
+            amneziageo-configs-*.tar.gz amneziageo-server-compose-*.zip \
+            update.json update.json.sig amneziageo-server components-docker.sh

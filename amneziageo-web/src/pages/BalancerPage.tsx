@@ -1,3 +1,4 @@
+import { BalancerRemove } from "@/pages/BalancerRemove"
 import { Navigate, useLocation, useNavigate, useParams } from "react-router-dom"
 import { draftOf, freshBalancer, useAddBalancer, useBalancers, useChangeBalancer } from "@/api/balancers"
 import { BalancerForm } from "@/components/BalancerForm"
@@ -40,7 +41,6 @@ function NewBalancer() {
 
 function HeldBalancer({ balancerId }: { balancerId: number }) {
   const t = useText()
-  const navigate = useNavigate()
   const back = useSpot("/routing/balancers")
   const close = useRelatedReturn(back)
   const balancers = useBalancers()
@@ -69,7 +69,7 @@ function HeldBalancer({ balancerId }: { balancerId: number }) {
       onSave={(draft) => void change.mutateAsync({ id: held.id, draft }).then(restart).catch(() => undefined)}
       onCancel={() => { change.reset(); restart() }}
       onClose={() => close({ outbound: held.name })}
-      onRemove={() => navigate(`/routing/balancers/${held.id}/delete`)}
+      removal={(controls) => <BalancerRemove {...controls} held={held} back={back} />}
     />
   )
 }

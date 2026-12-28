@@ -31,6 +31,8 @@ public sealed record RoutingPlan(
     IReadOnlyList<string> MissingClients,
     IReadOnlyList<string> Detached)
 {
+    public IReadOnlyList<string> DetachedRules { get; init; } = [];
+
     public IReadOnlyList<string> NewEntries { get; init; } = [];
 
     public IReadOnlyList<string> ReplacedEntries { get; init; } = [];
@@ -51,7 +53,14 @@ public sealed record RoutingAnswer(
     IReadOnlyList<string> Added,
     IReadOnlyList<string> Replaced,
     IReadOnlyList<string> Refused,
-    IReadOnlyList<string> Detached);
+    IReadOnlyList<string> Detached)
+{
+    public IReadOnlyList<RoutingRefusal> Issues { get; init; } = [];
+
+    public IReadOnlyList<string> DetachedRules { get; init; } = [];
+}
+
+public sealed record RoutingRefusal(string Kind, string Name, string Code);
 
 /// <summary>
 /// Takes a routing file in over the routing a server holds: a plan first, so the panel can show what will be added
@@ -79,6 +88,7 @@ public static class RoutingImport
         var added = new List<string>();
         var replaced = new List<string>();
         var refused = new List<string>();
+        var issues = new List<RoutingRefusal>();
         if (plan.Doc.Balancers is { Count: > 0 } groups && balancers is not null)
         {
             var existingGroups = (await balancers.ListAsync(ct).ConfigureAwait(false)).ToDictionary(one => one.Name, StringComparer.Ordinal);
@@ -98,7 +108,7 @@ public static class RoutingImport
                 var result = existing is null
                     ? await balancers.AddAsync(draft, ct).ConfigureAwait(false)
                     : await balancers.ChangeAsync(existing.Id, draft, ct).ConfigureAwait(false);
-                Keep(result.IsOk, existing is null ? added : replaced, refused, $"balancer '{group.Name}'", result.Message);
+                Keep(result.IsOk, existing is null ? added : replaced, "balancer", group.Name, result.Code, result.Message);
                 if (result.IsOk)
                 {
                     order.Add(result.Record!.Id);
@@ -114,7 +124,7 @@ public static class RoutingImport
         foreach (var one in plan.Doc.Rules.Where(one => one.Name != defaults))
         {
             var result = await rules.ImportCriterionAsync(ToCriterion(one), ct).ConfigureAwait(false);
-            Keep(result.IsOk, heldCriteria.ContainsKey(one.Name) ? replaced : added, refused, $"traffic rule '{one.Name}'", result.Message);
+            Keep(result.IsOk, heldCriteria.ContainsKey(one.Name) ? replaced : added, "traffic rule", one.Name, result.Code, result.Message);
             if (!result.IsOk)
             {
                 failed.Add(one.Name);
@@ -133,20 +143,20 @@ public static class RoutingImport
                 var imported = plan.Doc.Rules.SingleOrDefault(rule => rule.Name == one.Rules.SingleOrDefault());
                 if (fallback is null || imported is null || failed.Contains(imported.Name))
                 {
-                    refused.Add($"routing entry '{one.Name}': the default policy cannot be applied");
+                    Refuse("routing entry", one.Name, "default-policy-invalid", "the default policy cannot be applied");
                     continue;
                 }
 
                 var change = await rules.ChangeAsync(fallback.Id,
                     fallback with { Action = one.Action, Outbound = one.Outbound,
                         ProxyChoice = one.ProxyChoice ?? (one.Outbound == fallback.Outbound ? fallback.ProxyChoice : null) }, ct, ToCriterion(imported)).ConfigureAwait(false);
-                Keep(change.IsOk, replaced, refused, $"routing entry '{fallback.Name}'", change.Message);
+                Keep(change.IsOk, replaced, "routing entry", fallback.Name, change.Code, change.Message);
                 continue;
             }
 
             if (one.Rules is not { Count: > 0 } || one.Rules.Any(name => !known.ContainsKey(name) || failed.Contains(name)))
             {
-                refused.Add($"routing entry '{one.Name}': a traffic rule is missing");
+                Refuse("routing entry", one.Name, "unknown-traffic-rule", "a traffic rule is missing");
                 continue;
             }
 
@@ -169,7 +179,7 @@ public static class RoutingImport
                 ? await rules.ImportExceptionAsync(draft with { Id = legacy }, ct).ConfigureAwait(false)
                 : existing is not null ? await rules.ChangeAsync(existing.Id, draft, ct).ConfigureAwait(false)
                 : await rules.AddAsync(draft, ct).ConfigureAwait(false);
-            Keep(result.IsOk, existing is not null ? replaced : added, refused, $"routing entry '{one.Name}'", result.Message);
+            Keep(result.IsOk, existing is not null ? replaced : added, "routing entry", one.Name, result.Code, result.Message);
             if (result.IsOk)
             {
                 ordered.Add(result.Record!.Id);
@@ -190,12 +200,12 @@ public static class RoutingImport
             if (presetByName.TryGetValue(one.Name, out var found))
             {
                 var result = await presets.ChangeAsync(found.Id, draft, ct).ConfigureAwait(false);
-                Keep(result.IsOk, replaced, refused, $"preset '{one.Name}'", result.Message);
+                Keep(result.IsOk, replaced, "preset", one.Name, result.Code, result.Message);
                 continue;
             }
 
             var took = await presets.AddAsync(draft, ct).ConfigureAwait(false);
-            Keep(took.IsOk, added, refused, $"preset '{one.Name}'", took.Message);
+            Keep(took.IsOk, added, "preset", one.Name, took.Code, took.Message);
         }
 
         var heldSources = await sources.ListAsync(ct).ConfigureAwait(false);
@@ -207,15 +217,36 @@ public static class RoutingImport
             if (sourceByName.TryGetValue(one.Name, out var found))
             {
                 var result = await sources.ChangeAsync(found.Id, draft, ct).ConfigureAwait(false);
-                Keep(result.IsOk, replaced, refused, $"source '{one.Name}'", result.Message);
+                Keep(result.IsOk, replaced, "source", one.Name, result.Code, result.Message);
                 continue;
             }
 
             var took = await sources.AddAsync(draft, ct).ConfigureAwait(false);
-            Keep(took.IsOk, added, refused, $"source '{one.Name}'", took.Message);
+            Keep(took.IsOk, added, "source", one.Name, took.Code, took.Message);
         }
 
-        return new RoutingAnswer(added, replaced, refused, plan.Detached);
+        return new RoutingAnswer(added, replaced, refused, plan.Detached)
+        {
+            Issues = issues,
+            DetachedRules = plan.DetachedRules,
+        };
+
+        void Keep(bool took, List<string> landed, string kind, string name, string code, string message)
+        {
+            if (took)
+            {
+                landed.Add($"{kind} '{name}'");
+                return;
+            }
+
+            Refuse(kind, name, code, message);
+        }
+
+        void Refuse(string kind, string name, string code, string message)
+        {
+            issues.Add(new RoutingRefusal(kind, name, code));
+            refused.Add($"{kind} '{name}': {message}");
+        }
     }
 
     /// <summary>
@@ -271,6 +302,7 @@ public static class RoutingImport
             incomingGroups.SelectMany(one => one.Members).Where(member => !channels.Contains(member)), StringComparer.Ordinal);
         var missingClients = new SortedSet<string>(StringComparer.Ordinal);
         var detached = new List<string>();
+        var detachedRules = new List<string>();
         foreach (var rule in doc.Entries.OrderBy(rule => rule.Position))
         {
             var outbound = rule.Outbound.Trim();
@@ -291,6 +323,7 @@ public static class RoutingImport
                 continue;
             }
 
+            detachedRules.Add(rule.Name);
             detached.Add($"rule '{rule.Name}': {Why(goneOutbound, outbound, goneClients)}");
         }
 
@@ -306,6 +339,7 @@ public static class RoutingImport
             [.. missingClients],
             detached)
         {
+            DetachedRules = detachedRules,
             NewBalancers = [.. incomingGroups.Where(one => !existingGroups.Contains(one.Name)).Select(one => one.Name)],
             ReplacedBalancers = [.. incomingGroups.Where(one => existingGroups.Contains(one.Name)).Select(one => one.Name)],
             NewEntries = [.. doc.Entries.Where(one => !one.IsDefault && !entryNames.Contains(one.Name)).Select(one => one.Name)],
@@ -432,17 +466,6 @@ public static class RoutingImport
         DnsMode = source.DnsMode,
         DnsMembers = source.DnsMembers ?? new Dictionary<string, IReadOnlyList<string>>(),
     };
-
-    private static void Keep(bool took, List<string> landed, List<string> refused, string line, string message)
-    {
-        if (took)
-        {
-            landed.Add(line);
-            return;
-        }
-
-        refused.Add($"{line}: {message}");
-    }
 
     private static string Why(bool goneOutbound, string outbound, IReadOnlyCollection<string> goneClients)
     {

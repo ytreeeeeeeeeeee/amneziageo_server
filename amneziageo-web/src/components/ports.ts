@@ -1,3 +1,4 @@
+import { useEmbedded } from "@/api/components"
 import { useConfigs } from "@/api/configs"
 import { useProxies } from "@/api/proxies"
 import { useClientUpdates } from "@/api/clientUpdates"
@@ -5,6 +6,7 @@ import type { Config } from "@/api/configs"
 import { usePanel } from "@/api/panel"
 import { scopes } from "@/api/scopes"
 import { useSubscription } from "@/api/subscription"
+import { InvalidPanelPath } from "./pageReport"
 import { useText } from "@/i18n"
 import type { Text } from "@/i18n"
 import { holds } from "@/store/authSlice"
@@ -29,36 +31,46 @@ export function usePathHolders(mine: { proxy?: number; config?: number } = {}): 
   const t = useText()
   const user = useAppSelector((s) => s.auth.user)
   const may = holds(user, scopes.manageAccess)
+  const embedded = useEmbedded()
+  const readSubscription = may && embedded("subscriptions")
+  const readUpdates = may && holds(user, scopes.manageClientUpdates) && embedded("updates")
+  const readProxies = embedded("proxy")
   const panel = usePanel(may).data
-  const subscription = useSubscription(may).data
-  const proxies = useProxies().data ?? []
-  const updates = useClientUpdates(may && holds(user, scopes.manageClientUpdates)).data
-  const held: PathHolder[] = proxies
+  const subscription = useSubscription(readSubscription).data
+  const proxies = useProxies(readProxies).data
+  const updates = useClientUpdates(readUpdates).data
+  const held: PathHolder[] = (readProxies ? proxies ?? [] : [])
     .filter((one) => one.id !== mine.proxy && (mine.config === undefined || one.legacyConfigId !== mine.config))
     .map((one) => ({ port: one.listenPort || one.port, path: one.path, name: one.name }))
 
-  if (panel !== undefined && bare(panel.path).length > 0) {
+  if (may && panel !== undefined && typeof panel?.path !== "string") {
+    throw new InvalidPanelPath(panel?.path)
+  }
+  if (may && panel !== undefined && bare(panel.path).length > 0) {
     held.push({ port: panel.port, path: bare(panel.path), name: t("ports.panel") })
   }
 
-  if (subscription !== undefined && subscription.isEnabled && !subscription.separate) {
-    held.push({ port: null, path: bare(subscription.path), name: t("ports.subscription") })
+  if (readSubscription && subscription?.isEnabled) {
+    held.push({ port: subscription.separate ? subscription.port : null, path: bare(subscription.path), name: t("ports.subscription") })
   }
 
-  if (subscription !== undefined && subscription.isEnabled && subscription.separate) {
-    held.push({ port: subscription.port, path: bare(subscription.path), name: t("ports.subscription") })
-  }
-
-  if (updates !== undefined && updates.isEnabled && updates.source === "own") {
+  if (readUpdates && updates?.isEnabled && updates.source === "own") {
     held.push({ port: updates.port > 0 ? updates.port : panel?.port ?? null, path: bare(updates.path), name: t("tab.clientUpdates") })
   }
 
   return held
 }
 
+function useLocalConfigs() {
+  const embedded = useEmbedded()
+  const vpn = embedded("amnezia")
+  const configs = useConfigs(vpn)
+  return vpn ? configs.data ?? [] : []
+}
+
 export function useSocketHolders(mine: { config?: number } = {}): PathHolder[] {
   const t = useText()
-  const configs = useConfigs().data ?? []
+  const configs = useLocalConfigs()
 
   return configs
     .filter((one) => one.id !== mine.config && one.webSocket)
@@ -66,7 +78,7 @@ export function useSocketHolders(mine: { config?: number } = {}): PathHolder[] {
 }
 
 export function usePortHolders(mine: { config?: number } = {}): PortHolder[] {
-  const configs = useConfigs().data ?? []
+  const configs = useLocalConfigs()
 
   return configs.filter((one) => one.id !== mine.config).map((one) => ({ port: one.listenPort, name: one.name }))
 }

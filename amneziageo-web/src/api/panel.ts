@@ -217,9 +217,9 @@ function useRefreshing<TArgs>(call: (args: TArgs) => Promise<unknown>) {
   return useMutation({
     mutationFn: call,
     onSuccess: async () => {
+      void queryClient.invalidateQueries({ queryKey: ["firewall", "port"] })
       await queryClient.invalidateQueries({ queryKey: ["panel"] })
       await queryClient.invalidateQueries({ queryKey: ["proxies"] })
-      await queryClient.invalidateQueries({ queryKey: ["firewall", "port"] })
     },
   })
 }

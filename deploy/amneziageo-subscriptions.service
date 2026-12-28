@@ -1,0 +1,29 @@
+[Unit]
+Description=AmneziaGeo Subscription Server
+Documentation=https://github.com/bor-project/amneziageo_server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=amneziageo-subscriptions
+Group=amneziageo-subscriptions
+WorkingDirectory=/opt/amneziageo-subscriptions/current
+ExecStart=/opt/amneziageo-subscriptions/current/AmneziaGeo.Server.Subscriptions.Host
+Environment=DOTNET_NOLOGO=1
+Environment=Subscriptions__Directory=/var/lib/amneziageo-subscriptions
+EnvironmentFile=/etc/amneziageo-subscriptions/subscriptions.env
+UMask=0077
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/amneziageo-subscriptions
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

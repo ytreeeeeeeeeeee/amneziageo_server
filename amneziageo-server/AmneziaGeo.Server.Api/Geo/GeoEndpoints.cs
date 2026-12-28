@@ -29,6 +29,7 @@ public static class GeoEndpoints
         writing.MapPost("/sources/{id:long}/move", MoveAsync);
         writing.MapPost("/sources/{id:long}/update", UpdateAsync);
         writing.MapPost("/update", UpdateAllAsync);
+        writing.MapPost("/restore-defaults", RestoreDefaultsAsync);
 
         return routes;
     }
@@ -129,6 +130,26 @@ public static class GeoEndpoints
         await routes.SettleAsync(ct).ConfigureAwait(false);
 
         return Results.Ok(GeoAnswers.Source(fresh));
+    }
+
+    private static async Task<IResult> RestoreDefaultsAsync(
+        GeoStore store,
+        GeoRefresher refresher,
+        RouteApplier routes,
+        TemplateSchedule templates,
+        CancellationToken ct)
+    {
+        var restored = await store.RestoreDefaultsAsync(ct).ConfigureAwait(false);
+        foreach (var source in restored)
+        {
+            await refresher.RefreshAsync(source, ct).ConfigureAwait(false);
+        }
+
+        templates.Wake();
+        await routes.SettleAsync(ct).ConfigureAwait(false);
+        var held = await store.ListAsync(ct).ConfigureAwait(false);
+
+        return Results.Ok(held.Select(GeoAnswers.Source).ToArray());
     }
 
     private static async Task<IResult> UpdateAllAsync(

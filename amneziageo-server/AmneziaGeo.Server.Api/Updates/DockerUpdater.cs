@@ -23,7 +23,10 @@ public sealed record DockerPlace(
     IReadOnlyList<string> Files,
     string Service,
     string Data,
-    string Socket);
+    string Socket)
+{
+    internal string Build { get; init; } = string.Empty;
+}
 
 /// <summary>
 /// What the tool that moves the panel onto a release is told.
@@ -33,7 +36,20 @@ public sealed record DockerPlace(
 /// <param name="To">The version the panel moves to.</param>
 /// <param name="Data">The directory the data of the panel lies in, inside the container.</param>
 /// <param name="Work">The directory the log and the exit code of the update are written to.</param>
-public sealed record DockerHandover(string Image, string From, string To, string Data, string Work);
+/// <param name="BackupId">The snapshot to restore.</param>
+/// <param name="BackupIdentity">The image identity associated with the snapshot.</param>
+/// <param name="HelperImage">The image that runs the handover.</param>
+/// <param name="ComposeTag">The image tag to write into the compose environment.</param>
+public sealed record DockerHandover(
+    string Image,
+    string From,
+    string To,
+    string Data,
+    string Work,
+    string? BackupId = null,
+    string? BackupIdentity = null,
+    string? HelperImage = null,
+    string? ComposeTag = null);
 
 /// <summary>
 /// Moves a panel that runs in a compose project onto the image of a release.
@@ -56,6 +72,8 @@ public static partial class DockerUpdater
     public const string InnerSocket = "/var/run/docker.sock";
 
     private static readonly TimeSpan PullLimit = TimeSpan.FromMinutes(20);
+
+    private const long ArchiveLimit = 2L * 1024 * 1024 * 1024;
 
     /// <summary>
     /// Finds where the panel runs, or tells why it cannot move itself.
@@ -139,7 +157,10 @@ public static partial class DockerUpdater
             files,
             service,
             held,
-            bus);
+            bus)
+        {
+            Build = DockerEngine.Text(inspect["Image"]),
+        };
 
         return (place, string.Empty);
     }
@@ -168,7 +189,7 @@ public static partial class DockerUpdater
 
         return new JsonObject
         {
-            ["Image"] = handover.Image,
+            ["Image"] = handover.HelperImage ?? handover.Image,
             ["Entrypoint"] = new JsonArray(Tool),
             ["Cmd"] = new JsonArray(),
             ["Env"] = new JsonArray(
@@ -181,8 +202,11 @@ public static partial class DockerUpdater
                 "AMNEZIAGEO_UPDATE_FROM=" + handover.From,
                 "AMNEZIAGEO_UPDATE_TAG=" + handover.To,
                 "AMNEZIAGEO_UPDATE_DATA=" + handover.Data,
-                "AMNEZIAGEO_UPDATE_WORK=" + handover.Work),
-            ["Labels"] = new JsonObject { [Mark] = handover.To },
+                "AMNEZIAGEO_UPDATE_WORK=" + handover.Work,
+                "AMNEZIAGEO_UPDATE_BACKUP_ID=" + handover.BackupId,
+                "AMNEZIAGEO_UPDATE_BACKUP_IDENTITY=" + handover.BackupIdentity,
+                "AMNEZIAGEO_UPDATE_COMPOSE_TAG=" + handover.ComposeTag),
+            ["Labels"] = new JsonObject { [Mark + Scope(place)] = handover.To },
             ["Healthcheck"] = new JsonObject { ["Test"] = new JsonArray("NONE") },
             ["HostConfig"] = new JsonObject
             {
@@ -217,30 +241,82 @@ public static partial class DockerUpdater
         return repository + ":" + tag;
     }
 
+    public static async Task<string> LoadAsync(
+        string socket,
+        DockerPlace place,
+        UpdateOffer offer,
+        HttpClient http,
+        string folder,
+        CancellationToken ct)
+    {
+        var arch = UpdateModes.Arch();
+        var package = offer.Manifest.DockerPackages.FirstOrDefault(item =>
+            item.Arch == arch && item.Name == $"amneziageo-server-{offer.Manifest.Version}-linux-{arch}.docker.tar.gz");
+        if (package is null || package.Size <= 0 || package.Size > ArchiveLimit)
+        {
+            throw new InvalidDataException($"the test release {offer.Manifest.Version} carries no Docker archive for {arch}");
+        }
+
+        Directory.CreateDirectory(folder);
+        PackageUpdater.Room(folder, package.Size);
+        var archive = Path.Combine(folder, ".docker-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            await new PackageUpdater(http)
+                .DownloadAsync(new Uri(offer.Files, package.Name), archive, package, ct, ArchiveLimit)
+                .ConfigureAwait(false);
+            using var engine = new DockerEngine(socket);
+            await engine.LoadAsync(archive, PullLimit, ct).ConfigureAwait(false);
+            var expected = $"amneziageo-server-test:{offer.Manifest.Version}";
+            var image = await engine.ImageAsync(expected, ct).ConfigureAwait(false);
+            var id = DockerEngine.Text(image["Id"]);
+            if (id.Length == 0)
+            {
+                throw new InvalidDataException($"the archive does not contain {expected}");
+            }
+
+            var repository = Repository(place.Image);
+            var tag = offer.Manifest.Version.ToString();
+            await engine.TagAsync(id, repository, tag, ct).ConfigureAwait(false);
+
+            return $"{repository}:{tag}";
+        }
+        finally
+        {
+            File.Delete(archive);
+        }
+    }
+
     /// <summary>
     /// Starts the container that moves the panel onto a release; it stops the panel and starts it over.
     /// </summary>
     public static async Task StartAsync(string socket, DockerPlace place, DockerHandover handover, CancellationToken ct)
     {
         using var engine = new DockerEngine(socket);
-        await SweepAsync(engine, ct).ConfigureAwait(false);
-        var id = await engine.CreateAsync("amneziageo-server-update-" + handover.To, Spec(place, handover), ct)
+        await SweepAsync(engine, place, ct).ConfigureAwait(false);
+        var id = await engine.CreateAsync(HelperName(place, handover), Spec(place, handover), ct)
             .ConfigureAwait(false);
         await engine.StartAsync(id, ct).ConfigureAwait(false);
     }
 
+    private static string Scope(DockerPlace place) =>
+        place.Project == "amneziageo-server" && place.Service == "panel" ? string.Empty : $".{place.Project}.{place.Service}";
+
+    internal static string HelperName(DockerPlace place, DockerHandover handover) =>
+        "amneziageo-server-update-" + handover.To + Scope(place);
+
     /// <summary>
     /// Removes the containers that moved the panel and ended.
     /// </summary>
-    public static async Task SweepAsync(string socket, CancellationToken ct)
+    public static async Task SweepAsync(string socket, DockerPlace place, CancellationToken ct)
     {
         using var engine = new DockerEngine(socket);
-        await SweepAsync(engine, ct).ConfigureAwait(false);
+        await SweepAsync(engine, place, ct).ConfigureAwait(false);
     }
 
-    private static async Task SweepAsync(DockerEngine engine, CancellationToken ct)
+    internal static async Task SweepAsync(DockerEngine engine, DockerPlace place, CancellationToken ct)
     {
-        foreach (var (id, state) in await engine.ListAsync(Mark, ct).ConfigureAwait(false))
+        foreach (var (id, state) in await engine.ListAsync(Mark + Scope(place), ct).ConfigureAwait(false))
         {
             if (state is "exited" or "dead")
             {

@@ -1,7 +1,12 @@
+using System.Net;
+using System.Text.Json;
 using AmneziaGeo.Server.Cli;
 using AmneziaGeo.Server.Cli.Commands;
 using AmneziaGeo.Server.Core.Panel;
 using AmneziaGeo.Server.Dal;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
 
 namespace AmneziaGeo.Server.Tests;
 
@@ -30,7 +35,7 @@ public sealed class PanelCommandTests : IDisposable
     [Fact]
     public async Task AChangeBeforeTheFirstStartLeavesThePanelOnTheLoopbackUnderAFreshPath()
     {
-        Assert.Equal(0, await Run("panel", "set", "--channel", "test"));
+        Assert.Equal(0, await SetTestChannelAsync().ConfigureAwait(false));
 
         var held = PanelStore.Held(Database);
 
@@ -45,7 +50,7 @@ public sealed class PanelCommandTests : IDisposable
     {
         Assert.Equal(0, await Run("panel", "set", "--port", "9443"));
         var first = PanelStore.Held(Database);
-        Assert.Equal(0, await Run("panel", "set", "--channel", "test"));
+        Assert.Equal(0, await SetTestChannelAsync().ConfigureAwait(false));
         var second = PanelStore.Held(Database);
 
         Assert.NotNull(first);
@@ -77,8 +82,38 @@ public sealed class PanelCommandTests : IDisposable
             await context.Panel.SeedAsync(PanelDefaults.Settings with { Listen = ["127.0.0.1"], Path = "/" }, CancellationToken.None);
         }
 
-        Assert.Equal(0, await Run("panel", "set", "--channel", "test"));
+        Assert.Equal(0, await SetTestChannelAsync().ConfigureAwait(false));
         Assert.Equal("/", PanelStore.Held(Database)?.Prefix);
+    }
+
+    private async Task<int> SetTestChannelAsync()
+    {
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
+        await using var app = builder.Build();
+        var received = new TaskCompletionSource<(string? Path, string? Channel)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        app.Run(async context =>
+        {
+            var request = context.Request;
+            var payload = await request.ReadFromJsonAsync<JsonElement>(context.RequestAborted).ConfigureAwait(false);
+            if (!HttpMethods.IsPut(request.Method) || !payload.TryGetProperty("channel", out var channel))
+            {
+                context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                return;
+            }
+
+            received.TrySetResult((request.Path.Value, channel.GetString()));
+            await context.Response.WriteAsJsonAsync(payload, context.RequestAborted).ConfigureAwait(false);
+        });
+
+        var ct = TestContext.Current.CancellationToken;
+        await app.StartAsync(ct).ConfigureAwait(false);
+        await File.WriteAllTextAsync(Path.Combine(_folder.FullName, "health"), app.Urls.Single(), ct).ConfigureAwait(false);
+        var code = await Run("panel", "set", "--channel", "test").ConfigureAwait(false);
+        var target = await received.Task.WaitAsync(TimeSpan.FromSeconds(5), ct).ConfigureAwait(false);
+        Assert.Equal("test", target.Channel);
+        Assert.Equal(PanelStore.Held(Database)?.Prefix + "api/update/channel", target.Path);
+        return code;
     }
 
     private async Task<int> Run(params string[] words)

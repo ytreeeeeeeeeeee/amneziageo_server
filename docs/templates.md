@@ -4,7 +4,7 @@ A client template carries the values of a client file that are not the own of on
 at it instead of keeping a copy: changing a template changes every client that takes it, and the subscription of
 a client hands out the new file at once, because the file is built when it is asked for.
 
-A fresh database starts with the client template `default`. A template no client takes can be removed, a
+A fresh database starts with the built-in Default configuration. A template no client takes can be removed, a
 template a client takes is refused with `template-in-use` (409).
 
 The panel holds the templates in the tab `Templates` of `Clients`, next to the tab `Configs` with the clients
@@ -22,7 +22,7 @@ carry the choice of its template and a link to it.
 The Default row serves clients without a selected template. Its settings can be edited through the same form
 as a custom template; its name is fixed. Reset to defaults asks for confirmation and restores inheritance from
 the interface without removing clients, keys, assignments or custom templates. A custom template takes precedence
-over Default. Proxy selection in Default is included in authenticated hello and authorizes those clients at the proxy.
+over Default. A client can override the proxy list on either template.
 
 A fresh installation shows only Default. Further configurations are created by the user. Upgrades preserve all
 existing custom templates, including a previously seeded template named `default`, and keep the old inherited
@@ -31,6 +31,18 @@ behavior until Default is edited.
 `GET /api/templates/default` reads the settings, `PUT /api/templates/default` saves them and
 `POST /api/templates/default/reset` restores factory inheritance. The existing `/api/templates/defaults` endpoint
 continues to report factory placeholders. `template list` includes Default; `template reset-default` resets it.
+
+## Proxy order
+
+The template stores ordered `proxyIds`. Enable `proxyFailover` to send eligible
+proxies with the exported configuration and mark the v2 hello offer as automatic.
+With this switch off, clients inheriting the template receive a catalog via hello.
+The user controls proxy use on the device.
+
+On a client update, omitting `proxyIds` keeps the existing choice. Set it to
+`null` to inherit the template again. An array replaces the whole list and enables
+automatic publication for this client. An empty array suppresses all template
+entries. See [proxy selection and availability](transport-proxies.md#selection-and-availability).
 
 ## What a template names
 
@@ -47,7 +59,7 @@ With `Server lists only` the application of a client routes the configuration by
 
 ## Where the ranges come from
 
-The ranges are not written by hand. The template keeps a list of entries, the way the client keeps its lists:
+A template accepts individual addresses and networks as well as domains and geo categories.
 
 | Entry | Written as | Gives |
 |---|---|---|
@@ -59,8 +71,9 @@ The ranges are not written by hand. The template keeps a list of entries, the wa
 
 A network, address or domain can be added by pressing Enter, using Add in the input, or selecting a suggestion.
 A link contributes its host. The server queries both address families for domains and exact GeoSite names.
-Keywords and expressions have no address of their own. One pass asks at most 4000 names and stops after a minute; a name that
-did not answer in time counts as not found. An answer no packet goes to through a tunnel is left out: the machine
+Keywords and expressions have no address of their own. Each pass looks up at most 4000 names within a minute,
+including one retry for failed queries when saving or refreshing a template. A name with no current or saved addresses
+counts as missing. The panel omits addresses unsuitable for tunnel traffic, including the machine
 itself (`127.0.0.0/8`, `::1`), no address at all (`0.0.0.0/8`, `::`), a link-local or group address, the block from
 `240.0.0.0` and the broadcast. A name that answers with nothing else counts as not found. A private address stays,
 since a name of an inner resolver may lead to a host behind the server.
@@ -79,11 +92,17 @@ the template; when nothing came out, the default ranges go instead.
 A name server of the file inside the network of the interface, the resolver of the panel among them, answers only
 through the tunnel: when the ranges leave it out, it is added to `AllowedIPs` as a single address.
 
-The list is worked out again when the template is saved, by `Refresh` in the routing section
-(`POST /api/templates/{id}/refresh`), on
-its own once a day and right after the geo databases change: names move and geo databases update, and the files
-of the clients follow only after a new pass. When the name servers give no answer, the panel keeps the list it had
-and tries again in an hour.
+The panel recalculates the list when you save the template, when you select `Refresh` in the routing section
+(`POST /api/templates/{id}/refresh`), once a day and after a geo database update.
+
+The panel saves DNS answers separately for each name, DNS choice and address family. If some queries fail,
+the panel publishes successful changes and keeps the previous addresses for failed queries. It logs the
+failure count and checks the template again on the next hourly run. A valid negative reply removes the
+old addresses for that query. If all DNS queries fail, the saved list and its last refresh time stay unchanged.
+
+Templates saved before this update have only a merged list of ranges. On a partial refresh the panel keeps
+that original list alongside new addresses until it has received the missing answers. Removing entries from
+a template clears this temporary fallback.
 
 ## Routing by name
 
@@ -96,7 +115,8 @@ on every server as long as two names do not land on one address. The host leads 
 the resolver got for the name and decides the connection by the real one, so the rules of the server see it as any
 other ([dns.md](dns.md)).
 
-While Route by name is enabled, the server resolves names at connection time using its routing rules.
+Route by name is selected for new templates and the factory default template. It takes effect when the template
+contains a domain or GeoSite entry. While active, the server resolves names at connection time using its routing rules.
 The template's DNS choices are stored for use when calculating static addresses again.
 
 The file of such a client carries the resolver of the panel as its only name server, and in `AllowedIPs` the
@@ -112,8 +132,8 @@ the known ones ([dns.md](dns.md#what-the-host-gets)). A stand-in name answers no
 IPv4. A stand-in that leads nowhere, after a client came over from another server or for a name nobody asked about
 for a week, is refused at once, and the client asks for the name again.
 
-A template a client takes cannot be removed (`template-in-use`): the page that removes it names those clients,
-take them off in the settings of the template first.
+A template still assigned to clients cannot be deleted (`template-in-use`). The confirmation in the card footer
+lists the clients. Unassign them in the template settings and save before retrying.
 
 | Setting | Holds |
 |---|---|
@@ -209,8 +229,8 @@ The settings of a preset name the templates that hand it out under `Templates`, 
 template added there takes the preset last among its presets, with its present presets named beside it among the
 offers, and a template taken off drops the preset; both are kept by `Save` with the rest of the settings. The
 number of templates in the list leads to the list of templates with that preset picked, and a template names its
-presets as links. A preset a template names cannot be removed (`preset-in-use`): the page that removes it names
-those templates, take them off in the settings of the preset first. A template naming a preset the panel does not
+presets as links. A preset still used by a template cannot be deleted (`preset-in-use`). The confirmation in the card footer
+lists those templates. Detach them in the preset settings and save first. A template naming a preset the panel does not
 hold is refused with `unknown-preset`.
 
 | Setting | Holds |

@@ -70,7 +70,8 @@ public sealed record ClientConfigurationInfo(
     IReadOnlyList<ClientInfoReference> Presets,
     bool PresetsOnly,
     IReadOnlyList<long> ProxyIds,
-    bool RequireUpdate);
+    bool RequireUpdate,
+    InboundAccessPolicy? InboundAccess = null);
 
 public sealed record ClientInfoReference(long Id, string Name);
 

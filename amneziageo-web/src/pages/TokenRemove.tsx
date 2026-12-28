@@ -1,6 +1,6 @@
+import { RequestProblem } from "@/components/RequestProblem"
 import { Link, useNavigate, useParams } from "react-router-dom"
 import { useApiTokens, useRevokeApiToken } from "@/api/apiTokens"
-import { complaint } from "@/api/auth"
 import { useTail } from "@/components/crumbs"
 import { card, danger, secondary } from "@/components/styles"
 import { useLanguage, useText } from "@/i18n"
@@ -39,7 +39,7 @@ export function TokenRemove() {
         </div>
       </div>
 
-      {revoke.error !== null && <div className="text-sm text-alarm">{t(complaint(revoke.error))}</div>}
+      {revoke.error !== null && <div className="text-sm text-alarm"><RequestProblem error={revoke.error} /></div>}
 
       <div className="flex justify-end gap-2">
         <Link to={back} className={`flex h-10 items-center ${secondary}`}>

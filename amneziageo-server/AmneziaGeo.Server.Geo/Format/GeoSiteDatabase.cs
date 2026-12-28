@@ -121,6 +121,9 @@ public static class GeoSiteDatabase
         return [];
     }
 
+    internal static IReadOnlyDictionary<string, IReadOnlyList<GeoDomain>> ReadMany(Stream stream, IReadOnlyList<string> codes) =>
+        GeoDatabaseBatch.Read<GeoDomain>(stream, codes, Code, ReadDomains);
+
     // Takes an entry's code out of its head; a head too short to hold it yields nothing.
     private static string Code(ProtoStream reader, int length)
     {

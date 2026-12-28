@@ -1,5 +1,5 @@
+import { RequestProblem } from "@/components/RequestProblem"
 import { Link, useNavigate, useSearchParams } from "react-router-dom"
-import { complaint } from "@/api/auth"
 import { useBalancers, useMoveBalancer } from "@/api/balancers"
 import { useFailure } from "@/api/failure"
 import { scopes } from "@/api/scopes"
@@ -42,7 +42,7 @@ export function Balancers() {
         <Find value={find} onChange={filter} className="min-w-0 flex-[1_1_12rem] sm:max-w-72" />
       </RoutingToolbar>
       <div className={card}>
-        {failed !== null && <div className={alarmLine}>{t(complaint(failed))}</div>}
+        {failed !== null && <div className={alarmLine}><RequestProblem error={failed} /></div>}
         {groups.isPending && <div className="p-4 text-muted">{t("outbounds.loading")}</div>}
         {groups.data !== undefined && <Rows name="routing-balancers" items={shown} keyOf={(group) => group.id}
           drag={may && find === "" ? {
@@ -56,7 +56,7 @@ export function Balancers() {
                 {may ? <Link to={`/routing/balancers/${group.id}/edit`} className="font-semibold text-ink [overflow-wrap:anywhere] hover:text-brand-ink">{group.name}</Link> : group.name}
                 <div className="mt-1 text-xs"><GroupState balancer={group} t={t} /></div>
               </div> },
-            { key: "members", caption: t("routing.linkedServers"), cell: (group) => <Members members={group.state.members} /> },
+            { key: "members", caption: t("routing.outbounds"), cell: (group) => <Members members={group.state.members} /> },
             { key: "strategy", caption: t("balancers.strategy"), width: 160,
               cell: (group) => t(group.strategy === "random" ? "balancers.random" : group.strategy === "best" ? "balancers.best" : "balancers.priority") },
             { key: "actions", caption: t("balancers.actions"), width: 128, tail: true,
@@ -70,7 +70,7 @@ export function Balancers() {
           ]}
         />}
       </div>
-      {move.error && <div className="mt-2 text-sm text-alarm">{t(complaint(move.error))}</div>}
+      {move.error && <div className="mt-2 text-sm text-alarm"><RequestProblem error={move.error} /></div>}
     </>
   )
 }

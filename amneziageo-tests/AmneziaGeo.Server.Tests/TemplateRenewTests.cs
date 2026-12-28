@@ -9,7 +9,10 @@ using AmneziaGeo.Server.Routing.Route;
 using AmneziaGeo.Server.Routing.Balance;
 using AmneziaGeo.Server.Routing.Dns;
 using AmneziaGeo.Server.Routing.Outbound;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+
+#pragma warning disable xUnit1030
 
 namespace AmneziaGeo.Server.Tests;
 
@@ -104,6 +107,98 @@ public class TemplateRenewTests
         Assert.Equal(bench.Clock.Now, pass.Template.RefreshedUtc);
     }
 
+    [Fact]
+    public async Task ATimeoutAfterOtherAnswersKeepsOnlyTheMissingNamesLastAddresses()
+    {
+        using var bench = new Bench();
+        using var first = new NameServer(("a.example", "192.0.2.10"), ("b.example", "192.0.2.11"));
+        var held = await StaleAsync(bench, TimeSpan.FromDays(2), "10.0.0.0/8", "a.example", "b.example").ConfigureAwait(false);
+        var ct = CancellationToken.None;
+        await Renewer(bench, first.Point).RenewAsync(null, ct).ConfigureAwait(false);
+        var initial = await bench.Templates.FindAsync(held.Id, ct).ConfigureAwait(false);
+        Assert.Equal(["10.0.0.0/8", "192.0.2.10/31"], initial!.AllowedIps);
+
+        bench.Clock.Pass(TimeSpan.FromDays(2));
+        using var partial = new NameServer(("a.example", "192.0.2.20")) { Drop = "b.example" };
+        var changed = await Renewer(bench, partial.Point).RenewAsync(TemplateSchedule.Age, ct).ConfigureAwait(false);
+        var updated = await bench.Templates.FindAsync(held.Id, ct).ConfigureAwait(false);
+        Assert.Equal(["10.0.0.0/8", "192.0.2.11/32", "192.0.2.20/32"], updated!.AllowedIps);
+        Assert.Equal(["blocked"], changed);
+        Assert.Equal(bench.Clock.Now, updated.RefreshedUtc);
+
+        bench.Clock.Pass(TimeSpan.FromHours(1));
+        using var recovered = new NameServer(("a.example", "192.0.2.20"), ("b.example", "192.0.2.30"));
+        var retry = Renewer(bench, recovered.Point);
+        Assert.Equal(["blocked"], await retry.RenewAsync(TemplateSchedule.Age, ct).ConfigureAwait(false));
+        var final = await bench.Templates.FindAsync(held.Id, ct).ConfigureAwait(false);
+        Assert.Equal(["10.0.0.0/8", "192.0.2.20/32", "192.0.2.30/32"], final!.AllowedIps);
+        Assert.Equal(bench.Clock.Now, final.RefreshedUtc);
+        Assert.Empty(await retry.RenewAsync(TemplateSchedule.Age, ct).ConfigureAwait(false));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LegacySnapshotSurvivesPartialThenFullFailureUntilRecovery(bool useDefault)
+    {
+        using var bench = new Bench();
+        var ct = CancellationToken.None;
+        var store = bench.Templates;
+        var template = new ClientTemplate
+        {
+            Name = useDefault ? TemplateDefaults.Name : "legacy",
+            Entries = ["a.example", "b.example", "10.0.0.0/8"],
+            AllowedIps = ["10.0.0.0/8", "192.0.2.10/31"],
+            RefreshedUtc = bench.Clock.Now - TimeSpan.FromDays(2),
+        };
+        var made = useDefault
+            ? await store.ChangeDefaultAsync(template, null, ct).ConfigureAwait(false)
+            : await store.AddAsync(template, ct).ConfigureAwait(false);
+        var id = useDefault ? (long?)null : made.Record!.Id;
+        var log = new RefreshLog();
+        using var partial = new NameServer(("a.example", "192.0.2.20")) { Fail = name => name == "b.example" };
+        var renewer = new TemplateRenewer(store, Refresher(bench, partial.Point), bench.Clock, log);
+        Assert.Equal([template.Name], await renewer.RenewAsync(null, ct).ConfigureAwait(false));
+        var refreshed = (await store.EffectiveAsync(id, ct).ConfigureAwait(false))!;
+        Assert.Equal(["10.0.0.0/8", "192.0.2.10/31", "192.0.2.20/32"], refreshed.AllowedIps);
+        Assert.Equal(template.AllowedIps, refreshed.DnsSnapshot!.LegacyRanges);
+        Assert.Equal(bench.Clock.Now, refreshed.RefreshedUtc);
+        Assert.Contains("partial refresh, 2 of 4 DNS queries failed", Assert.Single(log.Warnings));
+
+        bench.Clock.Pass(TimeSpan.FromHours(1));
+        using var failed = new NameServer { Fail = _ => true };
+        var offline = new TemplateRenewer(store, Refresher(bench, failed.Point), bench.Clock, log);
+        Assert.Empty(await offline.RenewAsync(TemplateSchedule.Age, ct).ConfigureAwait(false));
+        Assert.Equivalent(refreshed, await store.EffectiveAsync(id, ct).ConfigureAwait(false));
+        Assert.Contains("all 4 DNS queries failed", log.Warnings.Last());
+
+        bench.Clock.Pass(TimeSpan.FromHours(1));
+        using var ready = new NameServer(("a.example", "192.0.2.30"), ("b.example", "192.0.2.40"));
+        Assert.Equal([template.Name], await Renewer(bench, ready.Point).RenewAsync(TemplateSchedule.Age, ct).ConfigureAwait(false));
+        var final = (await store.EffectiveAsync(id, ct).ConfigureAwait(false))!;
+        Assert.Equal(["10.0.0.0/8", "192.0.2.30/32", "192.0.2.40/32"], final.AllowedIps);
+        Assert.Empty(final.DnsSnapshot!.LegacyRanges);
+        Assert.False(final.DnsSnapshot.Retry);
+        Assert.Equal(bench.Clock.Now, final.RefreshedUtc);
+    }
+
+    private sealed class RefreshLog : ILogger<TemplateRenewer>
+    {
+        public List<string> Warnings { get; } = [];
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public void Log<TState>(LogLevel level, EventId id, TState state, Exception? ex, Func<TState, Exception?, string> format)
+        {
+            if (level == LogLevel.Warning)
+            {
+                Warnings.Add(format(state, ex));
+            }
+        }
+    }
+
     // Adds a template whose ranges were worked out the given time ago and hold an address no entry gives now.
     private static async Task<ClientTemplate> StaleAsync(Bench bench, TimeSpan age, params string[] entries)
     {
@@ -167,6 +262,10 @@ public class TemplateRenewTests
             _ = RunAsync();
         }
 
+        public string? Drop { get; init; }
+
+        public Func<string, bool>? Fail { get; init; }
+
         public IPEndPoint Point => (IPEndPoint)_socket.Client.LocalEndPoint!;
 
         public void Dispose()
@@ -184,11 +283,19 @@ public class TemplateRenewTests
                 {
                     var got = await _socket.ReceiveAsync(_stop.Token);
                     var asked = DnsMessage.Read(got.Buffer)!;
+                    if (asked.Question == Drop)
+                    {
+                        continue;
+                    }
+
                     var family = asked.Type == DnsRecordType.A ? AddressFamily.InterNetwork : AddressFamily.InterNetworkV6;
                     var fitting = _book.TryGetValue(asked.Question, out var address) && address.AddressFamily == family
                         ? new[] { address }
                         : [];
-                    await _socket.SendAsync(Answer(got.Buffer, asked.Type, fitting), got.RemoteEndPoint, _stop.Token);
+                    var reply = Fail?.Invoke(asked.Question) == true
+                        ? DnsMessage.Refusal(got.Buffer, DnsMessage.ServerFailure)
+                        : Answer(got.Buffer, asked.Type, fitting);
+                    await _socket.SendAsync(reply, got.RemoteEndPoint, _stop.Token).ConfigureAwait(false);
                 }
             }
             catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException or SocketException)

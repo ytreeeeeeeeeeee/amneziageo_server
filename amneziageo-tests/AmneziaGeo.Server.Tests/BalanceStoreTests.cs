@@ -111,6 +111,86 @@ public class BalanceStoreTests
     }
 
     [Fact]
+    public async Task RemovingABalancerMovesAllItsRulesAndPreservesDns()
+    {
+        using var bench = new Bench();
+        var ct = CancellationToken.None;
+        var pool = await bench.Balancers.AddAsync(Group("home"), ct).ConfigureAwait(false);
+        var replacement = await bench.Balancers.AddAsync(Group("abroad"), ct).ConfigureAwait(false);
+        Assert.True(pool.IsOk, pool.Message);
+        Assert.True(replacement.IsOk, replacement.Message);
+
+        var criterion = new TrafficRule
+        {
+            Name = "chosen",
+            Targets = ["example.test"],
+            DnsMode = TrafficDnsMode.Custom,
+            Dns = ["192.0.2.53"],
+        };
+        var first = await bench.Rules.AddAsync(RouteDefaults.Fresh("chosen") with
+        {
+            Outbound = "home", Clients = ["poco"], Protocol = RouteProtocol.Udp, Ports = ["443"],
+        }, ct, criterion).ConfigureAwait(false);
+        var second = await bench.Rules.AddAsync(RouteDefaults.Fresh("disabled") with
+        {
+            Outbound = "home", Targets = ["geoip:ru"], IsEnabled = false,
+        }, ct).ConfigureAwait(false);
+        Assert.True(first.IsOk, first.Message);
+        Assert.True(second.IsOk, second.Message);
+
+        RouteLink[] changes =
+        [
+            new(first.Record!.Id, RouteAction.Out, "home", RouteAction.Out, "abroad"),
+            new(second.Record!.Id, RouteAction.Out, "home", RouteAction.Direct, string.Empty),
+        ];
+        var gone = await bench.Balancers.RemoveAsync(pool.Record!.Id, ct, changes).ConfigureAwait(false);
+
+        Assert.True(gone.IsOk, gone.Message);
+        var saved = Assert.Single(await bench.Balancers.ListAsync(ct).ConfigureAwait(false));
+        Assert.Equal("abroad", saved.Name);
+        var moved = (await bench.Rules.FindAsync(first.Record.Id, ct).ConfigureAwait(false))!;
+        Assert.Equal("abroad", moved.Outbound);
+        Assert.Equal(first.Record.Clients, moved.Clients);
+        Assert.Equal(first.Record.Ports, moved.Ports);
+        Assert.Equal(first.Record.Protocol, moved.Protocol);
+        Assert.Equal(first.Record.Position, moved.Position);
+        var dns = Assert.Single(moved.Criteria);
+        Assert.Equal(criterion.Dns, dns.Dns);
+        Assert.Equal(criterion.DnsMode, dns.DnsMode);
+        var disabled = (await bench.Rules.FindAsync(second.Record.Id, ct).ConfigureAwait(false))!;
+        Assert.Equal(RouteAction.Direct, disabled.Action);
+        Assert.Empty(disabled.Outbound);
+        Assert.False(disabled.IsEnabled);
+    }
+
+    [Theory]
+    [InlineData(false, "balancer-in-use")]
+    [InlineData(true, "unknown-outbound")]
+    public async Task RemovingABalancerRejectsIncompleteOrInvalidChanges(bool includeSecond, string error)
+    {
+        using var bench = new Bench();
+        var ct = CancellationToken.None;
+        var pool = await bench.Balancers.AddAsync(Group("home"), ct).ConfigureAwait(false);
+        var first = await bench.Rules.AddAsync(
+            RouteDefaults.Fresh("first") with { Outbound = "home", Targets = ["geoip:ru"] }, ct).ConfigureAwait(false);
+        var second = await bench.Rules.AddAsync(
+            RouteDefaults.Fresh("second") with { Outbound = "home", Targets = ["geoip:de"] }, ct).ConfigureAwait(false);
+        var changes = new List<RouteLink> { new(first.Record!.Id, RouteAction.Out, "home", RouteAction.Direct, string.Empty) };
+        if (includeSecond)
+        {
+            changes.Add(new(second.Record!.Id, RouteAction.Out, "home", RouteAction.Out, "missing"));
+        }
+
+        var gone = await bench.Balancers.RemoveAsync(pool.Record!.Id, ct, changes).ConfigureAwait(false);
+
+        Assert.False(gone.IsOk);
+        Assert.Equal(error, gone.Code);
+        Assert.Single(await bench.Balancers.ListAsync(ct).ConfigureAwait(false));
+        Assert.Equal("home", (await bench.Rules.FindAsync(first.Record.Id, ct).ConfigureAwait(false))?.Outbound);
+        Assert.Equal("home", (await bench.Rules.FindAsync(second.Record.Id, ct).ConfigureAwait(false))?.Outbound);
+    }
+
+    [Fact]
     public async Task ABalancerThePanelDoesNotHoldIsNamedInTheRefusal()
     {
         using var bench = new Bench();

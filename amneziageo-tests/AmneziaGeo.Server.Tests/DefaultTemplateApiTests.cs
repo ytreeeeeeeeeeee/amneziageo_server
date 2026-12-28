@@ -35,14 +35,16 @@ public sealed class DefaultTemplateApiTests
         using var api = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
         var start = await api.GetFromJsonAsync<TemplateResponse>("/api/templates/default").ConfigureAwait(false);
         Assert.Equal(0, start!.Id);
+        Assert.True(start.StandIns);
         Assert.Empty((await api.GetFromJsonAsync<TemplateResponse[]>("/api/templates").ConfigureAwait(false))!);
         using var saved = await api.PutAsJsonAsync("/api/templates/default", new
         {
-            name = "default", entries = new[] { "192.0.2.0/24" }, dns = new[] { "9.9.9.9" }, dnsMode = "own", mtu = 1280, keepalive = 15,
+            name = "default", entries = new[] { "192.0.2.0/24" }, dns = new[] { "9.9.9.9" }, dnsMode = "own", mtu = 1280, keepalive = 15, standIns = false,
         }).ConfigureAwait(false);
         Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
         var read = await api.GetFromJsonAsync<TemplateResponse>("/api/templates/default").ConfigureAwait(false);
         Assert.Equal(1280, read!.Mtu);
+        Assert.False(read.StandIns);
         Assert.Equal(["192.0.2.0/24"], read.AllowedIps);
         Assert.Equal(["9.9.9.9"], read.Dns);
         using var renamed = await api.PutAsJsonAsync("/api/templates/default", new { name = "changed" }).ConfigureAwait(false);
@@ -50,7 +52,42 @@ public sealed class DefaultTemplateApiTests
         using var reset = await api.PostAsync("/api/templates/default/reset", null).ConfigureAwait(false);
         Assert.Equal(HttpStatusCode.OK, reset.StatusCode);
         Assert.Null(await bench.Templates.EffectiveAsync(null, default).ConfigureAwait(false));
-        Assert.Null((await api.GetFromJsonAsync<TemplateResponse>("/api/templates/default").ConfigureAwait(false))!.Mtu);
+        var restored = await api.GetFromJsonAsync<TemplateResponse>("/api/templates/default").ConfigureAwait(false);
+        Assert.Null(restored!.Mtu);
+        Assert.True(restored.StandIns);
+        await app.StopAsync().ConfigureAwait(false);
+    }
+
+    [Fact]
+    public async Task CreatingDefaultsToStandInsAndEditingKeepsExplicitOptOut()
+    {
+        using var bench = new Bench();
+        await using var app = Application(bench, Scopes.ManageClients, Scopes.ReadState);
+        await app.StartAsync().ConfigureAwait(false);
+        using var api = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        using var created = await api.PostAsJsonAsync("/api/templates", new
+        {
+            name = "names", entries = new[] { "domain:example.com" },
+        }).ConfigureAwait(false);
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var made = await created.Content.ReadFromJsonAsync<TemplateResponse>().ConfigureAwait(false);
+        Assert.True(made!.StandIns);
+        Assert.Empty(made.AllowedIps);
+
+        var url = $"/api/templates/{made.Id}";
+        using var disabled = await api.PutAsJsonAsync(url, new
+        {
+            name = "networks", entries = new[] { "192.0.2.0/24" }, standIns = false,
+        }).ConfigureAwait(false);
+        Assert.Equal(HttpStatusCode.OK, disabled.StatusCode);
+        using var edited = await api.PutAsJsonAsync(url, new
+        {
+            name = "networks renamed", entries = new[] { "192.0.2.0/24" },
+        }).ConfigureAwait(false);
+        Assert.Equal(HttpStatusCode.OK, edited.StatusCode);
+        var read = await api.GetFromJsonAsync<TemplateResponse>(url).ConfigureAwait(false);
+        Assert.False(read!.StandIns);
+        Assert.Equal(["192.0.2.0/24"], read.AllowedIps);
         await app.StopAsync().ConfigureAwait(false);
     }
 

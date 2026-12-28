@@ -1,8 +1,8 @@
+import { RequestProblem } from "@/components/RequestProblem"
 import { useRef, useState } from "react"
-import axios from "axios"
-import { complaint } from "@/api/auth"
+import { reason } from "@/api/auth"
 import { useRoutingApply, useRoutingExport, useRoutingImport } from "@/api/exchange"
-import type { ExchangeAnswer, ExchangePlan } from "@/api/exchange"
+import type { ExchangeAnswer, ExchangeIssue, ExchangePlan } from "@/api/exchange"
 import { Glyph } from "@/components/Glyph"
 import { Help } from "@/components/fields"
 import { card, primary, secondary } from "@/components/styles"
@@ -46,7 +46,7 @@ export function RoutingExchange({ may }: { may: boolean }) {
 
       {put.isSuccess ? (
         <>
-          <div className="text-sm font-semibold text-ink">{t("exchange.done")}</div>
+          <div className="text-sm font-semibold text-ink">{t(put.data.refused.length > 0 || put.data.detached.length > 0 ? "exchange.partial" : "exchange.done")}</div>
           <Answer answer={put.data} t={t} />
           <div className="flex flex-wrap gap-2">
             <button type="button" className={secondary} onClick={reset}>
@@ -112,12 +112,7 @@ export function RoutingExchange({ may }: { may: boolean }) {
         }}
       />
 
-      {failed !== null && (
-        <div className="text-sm text-alarm">
-          {t(complaint(failed))}
-          {said(failed).length > 0 && <div className="mt-0.5 text-xs text-muted">{said(failed)}</div>}
-        </div>
-      )}
+      {failed !== null && <div role="alert" className="text-sm text-alarm"><RequestProblem error={failed} /></div>}
     </div>
   )
 }
@@ -161,12 +156,12 @@ function Plan({ plan, t }: { plan: ExchangePlan; t: Text }) {
       <div className="flex flex-col gap-1.5 text-sm">
         <div className="font-semibold text-ink">{t("exchange.rest")}</div>
         <div className="text-muted">{t("exchange.restNote")}</div>
-        {plan.detached.length > 0 && (
-          <div className="mt-2 rounded-lg bg-warn-soft px-3 py-2 text-[13px] text-warn">
+        {(plan.detached.length > 0 || plan.missingOutbounds.length > 0 || plan.missingClients.length > 0) && (
+          <div className="mt-2 wrap-anywhere rounded-lg bg-warn-soft px-3 py-2 text-[13px] text-warn">
             <div className="font-semibold">{t("exchange.detached")}</div>
-            {plan.detached.map((one) => (
-              <div key={one}>{one}</div>
-            ))}
+            {plan.detachedRules?.map((name) => <div key={name}>{t("routing.entryItem", { name })}</div>)}
+            {plan.missingOutbounds.length > 0 && <div>{t("exchange.missingServers", { names: plan.missingOutbounds.join(", ") })}</div>}
+            {plan.missingClients.length > 0 && <div>{t("exchange.missingClients", { names: plan.missingClients.join(", ") })}</div>}
           </div>
         )}
       </div>
@@ -179,20 +174,42 @@ function Answer({ answer, t }: { answer: ExchangeAnswer; t: Text }) {
     <div className="flex flex-col gap-2 text-sm">
       <AnswerRow head={t("exchange.took")} lines={answer.added} />
       <AnswerRow head={t("exchange.swapped")} lines={answer.replaced} />
-      <AnswerRow head={t("exchange.refused")} lines={answer.refused} alarm />
-      <AnswerRow head={t("exchange.still")} lines={answer.detached} />
+      {answer.refused.length > 0 && (
+        <div role="alert" className="wrap-anywhere text-alarm">
+          {t("exchange.refused", { count: answer.refused.length })}
+          {answer.issues?.map((one, index) => <div key={index}>{refusal(one, t)}</div>)}
+        </div>
+      )}
+      {answer.detached.length > 0 && (
+        <div className="wrap-anywhere text-warn">
+          {t("exchange.still")}
+          {answer.detachedRules?.map((name) => <div key={name}>{t("routing.entryItem", { name })}</div>)}
+        </div>
+      )}
     </div>
   )
 }
 
-function AnswerRow({ head, lines, alarm }: { head: string; lines: string[]; alarm?: boolean }) {
+function refusal(issue: ExchangeIssue, t: Text) {
+  const keys = {
+    "routing entry": "routing.entryItem", "traffic rule": "exchange.itemRule",
+    balancer: "exchange.itemBalancer", preset: "exchange.itemPreset", source: "exchange.itemSource",
+  } as const
+  const label = Object.hasOwn(keys, issue.kind) ? t(keys[issue.kind], { name: issue.name }) : t("exchange.fileItem")
+  const hint = issue.code === "default-policy-invalid" ? "exchange.badDefault"
+    : issue.code === "duplicate-traffic-rule" ? "exchange.duplicateRule"
+    : reason(issue.code)
+  return label + ". " + t(hint === "error.failed" ? "exchange.checkItem" : hint)
+}
+
+function AnswerRow({ head, lines }: { head: string; lines: string[] }) {
   if (lines.length === 0) {
     return null
   }
 
   return (
     <div className="flex flex-col gap-0.5">
-      <div className={alarm ? "font-semibold text-alarm" : "font-semibold text-ink"}>{head}</div>
+      <div className="font-semibold text-ink">{head}</div>
       {lines.map((one) => (
         <div key={one} className="text-body">
           {one}
@@ -200,12 +217,4 @@ function AnswerRow({ head, lines, alarm }: { head: string; lines: string[]; alar
       ))}
     </div>
   )
-}
-
-function said(error: unknown): string {
-  if (!axios.isAxiosError(error)) {
-    return ""
-  }
-
-  return (error.response?.data as { message?: string } | undefined)?.message ?? ""
 }

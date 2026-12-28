@@ -46,8 +46,8 @@ public sealed class BalanceWatch : BackgroundService
         {
             using var scope = _scopes.CreateScope();
             var services = scope.ServiceProvider;
-            var balancers = await services.GetRequiredService<BalanceStore>().ListAsync(ct).ConfigureAwait(false);
-            if (balancers.Count == 0)
+            var store = services.GetRequiredService<BalanceStore>();
+            if (!await store.AnyAsync(ct).ConfigureAwait(false))
             {
                 return;
             }

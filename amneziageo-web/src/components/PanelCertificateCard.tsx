@@ -1,4 +1,4 @@
-import { complaint } from "@/api/auth"
+import { RequestProblem } from "@/components/RequestProblem"
 import { useFailure } from "@/api/failure"
 import { usePanelCertificate, useRenewPanelCertificate } from "@/api/panel"
 import { card, secondary } from "@/components/styles"
@@ -27,7 +27,7 @@ export function PanelCertificateCard() {
         )}
       </div>
       {failed !== null ? (
-        <p className="text-sm text-alarm" role="alert">{t(complaint(failed))}</p>
+        <p className="text-sm text-alarm" role="alert"><RequestProblem error={failed} /></p>
       ) : certificate.data === undefined ? (
         <p className="text-sm text-muted">{t("page.loading")}</p>
       ) : leaf && until && days !== undefined ? (
@@ -54,7 +54,7 @@ export function PanelCertificateCard() {
       ) : (
         <p className="text-sm text-muted">{t("certificate.none")}</p>
       )}
-      {renewal.isError && <p className="text-sm text-alarm" role="alert">{t(complaint(renewal.error))}</p>}
+      {renewal.isError && <p className="text-sm text-alarm" role="alert"><RequestProblem error={renewal.error} /></p>}
       {renewal.isSuccess && (
         <p className="text-sm text-ink" role="status">{t(renewal.data.renewed ? "certificate.renewed" : "certificate.unchanged")}</p>
       )}

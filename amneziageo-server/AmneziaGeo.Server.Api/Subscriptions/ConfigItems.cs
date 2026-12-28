@@ -1,8 +1,7 @@
 using System.Globalization;
-using System.Security.Cryptography;
-using System.Text;
 using AmneziaGeo.Server.Api.Services;
 using AmneziaGeo.Server.Awg.Client;
+using AmneziaGeo.Server.Subscriptions;
 
 namespace AmneziaGeo.Server.Api.Subscriptions;
 
@@ -46,8 +45,7 @@ public static class ConfigItems
     /// <summary>
     /// Returns the mark of a file: the digest of the text its address hands out.
     /// </summary>
-    public static string Mark(string link) =>
-        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(link)));
+    public static string Mark(string link) => SubscriptionAnswer.ConfigRevision(link);
 
     /// <summary>
     /// Returns the identifier a configuration is asked by at the address of its subscription.

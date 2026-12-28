@@ -1,7 +1,8 @@
+import { FormFooter } from "@/components/FormFooter"
+import type { Removal } from "@/components/FormFooter"
 import { useState } from "react"
 import { EditorClose, useEditorExit } from "@/components/EditorExit"
 import type { EditorNavigation } from "@/components/EditorExit"
-import { complaint } from "@/api/auth"
 import { usePresets } from "@/api/presets"
 import type { PresetDraft } from "@/api/presets"
 import { useDefaultTemplate, useTemplates } from "@/api/templates"
@@ -10,7 +11,7 @@ import { EntryList } from "@/components/EntryList"
 import { Flag, Hinted, Line, Links, Part } from "@/components/fields"
 import { templateItems } from "@/components/members"
 import { reachOf, reachWarnings } from "@/components/presetReach"
-import { danger, footer, label, primary, secondary } from "@/components/styles"
+import { label, primary, secondary } from "@/components/styles"
 import { useLanguage, useText } from "@/i18n"
 import type { TextKey } from "@/i18n"
 import { same } from "@/store/draftSlice"
@@ -33,7 +34,7 @@ export function PresetForm({
   onSave,
   onCancel,
   onClose,
-  onRemove,
+  removal,
 }: {
   start: PresetDraft
   held?: { uid: string; updatedUtc: string }
@@ -42,7 +43,7 @@ export function PresetForm({
   onSave: (draft: PresetDraft, leave: EditorNavigation) => void
   onCancel: () => void
   onClose: () => void
-  onRemove?: () => void
+  removal?: Removal
 }) {
   const t = useText()
   const language = useLanguage()
@@ -84,6 +85,7 @@ export function PresetForm({
       >
         <Line
           id="preset-name"
+          fault={edited && !draft.name.trim() ? t("error.interfaceNameEmpty") : ""}
           caption={t("presets.name")}
           value={draft.name}
           onChange={(name) => put({ name })}
@@ -173,14 +175,7 @@ export function PresetForm({
         </div>
       </Part>
 
-      {error !== null && error !== undefined && <div className="text-sm text-alarm">{t(complaint(error))}</div>}
-
-      <div className={footer}>
-        {onRemove !== undefined && (
-          <button type="button" onClick={onRemove} className={`mr-auto ${danger}`}>
-            {t("presets.remove")}
-          </button>
-        )}
+      <FormFooter removal={removal} leave={leave} busy={pending} error={error}>
         <button type="button" onClick={onCancel} disabled={!edited || pending} className={secondary}>
           {t("presets.cancel")}
         </button>
@@ -192,7 +187,7 @@ export function PresetForm({
         >
           {pending ? t("presets.busy") : t("presets.save")}
         </button>
-      </div>
+      </FormFooter>
     </div>
   )
 }

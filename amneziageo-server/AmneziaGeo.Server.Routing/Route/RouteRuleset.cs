@@ -699,7 +699,7 @@ public static class RouteRuleset
         }
 
         text.Append("\tmap ").Append(DnsStandIns.MapName).Append(" {\n");
-        text.Append("\t\ttype ipv4_addr : ipv4_addr\n");
+        text.Append("\t\ttype ipv4_addr : ipv4_addr\n\t\tflags timeout\n");
         text.Append("\t}\n\n");
     }
 

@@ -1,6 +1,7 @@
 import type { ReactNode } from "react"
 
 export type GlyphName =
+  | "star"
   | "shield"
   | "devices"
   | "layout"
@@ -22,6 +23,7 @@ export type GlyphName =
   | "refresh"
 
 const drawings: Record<GlyphName, ReactNode> = {
+  star: <path d="m12 2.5 2.94 5.96 6.58.96-4.76 4.64 1.12 6.55L12 17.52l-5.88 3.09 1.12-6.55-4.76-4.64 6.58-.96Z" fill="currentColor" />,
   shield: <path d="M12 3l7 3v5.5c0 4.3-2.9 7.9-7 9.5-4.1-1.6-7-5.2-7-9.5V6l7-3Z" />,
   devices: (
     <>

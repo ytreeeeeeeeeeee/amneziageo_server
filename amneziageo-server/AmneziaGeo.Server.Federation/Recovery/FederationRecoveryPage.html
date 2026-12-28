@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Restore configuration | AmneziaGeo</title>
+  <style>{{deviceStyles}}</style>
+</head>
+<body>
+  <main>
+    <p class="product">AmneziaGeo</p>
+    <h1 id="heading">Restore configuration</h1>
+    <noscript>Enable JavaScript to create a request on this device.</noscript>
+
+    <form id="request" novalidate>
+      <label id="challenge-label" for="challenge">Device challenge</label>
+      <div class="field">
+        <input id="challenge" type="text" readonly autocomplete="off" spellcheck="false">
+        <button id="copy-challenge" type="button" class="secondary" disabled>Copy</button>
+      </div>
+      <p class="hint" id="instructions">Send this challenge to the trusted server's administrator. Keep this page open while they approve the request.</p>
+
+      <label id="code-label" for="code">One-time recovery code</label>
+      <input id="code" type="text" autocapitalize="off" autocomplete="off" spellcheck="false" disabled>
+
+      <div class="actions">
+        <button id="redeem" type="submit" disabled>Restore</button>
+      </div>
+    </form>
+
+    <section id="result" hidden aria-labelledby="link-label">
+      <label id="link-label" for="link">VPN configuration link</label>
+      <textarea id="link" rows="3" readonly autocomplete="off" spellcheck="false"></textarea>
+      <p id="import-instructions" class="hint">Copy this link and import it into your VPN app. It contains the private key.</p>
+      <div class="actions">
+        <button id="clear" type="button" class="secondary">Clear</button>
+        <button id="copy-link" type="button">Copy link</button>
+      </div>
+    </section>
+
+    <p id="status" role="status" aria-live="polite"></p>
+  </main>
+  <script>{{deviceScript}}</script>
+</body>
+</html>

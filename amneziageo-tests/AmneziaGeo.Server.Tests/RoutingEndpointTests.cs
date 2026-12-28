@@ -7,6 +7,7 @@ using AmneziaGeo.Server.Api.Balancers;
 using AmneziaGeo.Server.Api.Diagnostics;
 using AmneziaGeo.Server.Api.Clients;
 using AmneziaGeo.Server.Api.Dns;
+using AmneziaGeo.Server.Api.Firewall;
 using AmneziaGeo.Server.Api.Names;
 using AmneziaGeo.Server.Api.Outbounds;
 using AmneziaGeo.Server.Api.Rules;
@@ -47,6 +48,7 @@ public sealed class RoutingEndpointTests
         builder.Services.AddOutbounds(builder.Configuration);
         builder.Services.AddSingleton<UdpPorts>();
         builder.Services.AddResolver();
+        builder.Services.AddFirewall();
         builder.Services.AddNames(builder.Configuration);
         builder.Services.AddAccessLog(builder.Configuration);
         builder.Services.AddSingleton<IHostNetwork>(new Ledger());

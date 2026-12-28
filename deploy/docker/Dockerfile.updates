@@ -10,6 +10,7 @@ WORKDIR /src
 COPY amneziageo-web/package.json amneziageo-web/package-lock.json amneziageo-web/
 RUN npm --prefix amneziageo-web ci --no-audit --no-fund
 COPY amneziageo-web/ amneziageo-web/
+ARG VERSION=0.0.1
 COPY TERMS.md TERMS.ru.md PRIVACY.md PRIVACY.ru.md THIRD-PARTY.md THIRD-PARTY.ru.md ./
 RUN mkdir -p amneziageo-server/AmneziaGeo.Server.Updates.Host \
  && npm --prefix amneziageo-web run build:updates
@@ -20,9 +21,16 @@ ARG VERSION=0.0.1
 WORKDIR /src
 COPY Directory.Build.props .editorconfig ./
 COPY amneziageo-server/AmneziaGeo.Server.Core/ amneziageo-server/AmneziaGeo.Server.Core/
+COPY amneziageo-server/AmneziaGeo.Server.Awg/ amneziageo-server/AmneziaGeo.Server.Awg/
+COPY amneziageo-server/AmneziaGeo.Server.Auth/ amneziageo-server/AmneziaGeo.Server.Auth/
+COPY amneziageo-server/AmneziaGeo.Server.Geo/ amneziageo-server/AmneziaGeo.Server.Geo/
+COPY amneziageo-server/AmneziaGeo.Server.Routing/ amneziageo-server/AmneziaGeo.Server.Routing/
+COPY amneziageo-server/AmneziaGeo.Server.Dal/ amneziageo-server/AmneziaGeo.Server.Dal/
+COPY amneziageo-server/AmneziaGeo.Server.Subscriptions/ amneziageo-server/AmneziaGeo.Server.Subscriptions/
+COPY amneziageo-server/AmneziaGeo.Server.Federation/ amneziageo-server/AmneziaGeo.Server.Federation/
 COPY amneziageo-server/AmneziaGeo.Server.Updates/ amneziageo-server/AmneziaGeo.Server.Updates/
 COPY amneziageo-server/AmneziaGeo.Server.Updates.Host/ amneziageo-server/AmneziaGeo.Server.Updates.Host/
-RUN --mount=type=cache,target=/root/.nuget/packages \
+RUN --mount=type=cache,target=/root/.nuget/packages,sharing=locked \
     case "$TARGETARCH" in \
       amd64) rid=linux-x64 ;; \
       arm64) rid=linux-arm64 ;; \

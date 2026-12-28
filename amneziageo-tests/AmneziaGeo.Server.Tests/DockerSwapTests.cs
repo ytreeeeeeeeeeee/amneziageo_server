@@ -25,6 +25,27 @@ public sealed class DockerSwapTests
     }
 
     [Fact]
+    public void NamedPanelKeepsItsPublishedPortAndInstance()
+    {
+        var container = Container();
+        var host = container["HostConfig"]!;
+        host["NetworkMode"] = "amneziageo-office_default";
+        host["PortBindings"] = JsonNode.Parse("""{"8445/tcp":[{"HostIp":"127.0.0.1","HostPort":"8445"}]}""");
+        var config = container["Config"]!;
+        config["Env"]!.AsArray().Add("AMNEZIAGEO_INSTANCE=office");
+        config["Env"]!.AsArray().Add("Web__Listen__0=*:8445");
+        config["Labels"]!["com.docker.compose.project"] = "amneziageo-office";
+
+        var spec = DockerSwap.Spec(container, Image(), Picture);
+
+        Assert.Contains("AMNEZIAGEO_INSTANCE=office", Words(spec["Env"]));
+        Assert.Contains("Web__Listen__0=*:8445", Words(spec["Env"]));
+        Assert.Equal("amneziageo-office", spec["Labels"]!["com.docker.compose.project"]!.GetValue<string>());
+        Assert.Equal("amneziageo-office_default", spec["HostConfig"]!["NetworkMode"]!.GetValue<string>());
+        Assert.True(JsonNode.DeepEquals(host["PortBindings"], spec["HostConfig"]!["PortBindings"]));
+    }
+
+    [Fact]
     public void WhatTheImageItselfSetsIsLeftToTheNewImage()
     {
         var spec = DockerSwap.Spec(Container(), Image(), Picture);

@@ -3,16 +3,17 @@ namespace AmneziaGeo.Server.Tests;
 public sealed class MenuRoutingDefaultsTests
 {
     [Theory]
-    [InlineData("vpn", false)]
-    [InlineData("proxy", true)]
+    [InlineData("vpn", true)]
+    [InlineData("amnezia", true)]
+    [InlineData("proxy", false)]
     [InlineData("updates", false)]
     [InlineData("vpn proxy", true)]
-    [InlineData("vpn updates", false)]
-    [InlineData("proxy updates", true)]
+    [InlineData("vpn updates", true)]
+    [InlineData("proxy updates", false)]
     [InlineData("vpn proxy updates", true)]
     [InlineData("vpn,proxy,updates", true)]
     [InlineData("all", true)]
-    public async Task OnlyInstallationsWithAProxyOfferTheDefaults(string components, bool asks)
+    public async Task OnlyInstallationsWithVpnOfferTheDefaults(string components, bool asks)
     {
         Skip.IfNot(OperatingSystem.IsLinux());
         var (code, told, error) = await MenuQuestionsTests.RunAsync(
@@ -31,7 +32,7 @@ public sealed class MenuRoutingDefaultsTests
     {
         Skip.IfNot(OperatingSystem.IsLinux());
         using var folder = new MenuDockerTests.Folder();
-        var answers = folder.Write("answers", $"components=proxy updates\nrouting_defaults={answer}\n");
+        var answers = folder.Write("answers", $"components=amnezia updates\nrouting_defaults={answer}\n");
         var (code, told, error) = await MenuQuestionsTests.RunAsync(
             $"answers_file='{answers}'; load_answers \"$answers_file\"; keep_answers; unset given; declare -A given; load_answers \"$answers_file\"; " +
             "cli() { echo called:$*; }; ask_routing_defaults; install_routing_defaults", "n\n").ConfigureAwait(false);
@@ -43,7 +44,7 @@ public sealed class MenuRoutingDefaultsTests
     }
 
     [Theory]
-    [InlineData("vpn")]
+    [InlineData("proxy")]
     [InlineData("updates")]
     public async Task AnOldAffirmativeAnswerDoesNotSeedAComponentThatIsNowAbsent(string components)
     {
@@ -60,7 +61,7 @@ public sealed class MenuRoutingDefaultsTests
     {
         Skip.IfNot(OperatingSystem.IsLinux());
         var (code, _, _) = await MenuQuestionsTests.RunAsync(
-            "given[components]=proxy; given[routing_defaults]=yes; cli() { return 17; }; install_routing_defaults", "").ConfigureAwait(false);
+            "given[components]=amnezia; given[routing_defaults]=yes; cli() { return 17; }; install_routing_defaults", "").ConfigureAwait(false);
 
         Assert.Equal(1, code);
     }

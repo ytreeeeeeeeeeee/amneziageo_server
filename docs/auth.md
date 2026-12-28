@@ -130,14 +130,19 @@ extended to at most thirty days, a refresh token to at most fourteen.
 | `POST /api/auth/refresh` | `{ refresh }` | a fresh pair |
 | `POST /api/auth/logout` | a bearer token | nothing, the session is closed |
 | `GET /api/auth/me` | a bearer token | the account behind it |
-| `POST /api/auth/password` | `{ current, next }` | a fresh pair, the old session closed |
+| `POST /api/auth/password` | `{ next }` after a temporary login, otherwise `{ current, next }` | a fresh pair, the old session closed |
 
 A refusal comes back as `{ error, message }`: `wrong-credentials`, `locked`, `disabled`, `no-password`,
 `weak`, `session-ended`, `refresh-expired`, `refresh-replayed`, `refresh-unknown`, `forbidden`,
 `unauthorized`.
 
-An access token that has to be replaced carries `password:change` and nothing else, and comes with no refresh
-token, so the interface can only take its holder to the password screen.
+When `mustChangePassword` is true, use the access token from that login to submit only the new password.
+The token allows a password change or logout and expires after five minutes or the configured access lifetime,
+whichever is shorter. The browser keeps the token in memory. Reloading the page requires a new login.
+The server stores a fingerprint and expiry in the Identity token table. A weak password or a repeat of
+the temporary password can be corrected before expiry.
+Changing the password invalidates all pending confirmations for the account. Signing out cancels that login.
+For a regular password change in account settings, the current password remains required.
 
 Signing in as the host account itself works only in the console utility, where the server reads the account
 the process runs as. Over HTTP such an account signs in by the password of the panel it was given.
@@ -250,5 +255,5 @@ leaves the role only for another role. An account the panel does not hold (`unkn
 their own rights away (`self`) and the last administrator (`last-admin`) are refused before anything is changed;
 a new role refused this way is not kept. Rights changed without `users` are judged the same way, with the accounts
 that hold the role now. The settings of a role name its accounts, which take the role there, and its tokens; the
-list of roles counts both, the page that removes a role names both, and the role of an account and of a token is a
+list of roles counts both, the removal prompt in the role card footer lists both, and the role of an account and of a token is a
 link to it.

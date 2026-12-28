@@ -218,7 +218,7 @@ public sealed record DnsMessage(
             + BinaryPrimitives.ReadUInt16BigEndian(question[10..]);
         for (var i = 0; i < records; i++)
         {
-            if (!Name(question, ref at, out _) || at + 10 > question.Length)
+            if (!SkipName(question, ref at) || at + 10 > question.Length)
             {
                 return DatagramLength;
             }
@@ -234,6 +234,35 @@ public sealed record DnsMessage(
         return DatagramLength;
     }
 
+    internal static void LimitTtl(Span<byte> packet, uint seconds, uint elapsed = 0)
+    {
+        if (packet.Length < HeaderLength || !Asked(packet, out var at))
+        {
+            return;
+        }
+
+        var count = BinaryPrimitives.ReadUInt16BigEndian(packet[6..])
+            + BinaryPrimitives.ReadUInt16BigEndian(packet[8..])
+            + BinaryPrimitives.ReadUInt16BigEndian(packet[10..]);
+        for (var i = 0; i < count; i++)
+        {
+            if (!SkipName(packet, ref at) || at + 10 > packet.Length)
+            {
+                return;
+            }
+
+            var type = BinaryPrimitives.ReadUInt16BigEndian(packet[at..]);
+            if (type != SizeRecord)
+            {
+                var field = packet[(at + 4)..];
+                var ttl = BinaryPrimitives.ReadUInt32BigEndian(field);
+                BinaryPrimitives.WriteUInt32BigEndian(field, Math.Min(seconds, ttl > elapsed ? ttl - elapsed : 0));
+            }
+
+            at += 10 + BinaryPrimitives.ReadUInt16BigEndian(packet[(at + 8)..]);
+        }
+    }
+
     // Finds where the questions of a message end.
     private static bool Asked(ReadOnlySpan<byte> packet, out int end)
     {
@@ -241,7 +270,7 @@ public sealed record DnsMessage(
         var questions = BinaryPrimitives.ReadUInt16BigEndian(packet[4..]);
         for (var i = 0; i < questions; i++)
         {
-            if (!Name(packet, ref end, out _) || end + 4 > packet.Length)
+            if (!SkipName(packet, ref end) || end + 4 > packet.Length)
             {
                 return false;
             }
@@ -286,16 +315,24 @@ public sealed record DnsMessage(
             _ => null,
         };
 
-    private static bool Name(ReadOnlySpan<byte> packet, ref int at, out string name)
+    private static bool SkipName(ReadOnlySpan<byte> packet, ref int at) =>
+        Name(packet, ref at, out _, decode: false);
+
+    private static bool Name(
+        ReadOnlySpan<byte> packet,
+        ref int at,
+        out string name,
+        bool decode = true)
     {
-        var text = new StringBuilder();
+        var text = decode ? new StringBuilder() : null;
+        var nameLength = 0;
         var cursor = at;
         var jumps = 0;
         var followed = false;
         name = string.Empty;
         while (true)
         {
-            if (cursor >= packet.Length || text.Length > MaxNameLength)
+            if (cursor >= packet.Length || nameLength > MaxNameLength)
             {
                 return false;
             }
@@ -334,16 +371,23 @@ public sealed record DnsMessage(
                 return false;
             }
 
-            if (text.Length > 0)
+            if (nameLength > 0)
             {
-                text.Append('.');
+                nameLength++;
+                text?.Append('.');
             }
 
-            text.Append(Encoding.ASCII.GetString(packet.Slice(cursor + 1, length)));
+            if (text is not null)
+            {
+                var label = Encoding.ASCII.GetString(packet.Slice(cursor + 1, length));
+                text.Append(label);
+            }
+
+            nameLength += length;
             cursor += 1 + length;
         }
 
-        name = text.ToString();
+        name = text?.ToString() ?? string.Empty;
 
         return true;
     }

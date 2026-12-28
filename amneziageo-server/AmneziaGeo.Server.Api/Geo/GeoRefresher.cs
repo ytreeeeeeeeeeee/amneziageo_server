@@ -73,9 +73,15 @@ public sealed class GeoRefresher
     {
         try
         {
-            var download = await _downloader.UpdateAsync(source, ct).ConfigureAwait(false);
-            var stamped = await _store.StampAsync(source.Id, download, ct).ConfigureAwait(false);
-            _logger.LogInformation(
+            var fetched = await _downloader.FetchFileAsync(source, ct).ConfigureAwait(false);
+            var stamped = await _store.SaveDownloadAsync(source, fetched, ct).ConfigureAwait(false);
+            if (!stamped.IsOk)
+            {
+                return (await _store.FindAsync(source.Id, ct).ConfigureAwait(false) ?? source, false);
+            }
+
+            var download = fetched.Download;
+            _logger.Log(download.Changed ? LogLevel.Information : LogLevel.Trace,
                 "geo source {Name} {State}, {Count} entries",
                 source.Name,
                 download.Changed ? "downloaded" : "unchanged",

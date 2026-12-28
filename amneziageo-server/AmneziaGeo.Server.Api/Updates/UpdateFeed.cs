@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO.Compression;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace AmneziaGeo.Server.Api.Updates;
 
@@ -39,7 +40,7 @@ public sealed record UpdatePatience(TimeSpan Attempt, TimeSpan Whole, TimeSpan P
 /// <summary>
 /// Finds the newest release of the panel and reads its signed manifest.
 /// </summary>
-public sealed class UpdateFeed
+public sealed partial class UpdateFeed
 {
     /// <summary>
     /// The file of a release that names what the release carries.
@@ -65,7 +66,7 @@ public sealed class UpdateFeed
 
     private readonly UpdateOptions _options;
 
-    private readonly bool _tests;
+    private readonly string _channel;
 
     private readonly UpdatePatience _patience;
 
@@ -81,11 +82,16 @@ public sealed class UpdateFeed
     /// ctor
     /// </summary>
     public UpdateFeed(HttpClient http, UpdateOptions options, bool tests, UpdatePatience patience)
+        : this(http, options, tests ? UpdateOptions.Test : UpdateOptions.Stable, patience)
+    {
+    }
+
+    public UpdateFeed(HttpClient http, UpdateOptions options, string channel, UpdatePatience? patience = null)
     {
         _http = http;
         _options = options;
-        _tests = tests;
-        _patience = patience;
+        _channel = channel;
+        _patience = patience ?? UpdatePatience.Usual;
     }
 
     /// <summary>
@@ -94,9 +100,10 @@ public sealed class UpdateFeed
     public async Task<UpdateOffer?> NewestAsync(string key, CancellationToken ct)
     {
         var clock = Stopwatch.StartNew();
-        var listing = _options.Manifest.Length > 0
-            ? Direct(_options.Manifest)
-            : Pick(await AskAsync(Address(_options.Repository, _tests), MaxList, list: true, clock, ct).ConfigureAwait(false), _tests);
+        var test = _channel == UpdateOptions.Test;
+        var listing = test
+            ? await TestListingAsync(clock, ct).ConfigureAwait(false)
+            : await PublicListingAsync(clock, ct).ConfigureAwait(false);
         if (listing is null)
         {
             return null;
@@ -104,7 +111,7 @@ public sealed class UpdateFeed
 
         var manifest = await AskAsync(listing.Manifest, UpdateManifest.MaxSize, list: false, clock, ct).ConfigureAwait(false);
         var signature = await AskAsync(listing.Signature, UpdateSignature.MaxSize, list: false, clock, ct).ConfigureAwait(false);
-        if (!UpdateSignature.Holds(manifest, signature, key))
+        if (!(test ? UpdateSignature.HoldsTest(manifest, signature, key) : UpdateSignature.Holds(manifest, signature, key)))
         {
             throw new InvalidDataException($"the manifest at {listing.Manifest} is not signed with the key of the releases");
         }
@@ -115,13 +122,73 @@ public sealed class UpdateFeed
             throw new InvalidDataException($"the release {listing.Version} carries the manifest of {parsed.Version}");
         }
 
-        if (!_tests && !string.Equals(parsed.Channel, UpdateOptions.Stable, StringComparison.OrdinalIgnoreCase))
+        if (test)
+        {
+            var tag = listing.Manifest.Segments[^2].TrimEnd('/');
+            if (parsed.Channel != UpdateOptions.Test || parsed.Tag != tag)
+            {
+                throw new InvalidDataException($"the signed manifest does not describe test release {tag}");
+            }
+
+            if (parsed.PackageFor(UpdateModes.Arch()) is null)
+            {
+                return null;
+            }
+        }
+        else if (!string.Equals(parsed.Channel, UpdateOptions.Stable, StringComparison.OrdinalIgnoreCase)
+            && (_channel != UpdateOptions.Beta || !string.Equals(parsed.Channel, UpdateOptions.Beta, StringComparison.OrdinalIgnoreCase)))
         {
             return null;
         }
 
         return new UpdateOffer(parsed, new Uri(listing.Manifest, "."), listing.Notes);
     }
+
+    private async Task<UpdateListing?> PublicListingAsync(Stopwatch clock, CancellationToken ct)
+    {
+        if (_options.Manifest.Length > 0)
+        {
+            return Direct(_options.Manifest);
+        }
+
+        var beta = _channel == UpdateOptions.Beta;
+        return Pick(await AskAsync(Address(_options.Repository, beta), MaxList, list: true, clock, ct).ConfigureAwait(false), beta);
+    }
+
+    private async Task<UpdateListing?> TestListingAsync(Stopwatch clock, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(_options.TestBaseUrl))
+        {
+            return null;
+        }
+
+        var address = _options.TestFeed();
+        var index = await AskAsync(new Uri(address, "index.json"), MaxList, list: false, clock, ct).ConfigureAwait(false);
+        using var document = JsonDocument.Parse(index);
+        if (document.RootElement.ValueKind != JsonValueKind.Object
+            || !document.RootElement.TryGetProperty("releases", out var releases) || releases.ValueKind != JsonValueKind.Array)
+        {
+            throw new InvalidDataException("the test update index has no release list");
+        }
+
+        if (releases.GetArrayLength() == 0)
+        {
+            return null;
+        }
+
+        var first = releases[0];
+        if (first.ValueKind != JsonValueKind.String || first.GetString() is not { } tag
+            || !TestTag().IsMatch(tag) || VersionOf(tag) is not { } version)
+        {
+            throw new InvalidDataException("the test update index names an invalid tag");
+        }
+
+        var folder = new Uri(address, tag + "/");
+        return new UpdateListing(version, new Uri(folder, ManifestFile), new Uri(folder, SignatureFile), string.Empty);
+    }
+
+    [GeneratedRegex(@"^v[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+-test\.[1-9][0-9]*$")]
+    private static partial Regex TestTag();
 
     /// <summary>
     /// Returns the address GitHub is asked at: the latest release alone, or the newest ones when the builds before a
@@ -151,7 +218,13 @@ public sealed class UpdateFeed
                 continue;
             }
 
-            var version = VersionOf(Text(release, "tag_name"));
+            var tag = Text(release, "tag_name");
+            if (tag.Contains("-test", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var version = VersionOf(tag);
             var manifest = Asset(release, ManifestFile);
             var signature = Asset(release, SignatureFile);
             if (version is null || manifest is null || signature is null)

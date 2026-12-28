@@ -1,5 +1,5 @@
+import { RequestProblem } from "@/components/RequestProblem"
 import { Link, useNavigate, useSearchParams } from "react-router-dom"
-import { complaint } from "@/api/auth"
 import { channelWords, releasePage, releasesPerPage, shownTag, useClientReleases } from "@/api/clientUpdates"
 import type { ReleaseSummary } from "@/api/clientUpdates"
 import { useFailure } from "@/api/failure"
@@ -48,7 +48,7 @@ export function ReleaseList({ may }: { may: boolean }) {
       </div>
 
       {releases.isPending && failed === null && <div className="px-4 py-6 text-sm text-muted">{t("releases.loading")}</div>}
-      {failed !== null && <div className={items.length === 0 ? alarmLine : alarmBar}>{t(complaint(failed))}</div>}
+      {failed !== null && <div className={items.length === 0 ? alarmLine : alarmBar}><RequestProblem error={failed} /></div>}
       {releases.isSuccess && items.length === 0 && (
         <div className="px-4 py-6 text-sm text-muted">{t("releases.empty")}</div>
       )}

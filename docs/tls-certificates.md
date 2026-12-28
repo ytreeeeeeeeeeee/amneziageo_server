@@ -17,6 +17,39 @@ Exports contain certificate blocks only. Private keys and other contents of a
 combined PEM file are omitted. The chain is not completed from the host trust
 store or downloaded from an issuer.
 
+## Certificate catalog and listener assignments
+
+Use **Settings → Certificates** to add PEM files on the host or issue a
+self-signed certificate for DNS names and IP addresses. A catalog entry
+must be assigned to a listener to serve connections. A binding selects the
+transport, listening address (`*` for all), port and optional SNI name.
+A binding without SNI supplies the default certificate for that listener.
+Certificate selection happens before the HTTP path is available. See
+[Listener certificates](install.md#listener-certificates) for CLI examples.
+
+The catalog uses `access:write`. Requests below are relative to the panel prefix.
+
+| Request | Action |
+| --- | --- |
+| `GET /api/panel/certificates` | List catalog entries and assignments. |
+| `POST /api/panel/certificates` | Add files by `name`, `chainPath` and optional `keyPath`. |
+| `POST /api/panel/certificates/self-signed` | Issue a certificate with `name`, an `identities` array and validity in `days`. |
+| `POST /api/panel/certificates/bindings` | Assign a certificate to a listener. |
+| `DELETE /api/panel/certificates/bindings` | Remove an assignment. |
+| `DELETE /api/panel/certificates/{id}` | Delete an entry after removing its assignments. |
+
+Copy the PEM files and the managed `tls-certificates` directory separately
+when moving a database backup.
+
+## Renewal from Overview
+
+Check `canRenew` on `GET /api/panel/certificate`. For a supported package
+installation with a matching Certbot record for the active Let's Encrypt
+certificate, select **Renew** or send `POST /api/panel/certificate/renew`.
+A successful request returns `renewed: true` for a renewed certificate or
+`renewed: false` when Certbot keeps the existing certificate. Check the
+expiry date after the request. For Docker, renew on the host.
+
 ## API
 
 | Request | Result |

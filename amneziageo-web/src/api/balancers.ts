@@ -1,3 +1,4 @@
+import { recheckDns } from "./dns"
 import type { RouteLink } from "./routingEntries"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { client } from "./client"
@@ -61,7 +62,9 @@ export function useChangeBalancer() {
 }
 
 export function useRemoveBalancer() {
-  return useRefreshing((id: number) => client.delete(`/balancers/${id}`))
+  return useRefreshing(({ id, ruleLinks }: { id: number; ruleLinks: RouteLink[] }) =>
+    ruleLinks.length === 0 ? client.delete(`/balancers/${id}`) : client.post(`/balancers/${id}/remove`, { ruleLinks }),
+  )
 }
 
 export function useMoveBalancer() {
@@ -100,10 +103,10 @@ function useRefreshing<TArgs, TResult>(call: (args: TArgs) => Promise<TResult>) 
   return useMutation({
     mutationFn: call,
     onSuccess: async () => {
+      recheckDns(queryClient)
       await queryClient.invalidateQueries({ queryKey: ["balancers"] })
       await queryClient.invalidateQueries({ queryKey: ["outbounds"] })
       await queryClient.invalidateQueries({ queryKey: ["routing-entries"] })
-      await queryClient.invalidateQueries({ queryKey: ["dns-conflicts"] })
     },
   })
 }

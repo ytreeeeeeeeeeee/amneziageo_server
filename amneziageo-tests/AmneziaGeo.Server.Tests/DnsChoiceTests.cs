@@ -87,7 +87,7 @@ public class DnsChoiceTests
     [Fact]
     public void ATemplateRoutedByNameTakesTheResolverWhateverTheClientPicks()
     {
-        var names = new ClientTemplate { Name = "names", StandIns = true, DnsMode = DnsChoice.Own, Dns = ["9.9.9.9"] };
+        var names = new ClientTemplate { Name = "names", Entries = ["domain:example.com"], StandIns = true, DnsMode = DnsChoice.Own, Dns = ["9.9.9.9"] };
         var own = Client() with { DnsMode = DnsChoice.Own, Dns = ["8.8.8.8"] };
         var network = Client() with { DnsMode = DnsChoice.Network };
 
@@ -104,7 +104,7 @@ public class DnsChoiceTests
             new ClientTemplate { Name = "own", DnsMode = DnsChoice.Own, Dns = ["8.8.8.8"] },
             new ClientTemplate { Name = "picked", DnsMode = DnsChoice.Panel },
             new ClientTemplate { Name = "left", DnsMode = DnsChoice.Network },
-            new ClientTemplate { Name = "names", StandIns = true },
+            new ClientTemplate { Name = "names", Entries = ["domain:example.com"], StandIns = true },
         ];
         TunnelClient[] clients =
         [

@@ -1,12 +1,24 @@
 import { useState } from "react"
-import axios from "axios"
+import { AdminDetails } from "@/components/AdminDetails"
 import type { Client } from "@/api/clients"
 import { useResetClientLimits } from "@/api/clients"
 import { complaint } from "@/api/auth"
+import { RequestProblem } from "@/components/RequestProblem"
 import { Dialog } from "@/components/Dialog"
 import { danger, secondary, card, toolRisky } from "@/components/styles"
 import { bytes } from "@/format"
 import { useLanguage, useText } from "@/i18n"
+
+export function LimitWarning({ id }: { id: number }) {
+  const t = useText()
+
+  return (
+    <div role="alert" className="mt-3 text-sm text-warn">
+      {t("error.limitProblem")}
+      <AdminDetails text={t("error.limitAdmin", { id })} />
+    </div>
+  )
+}
 
 export function ClientLimits({ one, editable }: { one: Client; editable: boolean }) {
   const t = useText()
@@ -20,21 +32,13 @@ export function ClientLimits({ one, editable }: { one: Client; editable: boolean
   }
 
   const metered = limits.policy.quotaBytes > 0
-  const failed = reset.error === null ? "" : resetFailure(reset.error)
+  const failed = reset.error === null ? null : complaint(reset.error) === "error.trafficNotApplied"
+    ? <>{t("error.trafficNotApplied")}{asking && <AdminDetails text={t("error.limitAdmin", { id: one.id })} />}</>
+    : <RequestProblem error={reset.error} />
   const speed = (value: number) => value === 0
     ? t("clients.noLimit")
     : new Intl.NumberFormat(language, { maximumFractionDigits: 6 }).format(value / 1_000_000)
   const date = (value: string) => `${new Date(value).toLocaleString(language, { timeZone: "UTC" })} UTC`
-
-  function resetFailure(error: unknown): string {
-    const detail = axios.isAxiosError(error)
-      ? (error.response?.data as { error?: string; message?: string } | undefined)
-      : undefined
-
-    return detail?.error === "client-limits-not-applied" && detail.message
-      ? detail.message
-      : t(complaint(error))
-  }
 
   function close() {
     if (!reset.isPending) {
@@ -89,8 +93,7 @@ export function ClientLimits({ one, editable }: { one: Client; editable: boolean
       </dl>
       {limits.isBlocked && <div className="mt-3 text-sm text-alarm">{t(limits.isExhausted ? "trafficLimits.quotaBlocked" : "trafficLimits.blocked")}</div>}
       {limits.isThrottled && <div className="mt-3 text-sm text-warn">{t("trafficLimits.throttled")}</div>}
-      {!limits.applied && <div className="mt-3 text-sm text-warn">{t("trafficLimits.notApplied")}</div>}
-      {limits.error.length > 0 && <div className="mt-2 break-words text-sm text-alarm">{limits.error}</div>}
+      {(!limits.applied || limits.error) && <LimitWarning id={one.id} />}
       {!asking && reset.error !== null && <div className="mt-3 text-sm text-alarm">{failed}</div>}
       {asking && (
         <Dialog

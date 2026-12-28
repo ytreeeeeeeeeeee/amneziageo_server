@@ -92,6 +92,54 @@ public sealed class GeoIndex
     }
 
     /// <summary>
+    /// Loads the geo codes needed by a routing plan.
+    /// </summary>
+    public void Preload(IEnumerable<GeoRule> rules)
+    {
+        var codes = rules.Where(rule => rule.Kind is GeoRuleKind.GeoIp or GeoRuleKind.GeoSite)
+            .Select(rule => GeoMaterializer.Key(rule.Value).ToUpperInvariant())
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+        Fill(codes, _geoip, _cidrs, GeoIpDatabase.ReadMany);
+        Fill(codes, _geosite, _domains, GeoSiteDatabase.ReadMany);
+    }
+
+    private void Fill<T>(
+        IReadOnlyList<string> codes,
+        IReadOnlyList<string> names,
+        Dictionary<string, IReadOnlyList<T>> index,
+        Func<Stream, IReadOnlyList<string>, IReadOnlyDictionary<string, IReadOnlyList<T>>> read)
+    {
+        var pending = codes.Where(code => !index.ContainsKey(code)).ToArray();
+        if (pending.Length < 2)
+        {
+            return;
+        }
+
+        foreach (var code in pending)
+        {
+            index.Add(code, []);
+        }
+
+        foreach (var name in names)
+        {
+            using var stream = _files.OpenRead(name);
+            if (stream is null)
+            {
+                continue;
+            }
+
+            foreach (var (code, found) in read(stream, pending))
+            {
+                if (found.Count > 0)
+                {
+                    index[code] = found;
+                }
+            }
+        }
+    }
+
+    /// <summary>
     /// Returns every category code across the sources that are on.
     /// </summary>
     public IReadOnlyList<string> Categories() => Codes(_geosite, GeoSiteDatabase.Categories);
@@ -131,7 +179,7 @@ public sealed class GeoIndex
         {
             return read(stream);
         }
-        catch (Exception ex) when (ex is InvalidDataException or ArgumentException or FormatException or EndOfStreamException or NotSupportedException or IOException)
+        catch (Exception ex) when (GeoDatabaseBatch.Unreadable(ex))
         {
             return [];
         }

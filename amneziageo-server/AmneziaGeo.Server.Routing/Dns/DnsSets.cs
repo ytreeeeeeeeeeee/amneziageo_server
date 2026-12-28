@@ -28,7 +28,8 @@ public sealed record DnsEntry(long Rule, IPAddress Address)
 /// <param name="Rule">The rule the address belongs to.</param>
 /// <param name="Address">The address itself.</param>
 /// <param name="Seen">When the address was answered last.</param>
-public sealed record DnsStanding(long Rule, IPAddress Address, DateTimeOffset Seen);
+/// <param name="Until">The last confirmed expiry.</param>
+public sealed record DnsStanding(long Rule, IPAddress Address, DateTimeOffset Seen, DateTimeOffset? Until = null);
 
 /// <summary>
 /// Puts the answered addresses into the sets of the rules, in batches.
@@ -41,7 +42,7 @@ public sealed class DnsSets
     public const int MaxBatch = 512;
 
     /// <summary>
-    /// How often the sets look for the addresses whose time to be laid again came.
+    /// How often to remove expired addresses.
     /// </summary>
     public static readonly TimeSpan Sweep = TimeSpan.FromSeconds(5);
 
@@ -62,8 +63,6 @@ public sealed class DnsSets
     private long _added;
 
     private long _stirs;
-
-    private long _life = TimeSpan.FromMinutes(DnsDefaults.NameMinutes).Ticks;
 
     private DateTimeOffset _swept;
 
@@ -99,32 +98,45 @@ public sealed class DnsSets
     /// </summary>
     public long Stirs => Interlocked.Read(ref _stirs);
 
-    private TimeSpan Lifetime => TimeSpan.FromTicks(Interlocked.Read(ref _life));
-
     /// <summary>
     /// Takes an address the resolver answered with, telling whether it has to go to the host.
     /// </summary>
-    public bool Add(long rule, IPAddress address, TimeSpan lifetime)
+    public bool Add(long rule, IPAddress address, TimeSpan lifetime, bool observed = false)
     {
         ArgumentNullException.ThrowIfNull(address);
 
-        var key = Key(rule, address);
         var now = _time.GetUtcNow();
-        if (_held.TryGetValue(key, out var held))
+        if (observed && _held.TryGetValue(Key(rule, address), out var held) && held.Until - now > lifetime / 2)
         {
-            if (held.Again > now)
+            return false;
+        }
+
+        return Remember(new DnsEntry(rule, address), now, now + lifetime);
+    }
+
+    private bool Remember(DnsEntry entry, DateTimeOffset seen, DateTimeOffset until)
+    {
+        var key = Key(entry.Rule, entry.Address);
+        var next = new Held(entry, until, seen);
+        while (!_held.TryAdd(key, next))
+        {
+            if (!_held.TryGetValue(key, out var held))
+            {
+                continue;
+            }
+
+            if (held.Until >= until)
             {
                 return false;
             }
-        }
-        else
-        {
-            Interlocked.Increment(ref _stirs);
+
+            if (_held.TryUpdate(key, next, held))
+            {
+                break;
+            }
         }
 
-        Note(lifetime);
-        var entry = new DnsEntry(rule, address);
-        _held[key] = new Held(entry, now + (lifetime > TimeSpan.Zero ? lifetime / 2 : TimeSpan.Zero), now + lifetime, now);
+        Interlocked.Increment(ref _stirs);
         _waiting.Enqueue(entry);
 
         return true;
@@ -147,16 +159,18 @@ public sealed class DnsSets
     {
         ArgumentNullException.ThrowIfNull(standings);
 
-        Note(lifetime);
         var now = _time.GetUtcNow();
-        var life = Lifetime;
         foreach (var standing in standings)
         {
-            var entry = new DnsEntry(standing.Rule, standing.Address);
-            var held = new Held(entry, now + life / 2, now + life, standing.Seen);
-            if (_held.TryAdd(Key(standing.Rule, standing.Address), held))
+            if (standing.Until is not { } until || until <= now || standing.Seen > now)
             {
-                _waiting.Enqueue(entry);
+                continue;
+            }
+
+            var limit = standing.Seen + lifetime;
+            if (limit > now)
+            {
+                Remember(new DnsEntry(standing.Rule, standing.Address), standing.Seen, until < limit ? until : limit);
             }
         }
     }
@@ -165,7 +179,7 @@ public sealed class DnsSets
     /// Returns the addresses the rules of a plan stand on.
     /// </summary>
     public IReadOnlyList<DnsStanding> Standings(RoutePlan? plan) =>
-        [.. Standing(Live(plan)).Values.Select(held => new DnsStanding(held.Entry.Rule, held.Entry.Address, held.Seen))];
+        [.. Standing(Live(plan)).Values.Select(held => new DnsStanding(held.Entry.Rule, held.Entry.Address, held.Seen, held.Until))];
 
     /// <summary>
     /// Sends the addresses that wait into the sets of the rules the host carries.
@@ -175,12 +189,17 @@ public sealed class DnsSets
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            Note(lifetime);
-            Renew(plan);
-            var taken = _waiting.IsEmpty ? new List<DnsEntry>() : Take(Live(plan));
+            var now = _time.GetUtcNow();
+            if (now >= _swept)
+            {
+                _swept = now + Sweep;
+                Expire(now);
+            }
+
+            var taken = _waiting.IsEmpty ? [] : Take(Live(plan), now, lifetime);
             foreach (var batch in taken.Chunk(MaxBatch))
             {
-                await _network.FirewallAsync(Text(batch, lifetime), ct).ConfigureAwait(false);
+                await _network.FirewallAsync(Write(batch), ct).ConfigureAwait(false);
                 Interlocked.Add(ref _added, batch.Length);
             }
 
@@ -216,7 +235,7 @@ public sealed class DnsSets
             {
                 await _network.FirewallAsync(ruleset + Write(kept) + stood, ct).ConfigureAwait(false);
             }
-            catch (HostNetworkException)
+            catch
             {
                 _standIns?.Spoil();
                 throw;
@@ -284,26 +303,27 @@ public sealed class DnsSets
         {
             await _network.FirewallAsync(text, ct).ConfigureAwait(false);
         }
-        catch (HostNetworkException)
+        catch
         {
             _standIns.Spoil();
             throw;
         }
     }
 
-    private List<DnsEntry> Take(HashSet<long> live)
+    private List<(DnsEntry Entry, int Seconds)> Take(HashSet<long> live, DateTimeOffset now, TimeSpan lifetime)
     {
-        var taken = new List<DnsEntry>();
+        var taken = new Dictionary<DnsEntry, int>();
         var left = _waiting.Count;
         while (left-- > 0 && _waiting.TryDequeue(out var entry))
         {
-            if (live.Contains(entry.Rule))
+            if (live.Contains(entry.Rule) && _held.TryGetValue(Key(entry.Rule, entry.Address), out var held)
+                && held.Until > now)
             {
-                taken.Add(entry);
+                taken[entry] = Math.Min(Seconds(lifetime), Seconds(held.Until - now));
             }
         }
 
-        return taken;
+        return [.. taken.Select(pair => (pair.Key, pair.Value))];
     }
 
     private static string Key(long rule, IPAddress address) =>
@@ -313,48 +333,21 @@ public sealed class DnsSets
     {
         var now = _time.GetUtcNow();
         var live = Live(plan);
-        var standing = Standing(live);
-        var life = Lifetime;
-        var kept = new List<(DnsEntry Entry, int Seconds)>();
-        foreach (var pair in _held)
-        {
-            if (standing.ContainsKey(pair.Key))
-            {
-                _held[pair.Key] = pair.Value with { Again = now + life / 2, Until = now + life };
-                kept.Add((pair.Value.Entry, Seconds(life)));
-            }
-            else if (pair.Value.Until <= now)
-            {
-                Drop(pair.Key);
-            }
-            else if (live.Contains(pair.Value.Entry.Rule))
-            {
-                kept.Add((pair.Value.Entry, Seconds(pair.Value.Until - now)));
-            }
-        }
+        Expire(now);
 
-        return kept;
+        return [.. _held.Values
+            .Where(item => live.Contains(item.Entry.Rule) && item.Until > now)
+            .Select(item => (item.Entry, Seconds(item.Until - now)))];
     }
 
-    private void Renew(RoutePlan? plan)
+    private void Expire(DateTimeOffset now)
     {
-        var now = _time.GetUtcNow();
-        if (now < _swept)
+        foreach (var pair in _held)
         {
-            return;
-        }
-
-        _swept = now + Sweep;
-        var life = Lifetime;
-        foreach (var pair in Standing(Live(plan)))
-        {
-            if (pair.Value.Again > now)
+            if (pair.Value.Until <= now && _held.TryRemove(pair))
             {
-                continue;
+                Interlocked.Increment(ref _stirs);
             }
-
-            _held[pair.Key] = pair.Value with { Again = now + life / 2, Until = now + life };
-            _waiting.Enqueue(pair.Value.Entry);
         }
     }
 
@@ -365,27 +358,12 @@ public sealed class DnsSets
             return [];
         }
 
+        var now = _time.GetUtcNow();
         return _held
-            .Where(pair => live.Contains(pair.Value.Entry.Rule))
+            .Where(pair => pair.Value.Until > now && live.Contains(pair.Value.Entry.Rule))
             .GroupBy(pair => pair.Value.Entry.Rule)
             .SelectMany(group => group.OrderByDescending(pair => pair.Value.Seen).Take(_standing))
             .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
-    }
-
-    private void Drop(string key)
-    {
-        if (_held.TryRemove(key, out _))
-        {
-            Interlocked.Increment(ref _stirs);
-        }
-    }
-
-    private void Note(TimeSpan lifetime)
-    {
-        if (lifetime > TimeSpan.Zero)
-        {
-            Interlocked.Exchange(ref _life, lifetime.Ticks);
-        }
     }
 
     private void Seed(string json)
@@ -395,7 +373,7 @@ public sealed class DnsSets
         {
             var until = now + laid.Left;
             var entry = new DnsEntry(laid.Rule, laid.Address);
-            if (_held.TryAdd(Key(laid.Rule, laid.Address), new Held(entry, until - laid.Life / 2, until, now)))
+            if (_held.TryAdd(Key(laid.Rule, laid.Address), new Held(entry, until, until - laid.Life)))
             {
                 Interlocked.Increment(ref _stirs);
             }
@@ -464,7 +442,7 @@ public sealed class DnsSets
             ? []
             : [.. plan.Legs.Where(leg => leg.IsOnHost && leg.Domains.Count > 0).Select(leg => leg.Rule.Id)];
 
-    private sealed record Held(DnsEntry Entry, DateTimeOffset Again, DateTimeOffset Until, DateTimeOffset Seen);
+    private sealed record Held(DnsEntry Entry, DateTimeOffset Until, DateTimeOffset Seen);
 
     private sealed record Laid(long Rule, IPAddress Address, TimeSpan Left, TimeSpan Life);
 }

@@ -5,7 +5,10 @@ const bar =
 
 // The bar with the buttons of a form, at the bottom of the window on a short page and while a long one scrolls, as
 // far from it as the page is padded; its second shadow covers what passes under it there.
-export const footer = `form-bar mt-auto ${bar}`
+export const footer = `form-bar mt-auto flex-wrap max-[390px]:px-2 max-[390px]:*:px-2 ${bar}`
+
+export const footerAlert =
+  "min-w-0 basis-full max-h-[30dvh] overflow-y-auto rounded-lg border border-alarm-line bg-alarm-soft px-3 py-2 text-sm wrap-anywhere text-alarm"
 
 // The bar of a form with more of the page after it, right under the form.
 export const footerUnder = bar

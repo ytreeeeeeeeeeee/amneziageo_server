@@ -1,71 +1,22 @@
-import { Link, Navigate, useNavigate, useParams } from "react-router-dom"
-import { complaint } from "@/api/auth"
 import { useClients } from "@/api/clients"
-import { useConfigs, useRemoveConfig } from "@/api/configs"
-import { useTail } from "@/components/crumbs"
-import { RuleLeave } from "@/components/Holders"
-import { LinkLine } from "@/components/fields"
+import type { Config } from "@/api/configs"
+import { useRemoveConfig } from "@/api/configs"
+import { RemovalLinks, RuleLeave } from "@/components/Holders"
 import { clientItems } from "@/components/members"
-import { card, danger, secondary } from "@/components/styles"
+import { ConfirmRemoval } from "@/components/FormFooter"
+import type { RemovalControls } from "@/components/FormFooter"
 import { useText } from "@/i18n"
-import { useSpot } from "@/store/spots"
 
-export function ConfigRemove() {
+export function ConfigRemove({ held, back, cancel, removed }: RemovalControls & { held: Config; back: string }) {
   const t = useText()
-  const navigate = useNavigate()
-  const back = useSpot("/interfaces")
-  const { configId } = useParams()
-  const configs = useConfigs()
-  const clients = useClients()
   const remove = useRemoveConfig()
-  const all = configs.data ?? []
-  const held = all.find((one) => one.id === Number(configId))
-
-  useTail(
-    held === undefined
-      ? []
-      : [{ label: held.name, to: `/interfaces/${held.id}/edit` }, { label: t("configs.remove") }],
-  )
-
-  if (held === undefined) {
-    return configs.data === undefined ? (
-      <div className="mt-4 text-sm text-muted">{t("configs.loading")}</div>
-    ) : (
-      <Navigate to={back} replace />
-    )
-  }
-
+  const clients = useClients()
   const mine = (clients.data ?? []).filter((one) => one.configId === held.id)
 
-  return (
-    <div className="mt-4 flex max-w-[35rem] flex-col gap-4">
-      <h2 className="text-[22px] font-semibold">{t("configs.removeTitle", { name: held.name })}</h2>
-
-      <div className={`border-alarm-line p-4 ${card}`}>
-        <div className="text-[13px] font-semibold text-alarm">{t("action.forever")}</div>
-        <div className="mt-1 text-[13px] text-muted">{held.address.join(", ")}</div>
-        <div className="text-[13px] text-muted">
-          {`${t("configs.clients")}: `}
-          {mine.length === 0 ? t("clients.dash") : <LinkLine items={clientItems(mine)} />}
-        </div>
-        <RuleLeave clients={mine.map((one) => one.name)} inbounds={[held.name]} />
-      </div>
-
-      {remove.error !== null && <div className="text-sm text-alarm">{t(complaint(remove.error))}</div>}
-
-      <div className="flex justify-end gap-2">
-        <Link to={back} className={`flex h-10 items-center ${secondary}`}>
-          {t("action.backToList")}
-        </Link>
-        <button
-          type="button"
-          onClick={() => void remove.mutateAsync(held.id).then(() => navigate(back))}
-          disabled={remove.isPending}
-          className={danger}
-        >
-          {t("configs.remove")}
-        </button>
-      </div>
-    </div>
-  )
+  return <ConfirmRemoval title={t("configs.removeTitle", { name: held.name })} mutation={remove} onCancel={cancel}
+    target={held.id} onSuccess={() => removed(back)}>
+    <div className="truncate">{held.address.join(", ")}</div>
+    <RemovalLinks caption={t("configs.clients")} items={clientItems(mine)} />
+    <RuleLeave clients={mine.map((one) => one.name)} inbounds={[held.name]} />
+  </ConfirmRemoval>
 }

@@ -1,3 +1,4 @@
+import { ValidationMessage } from "@/components/FormValidation"
 import { useState } from "react"
 import { Link, Navigate, useNavigate, useSearchParams } from "react-router-dom"
 import { complaint } from "@/api/auth"
@@ -69,7 +70,7 @@ export function ClientsRemove() {
 
       {fault !== null && (
         <div className="text-sm text-alarm" title={fault.title || undefined}>
-          {fault.text}
+          <ValidationMessage>{fault.text}</ValidationMessage>
         </div>
       )}
 

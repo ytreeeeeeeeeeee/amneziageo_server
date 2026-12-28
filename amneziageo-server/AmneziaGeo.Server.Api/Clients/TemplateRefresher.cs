@@ -13,15 +13,17 @@ namespace AmneziaGeo.Server.Api.Clients;
 /// What a pass over the entries of a template left.
 /// </summary>
 /// <param name="Template">The template with the ranges worked out, or as it was when the name servers kept silent.</param>
-/// <param name="Silence">Why the name servers left the names unanswered, or null when they answered.</param>
-public sealed record TemplateRenewal(ClientTemplate Template, string? Silence);
+/// <param name="Silence">The reason for a complete failure.</param>
+/// <param name="DnsFailures">The number of unanswered queries.</param>
+/// <param name="DnsQueries">The number of distinct queries.</param>
+public sealed record TemplateRenewal(ClientTemplate Template, string? Silence, int DnsFailures, int DnsQueries);
 
 /// <summary>
 /// Fills the ranges of a client template from its entries.
 /// </summary>
 public sealed class TemplateRefresher
 {
-    private const string NoAnswer = "no name server answered";
+    private const string NoAnswer = "no name server returned a usable DNS response";
 
     private static readonly TimeSpan Wait = TimeSpan.FromSeconds(2);
 
@@ -55,7 +57,7 @@ public sealed class TemplateRefresher
     {
         ArgumentNullException.ThrowIfNull(template);
 
-        var (found, _) = await AskAsync(template.Entries, template.StandIns, template.RoutingDns, ct).ConfigureAwait(false);
+        var (found, _) = await AskAsync(template, ct).ConfigureAwait(false);
 
         return Taken(template, found);
     }
@@ -67,9 +69,9 @@ public sealed class TemplateRefresher
     {
         ArgumentNullException.ThrowIfNull(template);
 
-        var (found, silence) = await AskAsync(template.Entries, template.StandIns, template.RoutingDns, ct).ConfigureAwait(false);
+        var (found, silence) = await AskAsync(template, ct).ConfigureAwait(false);
 
-        return silence is null ? new TemplateRenewal(Taken(template, found), null) : new TemplateRenewal(template, silence);
+        return new TemplateRenewal(silence is null ? Taken(template, found) : template, silence, found.DnsFailures, found.DnsQueries);
     }
 
     /// <summary>
@@ -77,15 +79,14 @@ public sealed class TemplateRefresher
     /// </summary>
     public async Task<TemplateResolution> FindAsync(
         IReadOnlyList<string> entries, bool standIns, CancellationToken ct, TemplateRoutingDns? dns = null) =>
-        (await AskAsync(entries, standIns, dns, ct).ConfigureAwait(false)).Found;
+        (await AskAsync(new ClientTemplate { Name = string.Empty, Entries = entries, StandIns = standIns, RoutingDns = dns },
+            ct, preview: true).ConfigureAwait(false)).Found;
 
     // Works the entries out and tells why the name servers left the names unanswered.
     private async Task<(TemplateResolution Found, string? Silence)> AskAsync(
-        IReadOnlyList<string> entries,
-        bool standIns,
-        TemplateRoutingDns? dns,
-        CancellationToken ct)
+        ClientTemplate template, CancellationToken ct, bool preview = false)
     {
+        var entries = template.Entries;
         ArgumentNullException.ThrowIfNull(entries);
 
         if (entries.Count == 0)
@@ -96,28 +97,27 @@ public sealed class TemplateRefresher
         var sources = await _geo.ListAsync(ct).ConfigureAwait(false);
         var plan = await _routing.ReadAsync(ct).ConfigureAwait(false);
         using var routes = new DnsRoutes(() => plan, wait: Wait);
-        var tally = new Tally();
-        var routing = tally.Wrap(routes);
         var sourcesByDns = new Dictionary<string, IDnsUpstream>(StringComparer.Ordinal);
-        var policies = TemplateDnsRules.Keep(dns, entries);
-        var resolver = new TemplateResolver(routing, ForEntry);
-        var found = await resolver.ResolveAsync(entries, GeoIndex.Load(sources, _files), standIns, ct).ConfigureAwait(false);
+        var policies = TemplateDnsRules.Keep(template.RoutingDns, entries);
+        var resolver = new TemplateResolver(routes, ForEntry);
+        var found = await resolver.ResolveAsync(entries, GeoIndex.Load(sources, _files), template.StandIns, ct,
+            preview ? null : template with { RoutingDns = policies }).ConfigureAwait(false);
 
-        return (found, tally.Silence(routes.Fault, null));
+        return (found, found.DnsUnavailable ? routes.Fault ?? NoAnswer : null);
 
         IDnsUpstream ForEntry(string entry)
         {
-            var choice = policies?.Overrides?.GetValueOrDefault(TemplateList.Entry(entry) ?? entry) ?? policies?.Default;
+            var choice = TemplateDnsRules.Choice(policies, entry);
             if (choice is null || choice.Mode == TemplateDnsRules.Routing)
             {
-                return routing;
+                return routes;
             }
 
             var selected = Select(plan, choice);
             var key = selected.Way.Fault?.Message ?? selected.Key + string.Join("\n", selected.Alternates.Select(one => one.Key));
             if (!sourcesByDns.TryGetValue(key, out var upstream))
             {
-                upstream = tally.Wrap(routes.ForResolution(selected));
+                upstream = routes.ForResolution(selected);
                 sourcesByDns[key] = upstream;
             }
 
@@ -134,49 +134,13 @@ public sealed class TemplateRefresher
         _ => DnsRouting.ForServers(TemplateDnsRules.Servers(choice)),
     };
 
-    private ClientTemplate Taken(ClientTemplate template, TemplateResolution found) =>
-        template.Entries.Count == 0
-            ? template with { AllowedIps = [], Missed = [], RefreshedUtc = null }
-            : template with { AllowedIps = found.AllowedIps, Missed = found.Missed, RefreshedUtc = _time.GetUtcNow() };
-
-    // Counts the questions passed on to the name servers and the ones they answered.
-    private sealed class Tally
+    private ClientTemplate Taken(ClientTemplate template, TemplateResolution found) => template with
     {
-        private int _asked;
-
-        private int _answered;
-
-        public IDnsUpstream Wrap(IDnsUpstream upstream) => new Counted(this, upstream);
-
-        // Returns why the names went unanswered, or null when the name servers answered them.
-        public string? Silence(string? fault, string? way)
-        {
-            if (Volatile.Read(ref _asked) == 0)
-            {
-                return null;
-            }
-
-            if (fault is not null)
-            {
-                return fault;
-            }
-
-            return Volatile.Read(ref _answered) == 0 ? way ?? NoAnswer : null;
-        }
-
-        private sealed class Counted(Tally tally, IDnsUpstream upstream) : IDnsUpstream
-        {
-            public async Task<byte[]?> AskAsync(ReadOnlyMemory<byte> question, bool stream, CancellationToken ct)
-            {
-                Interlocked.Increment(ref tally._asked);
-                var answer = await upstream.AskAsync(question, stream, ct).ConfigureAwait(false);
-                if (answer is not null)
-                {
-                    Interlocked.Increment(ref tally._answered);
-                }
-
-                return answer;
-            }
-        }
-    }
+        AllowedIps = found.AllowedIps,
+        Missed = found.Missed,
+        DnsSnapshot = found.Snapshot,
+        RefreshedUtc = template.Entries.Count == 0 ? null
+            : found.DnsUnavailable ? template.RefreshedUtc
+            : _time.GetUtcNow(),
+    };
 }

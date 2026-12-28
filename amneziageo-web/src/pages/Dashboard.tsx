@@ -1,7 +1,10 @@
+import { RequestProblem } from "@/components/RequestProblem"
 import { useEffect, useRef, useState } from "react"
-import axios from "axios"
+import { AdminDetails } from "@/components/AdminDetails"
+import { updateBlocker, updateCheck } from "@/components/updateAdvice"
 import { complaint } from "@/api/auth"
-import { useAwg, useSetAwg } from "@/api/awg"
+import { useInstalled } from "@/api/components"
+import { AwgControl } from "@/components/ComponentPower"
 import { useBackup, useRestore } from "@/api/backup"
 import { useFailure } from "@/api/failure"
 import { useHealth } from "@/api/health"
@@ -13,10 +16,12 @@ import { Sparkline } from "@/components/Chart"
 import type { Trace } from "@/components/Chart"
 import { Dialog } from "@/components/Dialog"
 import { PanelCertificateCard } from "@/components/PanelCertificateCard"
+import { HostBootStatus } from "@/components/HostBootStatus"
 import { ServiceStatus } from "@/components/ServiceStatus"
+import { UpdateBackupCard } from "@/components/UpdateBackupCard"
 import { useCrumbs } from "@/components/crumbs"
 import { Help } from "@/components/fields"
-import { card, danger, quiet, secondary, tool, toolRisky } from "@/components/styles"
+import { card, danger, quiet, secondary, tool } from "@/components/styles"
 import { average, bytes, peak, percent, rate, share, span } from "@/format"
 import { useText } from "@/i18n"
 import type { TextKey } from "@/i18n"
@@ -35,6 +40,8 @@ export function Dashboard() {
   const failed = useFailure(overview)
   const managesAccess = holds(user, scopes.manageAccess)
   const keeps = holds(user, scopes.readBackup) || managesAccess
+  const managesUpdates = holds(user, scopes.manageUpdates)
+  const listsUpdateBackups = keeps || managesUpdates
 
   useCrumbs([{ label: t("nav.overview") }])
 
@@ -43,12 +50,14 @@ export function Dashboard() {
       <div className="flex flex-col gap-4">
         <h1 className="text-2xl leading-10 font-semibold tracking-[-0.02em]">{t("nav.overview")}</h1>
         {failed !== null ? (
-          <div className="text-sm text-alarm">{t(complaint(failed))}</div>
+          <div className="text-sm text-alarm"><RequestProblem error={failed} /></div>
         ) : (
           <div className="text-sm text-muted">{t("page.loading")}</div>
         )}
+        {managesAccess && <HostBootStatus issuesOnly />}
         <ServiceStatus issuesOnly />
         {managesAccess && <PanelCertificateCard />}
+        {listsUpdateBackups && <UpdateBackupCard manage={managesUpdates} />}
       </div>
     )
   }
@@ -61,10 +70,11 @@ export function Dashboard() {
   return (
     <div className="flex flex-col gap-4">
       <h1 className="text-2xl leading-10 font-semibold tracking-[-0.02em]">{t("nav.overview")}</h1>
-      {failed !== null && <div className="text-sm text-alarm">{t(complaint(failed))}</div>}
+      {failed !== null && <div className="text-sm text-alarm"><RequestProblem error={failed} /></div>}
 
       <Head data={data} version={health.data?.version} />
 
+      {managesAccess && <HostBootStatus issuesOnly />}
       <ServiceStatus issuesOnly />
       {managesAccess && <PanelCertificateCard />}
 
@@ -181,11 +191,13 @@ export function Dashboard() {
             <Fact title={t("overview.threads")} value={String(data.panelThreads)} />
           </Group>
 
-          <Addresses list={data.addresses} />
+          {data.addresses.length > 0 && <Addresses list={data.addresses} />}
         </div>
 
         {keeps && <Backup />}
       </div>
+
+      {listsUpdateBackups && <UpdateBackupCard manage={managesUpdates} />}
     </div>
   )
 }
@@ -274,11 +286,11 @@ function Backup() {
         </div>
       )}
 
-      {backup.isError && <div className="text-sm text-alarm">{t(complaint(backup.error))}</div>}
+      {backup.isError && <div className="text-sm text-alarm"><RequestProblem error={backup.error} /></div>}
       {restore.isError && (
         <div className="text-sm text-alarm">
-          {t(complaint(restore.error))}
-          {told(restore.error).length > 0 && <div className="mt-0.5 text-xs text-muted">{told(restore.error)}</div>}
+          <RequestProblem error={restore.error} />
+          {complaint(restore.error) === "error.backupElsewhere" && <AdminDetails text={t("backup.admin")} />}
         </div>
       )}
 
@@ -304,23 +316,14 @@ function Backup() {
   )
 }
 
-// Returns what the panel said about a refused backup.
-function told(error: unknown): string {
-  if (!axios.isAxiosError(error)) {
-    return ""
-  }
-
-  const said = (error.response?.data as { error?: string; message?: string } | undefined) ?? {}
-
-  return said.error === "backup-elsewhere" ? (said.message ?? "") : ""
-}
-
 function Head({ data, version }: { data: Overview; version?: string }) {
   const t = useText()
+  const installed = useInstalled()
   const seen = useRef<string | undefined>(undefined)
+  const watchingRollback = useAppSelector((s) => s.ui.updateWatch?.rollback === true)
 
   useEffect(() => {
-    if (!version || seen.current === version) {
+    if (!version || seen.current === version || watchingRollback) {
       return
     }
 
@@ -332,18 +335,20 @@ function Head({ data, version }: { data: Overview; version?: string }) {
     const timer = window.setTimeout(() => window.location.reload(), 2000)
 
     return () => window.clearTimeout(timer)
-  }, [version])
+  }, [version, watchingRollback])
 
   return (
     <div className={`px-4 py-3 ${card}`}>
       <div className="flex flex-wrap items-center gap-3">
-        <span className={`size-2 rounded-full ${data.tunnel.loaded ? "bg-good" : "bg-alarm"}`} />
-        <span className="text-sm font-medium text-ink">{t("overview.kernel")}</span>
-        <span className="text-sm text-muted">
-          {data.tunnel.loaded ? t("overview.loaded", { version: data.tunnel.version }) : t("overview.missing")}
-        </span>
-        <span className="text-sm text-muted">{t("overview.interfaces", { count: data.tunnel.interfaces })}</span>
-        <AwgControl />
+        {installed("amnezia") && <>
+          <span className={`size-2 rounded-full ${data.tunnel.loaded ? "bg-good" : "bg-alarm"}`} />
+          <span className="text-sm font-medium text-ink">{t("overview.kernel")}</span>
+          <span className="text-sm text-muted">
+            {data.tunnel.loaded ? t("overview.loaded", { version: data.tunnel.version }) : t("overview.missing")}
+          </span>
+          <span className="text-sm text-muted">{t("overview.interfaces", { count: data.tunnel.interfaces })}</span>
+          <AwgControl showStatus />
+        </>}
         <div className="ml-auto flex flex-wrap items-center gap-3 text-sm text-muted">
           {version && <span>{t("overview.version", { version })}</span>}
           <Update />
@@ -351,75 +356,6 @@ function Head({ data, version }: { data: Overview; version?: string }) {
       </div>
 
       <Failed />
-    </div>
-  )
-}
-
-function AwgControl() {
-  const t = useText()
-  const user = useAppSelector((s) => s.auth.user)
-  const mayChange = holds(user, scopes.manageInterfaces)
-  const change = useSetAwg()
-  const status = useAwg(holds(user, scopes.readState) && !change.isPending)
-  const failed = useFailure(status)
-  const [confirm, setConfirm] = useState(false)
-  const state = status.data
-
-  function stop() {
-    setConfirm(false)
-    change.mutate(false)
-  }
-
-  return (
-    <div className="flex flex-wrap items-center gap-2 text-sm">
-      {change.isPending ? (
-        <span className="flex items-center gap-1.5 text-muted" role="status">
-          <span aria-hidden="true"><Again spinning /></span>
-          {t(change.variables ? "overview.awg.starting" : "overview.awg.stopping")}
-        </span>
-      ) : (
-        <>
-          {state && (
-            <span className={state.settled ? "text-muted" : "text-alarm"} role="status">
-              {t(state.running
-                ? (state.settled ? "overview.awg.running" : "overview.awg.startIncomplete")
-                : (state.settled ? "overview.awg.stopped" : "overview.awg.stopIncomplete"))}
-            </span>
-          )}
-          {mayChange && state && (!state.running || !state.settled) && (
-            <button type="button" className={tool} onClick={() => change.mutate(true)}>
-              {t(state.running ? "overview.awg.retryStart" : "overview.awg.start")}
-            </button>
-          )}
-          {mayChange && state && (state.running || !state.settled) && (
-            <button type="button" className={toolRisky} onClick={() => setConfirm(true)}>
-              {t(state.running ? "overview.awg.stop" : "overview.awg.retryStop")}
-            </button>
-          )}
-        </>
-      )}
-
-      {change.isError && <span className="text-alarm" role="alert">{t(complaint(change.error))}</span>}
-      {failed !== null && !change.isError && <span className="text-alarm" role="alert">{t(complaint(failed))}</span>}
-
-      {confirm && (
-        <Dialog
-          title={t("overview.awg.confirmTitle")}
-          onClose={() => setConfirm(false)}
-          actions={
-            <>
-              <button type="button" className={secondary} onClick={() => setConfirm(false)}>
-                {t("backup.cancel")}
-              </button>
-              <button type="button" className={danger} onClick={stop}>
-                {t("overview.awg.stop")}
-              </button>
-            </>
-          }
-        >
-          <p>{t("overview.awg.confirmStop")}</p>
-        </Dialog>
-      )}
     </div>
   )
 }
@@ -443,14 +379,13 @@ function Update() {
     return (
       <span className="flex items-center gap-2 text-ink">
         <span className="size-2 animate-pulse rounded-full bg-brand" />
-        {t("update.running", { version: state.run?.to ?? state.latest?.version ?? "" })}
+        {t(state.run?.rollback ? "update.rollbackRunning" : "update.running", { version: state.run?.to ?? state.latest?.version ?? "" })}
       </span>
     )
   }
 
   const latest = state.latest
-  const why =
-    fault === "error.updateBlocked" && state.blocker !== "" ? t(`update.blocker.${state.blocker}` as TextKey) : undefined
+  const problem = state.fault && updateCheck(t, state.fault.error, may)
 
   async function go(version: string) {
     setFault(null)
@@ -482,16 +417,18 @@ function Update() {
       )}
 
       {fault !== null && (
-        <span className="text-alarm" title={why}>
-          {t(fault)}
+        <span role="alert" className="min-w-0 text-alarm">
+          <RequestProblem word={fault} />
+          {fault === "error.updateBlocked" && <AdminDetails text={updateBlocker(t, state.blocker)} />}
         </span>
       )}
 
-      {check.isError && <span className="text-alarm">{t(complaint(check.error))}</span>}
+      {check.isError && <span className="text-alarm"><RequestProblem error={check.error} /></span>}
 
-      {state.fault && (
-        <span className="text-alarm" title={state.fault.message}>
-          {t("update.fault")}
+      {problem && !check.isError && (
+        <span role="alert" className="min-w-0 text-alarm">
+          {problem.message}
+          <AdminDetails text={problem.advice} />
         </span>
       )}
 
@@ -525,10 +462,16 @@ function Failed() {
 
   return (
     <div className="mt-3 flex items-start gap-2 border-t border-line pt-3 text-sm">
-      <details className="min-w-0 flex-1">
-        <summary className="cursor-pointer text-alarm">{t("update.failed", { version: run.to })}</summary>
-        <pre className="mt-2 max-h-64 overflow-auto text-xs whitespace-pre-wrap text-muted">{run.log.join("\n")}</pre>
-      </details>
+      <div className="min-w-0 flex-1">
+        <p role="alert" className="text-alarm">{t(run.rollback ? "update.rollbackFailed" : "update.failed", { version: run.to })}</p>
+        <AdminDetails text={t("update.inspect")} />
+        {run.log.length > 0 && (
+          <details>
+            <summary className="cursor-pointer text-muted">{t("update.log")}</summary>
+            <pre className="mt-2 max-h-64 overflow-auto text-xs whitespace-pre-wrap text-muted">{run.log.join("\n")}</pre>
+          </details>
+        )}
+      </div>
 
       {may && (
         <button

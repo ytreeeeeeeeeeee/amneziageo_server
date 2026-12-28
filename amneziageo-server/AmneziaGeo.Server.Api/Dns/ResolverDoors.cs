@@ -17,6 +17,10 @@ public sealed class ResolverDoors
 
     private Seen? _seen;
 
+    private long _revision;
+
+    public void Invalidate() => Interlocked.Increment(ref _revision);
+
     /// <summary>
     /// ctor
     /// </summary>
@@ -51,17 +55,18 @@ public sealed class ResolverDoors
             .OrderBy(door => door.Name, StringComparer.Ordinal)
             .ToArray();
         var key = $"{resolver.Port}:{string.Join(",", doors.Select(door => $"{door.Name}={string.Join("+", door.Addresses)}"))}";
+        var revision = Interlocked.Read(ref _revision);
         var now = _time.GetUtcNow();
-        if (!fresh && Volatile.Read(ref _seen) is { } seen && seen.Key == key && now - seen.At < Kept)
+        if (!fresh && Volatile.Read(ref _seen) is { } seen && seen.Revision == revision && seen.Key == key && now - seen.At < Kept)
         {
             return seen.Out;
         }
 
         var shut = await _host.KeptOutAsync(doors, resolver.Port, ct).ConfigureAwait(false);
-        Volatile.Write(ref _seen, new Seen(key, now, shut));
+        Volatile.Write(ref _seen, new Seen(key, now, shut, revision));
 
         return shut;
     }
 
-    private sealed record Seen(string Key, DateTimeOffset At, IReadOnlyList<string> Out);
+    private sealed record Seen(string Key, DateTimeOffset At, IReadOnlyList<string> Out, long Revision);
 }

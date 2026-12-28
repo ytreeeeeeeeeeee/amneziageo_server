@@ -1,3 +1,4 @@
+using AmneziaGeo.Server.Api.Federation;
 using System.Diagnostics;
 using System.Net.Sockets;
 using System.Text;
@@ -45,6 +46,14 @@ public static class ProxyDaemon
             return 0;
         }
 
+        if (args is ["federation", ..])
+        {
+            var environment = new ConfigurationBuilder().AddEnvironmentVariables().Build();
+            var commands = ProxyExchange.Create(environment["PROXY_STATE"] ?? "/var/lib/amneziageo-proxy", environment, false);
+            await using var release = commands.ConfigureAwait(false);
+            return await StandaloneFederationCommands.RunAsync(commands, args, CancellationToken.None).ConfigureAwait(false);
+        }
+
         if (args.Length == 0 || args[0] != "serve")
         {
             Console.Error.WriteLine("usage: AmneziaGeo.Server.Proxy.Host serve [--config file] [--socket path] [--state directory] [--certificate-catalog file]");
@@ -54,7 +63,7 @@ public static class ProxyDaemon
         var settings = new ConfigurationBuilder().AddEnvironmentVariables().AddCommandLine(args[1..]).Build();
         var socket = settings["socket"] ?? SocketPath;
         var config = settings["config"] ?? "/etc/amneziageo-proxy/proxies.json";
-        var state = settings["state"] ?? "/var/lib/amneziageo-proxy";
+        var state = settings["state"] ?? settings["PROXY_STATE"] ?? "/var/lib/amneziageo-proxy";
         var builder = Host.CreateApplicationBuilder();
         builder.Services.AddSystemd();
         builder.Logging.AddSimpleConsole(options => options.SingleLine = true);
@@ -84,6 +93,14 @@ public static class ProxyDaemon
             listener.Bind(new UnixDomainSocketEndPoint(socket));
             File.SetUnixFileMode(socket, UnixFileMode.UserRead | UnixFileMode.UserWrite);
             listener.Listen(128);
+            var exchange = settings["Federation:Port"] is { Length: > 0 } ? ProxyExchange.Create(state, settings, true) : null;
+            await using var exchangeLifetime = exchange;
+            if (exchange is not null)
+            {
+                await exchange.PrepareStandaloneFederationAsync(life.ApplicationStopping).ConfigureAwait(false);
+                await exchange.StartAsync(life.ApplicationStopping).ConfigureAwait(false);
+            }
+
             await host.StartAsync().ConfigureAwait(false);
             var certificates = settings["certificate-catalog"] ?? settings["PROXY_CERTIFICATE_CATALOG"] ?? string.Empty;
             var standalone = new StandaloneProxyService(state, logger, certificates);
@@ -92,6 +109,10 @@ public static class ProxyDaemon
             var watching = standalone.WatchAsync(config, life.ApplicationStopping);
             await Task.WhenAny(serving, watching).ConfigureAwait(false);
             life.StopApplication();
+            if (exchange is not null)
+            {
+                await exchange.StopAsync().ConfigureAwait(false);
+            }
             await Task.WhenAll(serving, watching).ConfigureAwait(false);
             return 0;
         }

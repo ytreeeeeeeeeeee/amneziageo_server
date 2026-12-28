@@ -22,7 +22,11 @@ public sealed class CertificateCatalogTests
         await using var fixture = new Fixture();
         var migrator = fixture.Db.GetService<IMigrator>();
         await migrator.MigrateAsync(Previous).ConfigureAwait(false);
-        fixture.Db.Add(new PanelEntity { Id = 1, Port = 443, Certificate = "/old/panel.pem", CertificateKey = "/old/panel.key" });
+        await fixture.Db.Database.ExecuteSqlRawAsync(
+            """
+            INSERT INTO Panel (Id, Listen, Domains, Port, Opened, Path, Certificate, CertificateKey, Language, Prereleases, NameTemplate, UpdatedUtc)
+            VALUES (1, '', '', 443, 0, '', '/old/panel.pem', '/old/panel.key', '', 0, '', '2026-12-03 12:00:00+00:00');
+            """).ConfigureAwait(false);
         fixture.Db.Add(new SubscriptionEntity { Id = 1, Port = 9443, Separate = true, Certificate = "/old/panel.pem", CertificateKey = "/old/panel.key" });
         fixture.Db.Add(new TransportProxyEntity { Id = 3, Name = "Combined", Certificate = "/old/combined.pem", Host = "proxy.example.test", Port = 443 });
         fixture.Db.Add(new TransportProxyEntity { Id = 4, Name = "Inherited", Certificate = "", Host = "other.example.test", Port = 443 });
@@ -41,7 +45,7 @@ public sealed class CertificateCatalogTests
         Assert.DoesNotContain("/old/panel.key", JsonSerializer.Serialize(panelFiles));
 
         await migrator.MigrateAsync(Previous).ConfigureAwait(false);
-        var panel = await fixture.Db.Panel.AsNoTracking().SingleAsync().ConfigureAwait(false);
+        var panel = PanelStore.Held(fixture.Db.Database.GetDbConnection().DataSource)!;
         var subscription = await fixture.Db.Subscription.AsNoTracking().SingleAsync().ConfigureAwait(false);
         var proxy = await fixture.Db.TransportProxies.AsNoTracking().SingleAsync(one => one.Id == 3).ConfigureAwait(false);
         Assert.Equal(443, panel.Port);

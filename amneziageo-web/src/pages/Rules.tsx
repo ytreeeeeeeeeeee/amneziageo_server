@@ -1,5 +1,6 @@
+import { InlineValidation } from "@/components/FormValidation"
+import { RequestProblem } from "@/components/RequestProblem"
 import { Link, useNavigate, useSearchParams } from "react-router-dom"
-import { complaint } from "@/api/auth"
 import { useFailure } from "@/api/failure"
 import { useRoutingEntries } from "@/api/routingEntries"
 import { scopes } from "@/api/scopes"
@@ -36,7 +37,7 @@ export function Rules() {
       actions={may ? <RestoreRoutingDefaults part="rules" /> : undefined}>
       <Find value={find} onChange={filter} className="w-full wide:w-72" />
     </RoutingToolbar>
-    {failed !== null && <div className={alarmLine}>{t(complaint(failed))}</div>}
+    {failed !== null && <div className={alarmLine}><RequestProblem error={failed} /></div>}
     {rules.isPending && <div className="p-4 text-sm text-muted">{t("rules.loading")}</div>}
     <div className="flex flex-col gap-3">
       {shown.map((one) => {
@@ -53,7 +54,7 @@ export function Rules() {
           {uses.length > 0 && <div className="mt-3 border-t border-line pt-1">
             {uses.map((entry) => <div key={entry.id} className="grid gap-2 py-2 text-sm sm:grid-cols-2">
               <Link to={`/routing/rules/${entry.id}/edit`} className="text-brand-ink">{entry.name}</Link>
-              <EffectiveDns rule={one} entry={entry} />
+              <InlineValidation><EffectiveDns rule={one} entry={entry} /></InlineValidation>
             </div>)}
           </div>}
           {uses.length === 0 && <div className="mt-3 text-xs text-muted">{t("routing.addressUnused")}</div>}

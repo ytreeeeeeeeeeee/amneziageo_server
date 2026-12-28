@@ -1,7 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using AmneziaGeo.Server.Api.Clients;
-using AmneziaGeo.Server.Api.Subscriptions;
+using AmneziaGeo.Server.Subscriptions;
 using AmneziaGeo.Server.Awg.Client;
 using AmneziaGeo.Server.Awg.Config;
 using AmneziaGeo.Server.Awg.Device;

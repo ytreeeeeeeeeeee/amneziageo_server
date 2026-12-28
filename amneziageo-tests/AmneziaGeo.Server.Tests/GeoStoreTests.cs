@@ -1,9 +1,12 @@
 using System.Net;
 using System.Net.Http.Headers;
 using AmneziaGeo.Server.Api.Geo;
+using AmneziaGeo.Server.Api.Services;
 using AmneziaGeo.Server.Dal;
 using AmneziaGeo.Server.Geo;
+using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace AmneziaGeo.Server.Tests;
@@ -123,6 +126,85 @@ public class GeoStoreTests
 
         Assert.Equal(0, await bench.Geo.SeedAsync(CancellationToken.None));
         Assert.Empty(await bench.Geo.ListAsync(CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task RestoreRecreatesAndResetsOnlyStandardSources()
+    {
+        using var bench = new Bench();
+        var ct = CancellationToken.None;
+        var geo = bench.Geo;
+        var initial = await geo.ListAsync(ct).ConfigureAwait(false);
+        var ip = initial.Single(source => source.Name == "amneziageo");
+        var site = initial.Single(source => source.Name == "amneziageo-geosite");
+        Assert.True((await geo.ChangeAsync(ip.Id, ip with { Name = "renamed", Url = "https://example.net/ip.dat", IsEnabled = false }, ct)
+            .ConfigureAwait(false)).IsOk);
+        Assert.True((await geo.RemoveAsync(site.Id, ct).ConfigureAwait(false)).IsOk);
+        var mine = (await geo.AddAsync(Draft(site.Name, "https://example.net/mine.dat"), ct).ConfigureAwait(false)).Record!;
+        await bench.GeoFiles.WriteAsync(mine.Name, Database, ct).ConfigureAwait(false);
+
+        var restored = await geo.RestoreDefaultsAsync(ct).ConfigureAwait(false);
+        var again = await geo.RestoreDefaultsAsync(ct).ConfigureAwait(false);
+        var after = await geo.ListAsync(ct).ConfigureAwait(false);
+        Assert.Equal(GeoDefaults.Sources.Length, restored.Count);
+        Assert.Equal(restored.Select(source => source.Id), again.Select(source => source.Id));
+        Assert.Contains(after, source => source.Id == ip.Id && source.Name == ip.Name && source.Url == ip.Url && source.IsEnabled);
+        Assert.Single(after, source => source.Url == site.Url && source.Id != mine.Id && source.IsEnabled);
+        Assert.Equal(mine, Assert.Single(after, source => source.Id == mine.Id));
+        using var file = bench.GeoFiles.OpenRead(mine.Name);
+        Assert.NotNull(file);
+    }
+
+    [Fact]
+    public async Task TheServiceOffersAndServesOnlyProjectDatabases()
+    {
+        using var bench = new Bench();
+        var ct = CancellationToken.None;
+        var source = (await bench.Geo.ListAsync(ct)).Single(one => one.Name == "amneziageo");
+        await bench.GeoFiles.WriteAsync(source.Name, Database, ct);
+        var sha = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(Database));
+        await bench.Geo.StampAsync(source.Id,
+            new GeoDownload(true, bench.Clock.Now, sha, 1, Database.Length, string.Empty, string.Empty), ct);
+        using var services = new ServiceCollection()
+            .AddLogging()
+            .AddSingleton(bench.Geo)
+            .AddSingleton<AmneziaGeo.Server.Geo.Files.IGeoFileStore>(bench.GeoFiles)
+            .BuildServiceProvider();
+        using var body = new MemoryStream();
+        var context = new DefaultHttpContext { RequestServices = services };
+        context.Request.Scheme = "https";
+        context.Request.Host = new HostString("vpn.example.net", 8443);
+        context.Request.Method = HttpMethods.Get;
+        context.Request.Path = "/api/geo-data/geoip.dat";
+        context.Response.Body = body;
+
+        Assert.Equal("https://vpn.example.net:8443/api/geo-data/geoip.dat", GeoDelivery.Address(context.Request, source));
+        Assert.Null(GeoDelivery.Address(context.Request, source with { Url = "https://example.net/custom.dat" }));
+        var inside = new DefaultHttpContext();
+        inside.Request.Host = new HostString("10.8.0.1", 443);
+        inside.Request.Scheme = "http";
+        Assert.Null(GeoDelivery.Address(inside.Request, source with { Sha256 = sha }));
+        Assert.Equal("http://10.8.0.1:443/api/geo-data/geoip.dat",
+            GeoDelivery.Address(inside.Request, source with { Sha256 = sha }, inside: true));
+
+        await GeoDelivery.WriteAsync(context, services);
+        Assert.Equal(StatusCodes.Status200OK, context.Response.StatusCode);
+        Assert.Equal(Database, body.ToArray());
+        Assert.Equal($"\"{sha}\"", context.Response.Headers.ETag.ToString());
+
+        var check = new DefaultHttpContext { RequestServices = services };
+        check.Request.Scheme = "https";
+        check.Request.Method = HttpMethods.Get;
+        check.Request.Path = context.Request.Path;
+        check.Request.Headers.IfNoneMatch = context.Response.Headers.ETag;
+        await GeoDelivery.WriteAsync(check, services);
+        Assert.Equal(StatusCodes.Status304NotModified, check.Response.StatusCode);
+
+        await bench.Geo.ChangeAsync(source.Id, source with { IsEnabled = false }, ct);
+        var disabled = new DefaultHttpContext { RequestServices = services };
+        disabled.Request.Path = context.Request.Path;
+        await GeoDelivery.WriteAsync(disabled, services);
+        Assert.Equal(StatusCodes.Status404NotFound, disabled.Response.StatusCode);
     }
 
     [Fact]

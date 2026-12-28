@@ -7,8 +7,12 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
     <InvariantGlobalization>true</InvariantGlobalization>
-    <Version>0.0.3.67</Version>
+    <Version>0.0.3.113</Version>
   </PropertyGroup>
+
+  <ItemGroup Condition="'$(ReleaseChannel)' != ''">
+    <AssemblyMetadata Include="ReleaseChannel" Value="$(ReleaseChannel)" />
+  </ItemGroup>
 
   <PropertyGroup>
     <Company>AmneziaGeo</Company>

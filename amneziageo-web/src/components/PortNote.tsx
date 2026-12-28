@@ -1,7 +1,10 @@
-import axios from "axios"
-import { complaint } from "@/api/auth"
+import { ValidationMessage } from "@/components/FormValidation"
+import { RequestProblem } from "@/components/RequestProblem"
+import { CheckSpinner } from "@/components/CheckSpinner"
+import { AdminDetails } from "@/components/AdminDetails"
 import { useOpenPort } from "@/api/firewall"
 import type { PortOwner, PortState } from "@/api/firewall"
+import { CopyCommand } from "@/components/CopyCommand"
 import { Dialog } from "@/components/Dialog"
 import { primary, secondary } from "@/components/styles"
 import { useText } from "@/i18n"
@@ -16,6 +19,7 @@ const link = "text-xs text-brand-ink hover:text-brand-lit"
 export function PortNote({
   port,
   state,
+  checking,
   ahead = false,
   able,
   manual,
@@ -25,9 +29,10 @@ export function PortNote({
 }: {
   port: string
   state: PortState | undefined
+  checking: boolean
   ahead?: boolean
   able: boolean
-  manual: string
+  manual: { text: string; command: string }
   owner?: PortOwner | null
   staged?: boolean
   onStage?: (on: boolean) => void
@@ -53,12 +58,17 @@ export function PortNote({
   }
 
   if (!able || (owner === null && onStage === undefined)) {
-    return <div className="mt-1 text-xs text-alarm">{manual}</div>
+    return (
+      <div className="mt-1 text-xs wrap-anywhere text-alarm">
+        <ValidationMessage>{[t("ports.manual"), t("admin.send")].join(" ")}</ValidationMessage> {checking && <CheckSpinner />}
+        <AdminDetails text={manual.text}><CopyCommand command={manual.command} /></AdminDetails>
+      </div>
+    )
   }
 
   return (
     <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-alarm">
-      <span>{t("ports.closed", { port })}</span>
+      <span><ValidationMessage>{t("ports.closed", { port })}</ValidationMessage> {checking && <CheckSpinner />}</span>
       {owner !== null ? (
         <button type="button" disabled={open.isPending} onClick={() => open.mutate(owner)} className={button}>
           {open.isPending ? t("ports.opening") : t("ports.open")}
@@ -68,17 +78,9 @@ export function PortNote({
           {t("ports.openOnSave")}
         </button>
       )}
-      {open.isError && <span title={said(open.error)}>{t(complaint(open.error))}</span>}
+      {open.isError && <span><RequestProblem error={open.error} /></span>}
     </div>
   )
-}
-
-function said(error: unknown): string | undefined {
-  if (!axios.isAxiosError(error)) {
-    return undefined
-  }
-
-  return (error.response?.data as { message?: string } | undefined)?.message
 }
 
 // Asks whether the ports the panel held open before a port moved are closed as the form is saved.

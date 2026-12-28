@@ -419,7 +419,7 @@ public sealed class AccessHost : BackgroundService
         }
     }
 
-    private void Trim()
+    internal void Trim()
     {
         var now = _time.GetUtcNow();
         if (now - _trimmed < AccessDefaults.Trimming)
@@ -433,7 +433,7 @@ public sealed class AccessHost : BackgroundService
             var removed = _records.Trim(now.AddDays(-Settings.Days), AccessDefaults.MostRecords);
             if (removed > 0)
             {
-                _logger.LogInformation("the connection log let {Count} old records go", removed);
+                _logger.LogTrace("the connection log let {Count} old records go", removed);
             }
         }
         catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException)
@@ -452,11 +452,12 @@ public sealed class AccessHost : BackgroundService
         }
 
         using var scope = _scopes.CreateScope();
-        var clients = await scope.ServiceProvider.GetRequiredService<ClientStore>().ListAsync(ct).ConfigureAwait(false);
+        var store = scope.ServiceProvider.GetRequiredService<ClientStore>();
+        var clients = await store.LogAddressesAsync(ct).ConfigureAwait(false);
         var map = new Dictionary<IPAddress, string>();
         foreach (var client in clients)
         {
-            foreach (var address in client.Address)
+            foreach (var address in client.Addresses)
             {
                 if (AwgAllowedIp.TryParse(address, out var range))
                 {

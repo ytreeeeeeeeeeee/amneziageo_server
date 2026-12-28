@@ -215,6 +215,7 @@ public sealed class AppDbContext : IdentityDbContext<AppUser, AppRole, long>
         builder.Entity<GeoSourceEntity>(entity =>
         {
             entity.Property(source => source.Name).HasMaxLength(GeoSourceRules.MaxNameLength);
+            entity.Property(source => source.DefaultKey).HasMaxLength(GeoSourceRules.MaxNameLength);
             entity.Property(source => source.Kind).HasMaxLength(16);
             entity.Property(source => source.Url).HasMaxLength(GeoSourceRules.MaxUrlLength);
             entity.HasIndex(source => source.Name).IsUnique();
@@ -321,6 +322,7 @@ public sealed class AppDbContext : IdentityDbContext<AppUser, AppRole, long>
         {
             entity.Property(row => row.Source).HasMaxLength(16);
             entity.Property(row => row.Address).HasMaxLength(ClientUpdateRules.MaxAddressLength);
+            entity.Property(row => row.AdditionalSourcesJson).HasDefaultValue("[]");
             entity.Property(row => row.Token).HasMaxLength(ClientUpdateRules.MaxTokenLength);
             entity.Property(row => row.Directory).HasMaxLength(PanelRules.MaxFileLength);
             entity.Property(row => row.Path).HasMaxLength(PanelRules.MaxPathLength);
@@ -376,6 +378,82 @@ public sealed class AppDbContext : IdentityDbContext<AppUser, AppRole, long>
             entity.Property(proxy => proxy.AccessVersion).HasDefaultValue(0L);
             entity.HasIndex(proxy => new { proxy.Name, proxy.Transport }).IsUnique();
             entity.HasIndex(proxy => proxy.LegacyConfigId).IsUnique();
+        });
+
+        builder.Entity<FederationIdentityEntity>(entity =>
+        {
+            entity.ToTable("FederationIdentity");
+            entity.Property(identity => identity.Id).ValueGeneratedNever();
+        });
+
+        builder.Entity<FederationInvitationEntity>(entity =>
+        {
+            entity.ToTable("FederationInvitations");
+            entity.HasKey(invite => invite.TokenHash);
+            entity.HasIndex(invite => invite.ExpiresUtc);
+            entity.HasIndex(invite => invite.AcceptedPeerId);
+        });
+
+        builder.Entity<FederationRevocationEntity>(entity =>
+        {
+            entity.ToTable("FederationRevocations");
+            entity.HasKey(row => new { row.PeerId, row.LinkId });
+        });
+
+        builder.Entity<FederationPeerEntity>(entity =>
+        {
+            entity.ToTable("FederationPeers");
+            entity.Property(peer => peer.Id).ValueGeneratedNever();
+            entity.Property(peer => peer.PolicyRevision).HasDefaultValue(0L);
+            entity.Property(peer => peer.AutomaticRefresh).HasDefaultValue(true);
+        });
+
+        builder.Entity<FederationReplicaGrantEntity>(entity =>
+        {
+            entity.ToTable("FederationReplicaGrants");
+            entity.HasKey(row => new { row.PeerId, row.ClientId });
+            entity.HasOne<FederationPeerEntity>().WithMany().HasForeignKey(row => row.PeerId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne<ClientEntity>().WithMany().HasForeignKey(row => row.ClientId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasIndex(row => row.TokenHash).IsUnique();
+        });
+
+        builder.Entity<FederationReplicaSelectionEntity>(entity =>
+        {
+            entity.ToTable("FederationReplicaSelections");
+            entity.Property(row => row.Id).ValueGeneratedNever();
+            entity.HasOne<FederationPeerEntity>().WithMany().HasForeignKey(row => row.PeerId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne<ClientEntity>().WithMany().HasForeignKey(row => row.AnchorClientId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasIndex(row => new { row.PeerId, row.Role, row.AnchorClientId }).IsUnique();
+            entity.HasIndex(row => row.TokenHash).IsUnique();
+        });
+
+        builder.Entity<FederationPublicReplicaEntity>(entity =>
+        {
+            entity.ToTable("FederationPublicReplicas");
+            entity.HasKey(row => new { row.PeerId, row.TokenHash });
+            entity.HasOne<FederationPeerEntity>().WithMany().HasForeignKey(row => row.PeerId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasIndex(row => row.TokenHash);
+            entity.HasIndex(row => row.ReceivedUtc);
+        });
+
+        builder.Entity<FederationRecoveryTicketEntity>(entity =>
+        {
+            entity.ToTable("FederationRecoveryTickets");
+            entity.HasKey(row => row.CodeHash);
+            entity.HasOne<FederationPeerEntity>().WithMany().HasForeignKey(row => row.PeerId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasIndex(row => row.PeerId);
+            entity.HasIndex(row => row.ExpiresUtc);
+        });
+
+        builder.Entity<FederationReplicaEntity>(entity =>
+        {
+            entity.ToTable("FederationReplicas");
+            entity.Property(row => row.Role).HasDefaultValue("subscriptions");
+            entity.Property(row => row.Extended).HasDefaultValue(false);
+            entity.HasKey(row => new { row.PeerId, row.TokenHash });
+            entity.HasOne<FederationPeerEntity>().WithMany().HasForeignKey(row => row.PeerId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasIndex(row => row.TokenHash);
+            entity.HasIndex(row => row.ReceivedUtc);
         });
 
         builder.Entity<SeedEntity>(entity =>

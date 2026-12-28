@@ -145,7 +145,7 @@ client of a rule has no cross. An account without `routing:write` reads the part
 request; a request without the field leaves the rules as they are, a list that changes them needs
 `routing:write` too (`forbidden`, 403) and is refused with `unknown-rule`, `rule-for-everyone` or
 `rule-keeps-last` before anything is written. Removing a client takes its name off the rules, see
-[rules.md](rules.md); the page that removes it names them. The list of clients picks them by template next to the
+[rules.md](rules.md); the confirmation in the card footer lists the affected rules. The list of clients picks them by template next to the
 interface, `Default` for the clients without one; the interface and the template of a row lead to their settings,
 and so do `Open` under the interface and under the template in the settings of a client.
 The obfuscation goes over whole: the junk sizes, the packet types with their spans, the special packets,
@@ -236,6 +236,7 @@ interface file, in the form of a new interface, see [configs.md](configs.md#taki
 | `client-address-reserved` | an address is the network, the broadcast or the address of the endpoint |
 | `client-name-taken` | another client already carries this name, whatever the case |
 | `client-key-taken` | another client already carries this public key |
+| `tunnel-address-conflict` | the requested client range contains a linked server’s local tunnel address |
 | `client-address-taken` | another client of the endpoint already carries this address |
 | `bad-client-subscription` | the subscription takes letters the rules do not or is longer than 64 characters |
 | `bad-client-limit` | the daily limit is negative or larger than 2^50 bytes |

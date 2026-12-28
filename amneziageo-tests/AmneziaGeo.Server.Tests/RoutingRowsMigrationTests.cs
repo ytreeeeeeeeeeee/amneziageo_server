@@ -134,19 +134,29 @@ public sealed partial class RoutingModelMigrationTests
                    (41, '2001:db8:1::81', '2026-11-26 22:01:00+00:00'),
                    (42, '203.0.113.82', '2026-11-26 22:02:00+00:00');
             """).ConfigureAwait(false);
-        var standing = new DnsStandingStore(fixture.Db);
+        var clock = new Clock(DateTimeOffset.Parse("2026-11-26T22:03:00Z", System.Globalization.CultureInfo.InvariantCulture));
+        async Task<List<DnsStanding>> ReadStandingsAsync()
+        {
+            var stored = await fixture.Db.Standings.AsNoTracking()
+                .Select(row => new { row.RuleId, row.Address, row.SeenUtc })
+                .ToListAsync().ConfigureAwait(false);
+
+            return [.. stored.Select(row => new DnsStanding(row.RuleId, IPAddress.Parse(row.Address),
+                row.SeenUtc, row.SeenUtc.AddMinutes(30)))];
+        }
+
         var oldRows = await fixture.ReadHistoricalRoutesAsync().ConfigureAwait(false);
         var oldPlan = await RowsPlanAsync(fixture, oldRows).ConfigureAwait(false);
-        var oldAddresses = await standing.ListAsync(default).ConfigureAwait(false);
-        var oldSets = new DnsSets(new Ledger());
+        var oldAddresses = await ReadStandingsAsync().ConfigureAwait(false);
+        var oldSets = new DnsSets(new Ledger(), clock);
         oldSets.Restore(oldAddresses, TimeSpan.FromMinutes(30));
 
         await fixture.Db.GetService<IMigrator>().MigrateAsync(RoutingRowsVersion).ConfigureAwait(false);
         fixture.Db.ChangeTracker.Clear();
         var rows = await fixture.ReadHistoricalRoutesAsync().ConfigureAwait(false);
         var plan = await RowsPlanAsync(fixture, rows).ConfigureAwait(false);
-        var addresses = await standing.ListAsync(default).ConfigureAwait(false);
-        var sets = new DnsSets(new Ledger());
+        var addresses = await ReadStandingsAsync().ConfigureAwait(false);
+        var sets = new DnsSets(new Ledger(), clock);
         sets.Restore(addresses, TimeSpan.FromMinutes(30));
 
         var first = rows.ToList().FindIndex(row => row.Id == 41);

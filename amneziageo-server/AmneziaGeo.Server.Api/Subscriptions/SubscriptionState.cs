@@ -9,7 +9,9 @@ public sealed class SubscriptionState
 {
     private volatile SubscriptionSettings _current = SubscriptionDefaults.Settings;
 
-    private volatile string _fault = string.Empty;
+    private string _fault = string.Empty;
+
+    public event Action? FaultChanged;
 
     /// <summary>
     /// The settings the subscriptions answer with.
@@ -25,7 +27,13 @@ public sealed class SubscriptionState
     /// </summary>
     public string Fault
     {
-        get => _fault;
-        set => _fault = value;
+        get => Volatile.Read(ref _fault);
+        set
+        {
+            if (Interlocked.Exchange(ref _fault, value) != value)
+            {
+                FaultChanged?.Invoke();
+            }
+        }
     }
 }

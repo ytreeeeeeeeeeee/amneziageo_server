@@ -13,9 +13,9 @@ public static class GeoDefaults
     /// <summary>
     /// The number of the set of sources below, raised when a source joins it.
     /// </summary>
-    public const int Version = 4;
+    public const int Version = 5;
 
-    private static readonly Dictionary<string, int> Joined = new(StringComparer.Ordinal) { ["zkeenip"] = 2, ["amneziageo"] = 3, ["amneziageo-geosite"] = 4 };
+    private static readonly Dictionary<string, int> Joined = new(StringComparer.Ordinal) { ["zkeenip"] = 2, ["amneziageo"] = 5, ["amneziageo-geosite"] = 5 };
 
     /// <summary>
     /// The sources in the order they override each other in.

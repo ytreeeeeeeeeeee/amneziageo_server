@@ -1,4 +1,5 @@
 using AmneziaGeo.Server.Auth;
+using AmneziaGeo.Server.Dal;
 
 namespace AmneziaGeo.Server.Api.Auth;
 
@@ -16,9 +17,10 @@ public static class AuthEndpoints
 
         group.MapPost("/login", LoginAsync);
         group.MapPost("/refresh", RefreshAsync);
-        group.MapPost("/logout", LogoutAsync).RequireCaller();
+        var temporary = new TemporaryLogin();
+        group.MapPost("/logout", LogoutAsync).WithMetadata(temporary).RequireCaller();
         group.MapGet("/me", MeAsync).RequireCaller();
-        group.MapPost("/password", PasswordAsync).RequireScope(Scopes.ChangePassword);
+        group.MapPost("/password", PasswordAsync).WithMetadata(temporary).RequireScope(Scopes.ChangePassword);
 
         return routes;
     }
@@ -60,9 +62,23 @@ public static class AuthEndpoints
         return await AnswerAsync(result, accounts, options, ct).ConfigureAwait(false);
     }
 
-    private static async Task<IResult> LogoutAsync(HttpContext http, LoginService login, CancellationToken ct)
+    private static async Task<IResult> LogoutAsync(
+        HttpContext http,
+        LoginService login,
+        AccountManager accounts,
+        PasswordChangeTokens confirmations,
+        CancellationToken ct)
     {
         var caller = http.Caller()!;
+        if (caller.PasswordChangeId is { } changeId)
+        {
+            var view = await accounts.FindAsync(caller.Name, ct).ConfigureAwait(false);
+            if (view is not null && view.Record.Id == caller.Id)
+            {
+                await confirmations.RevokeAsync(changeId, view.Record, ct).ConfigureAwait(false);
+            }
+        }
+
         if (caller.SessionId > 0)
         {
             await login.EndAsync(caller.SessionId, ct).ConfigureAwait(false);
@@ -93,27 +109,41 @@ public static class AuthEndpoints
         HttpContext http,
         LoginService login,
         AccountManager accounts,
+        PasswordChangeTokens confirmations,
         AuthOptions options,
         CancellationToken ct)
     {
         var caller = http.Caller()!;
-        if (string.IsNullOrEmpty(request.Current) || string.IsNullOrEmpty(request.Next))
+        var changeId = caller.PasswordChangeId;
+        if (string.IsNullOrEmpty(request.Next) || (changeId is null && string.IsNullOrEmpty(request.Current)))
         {
-            return Refuse(StatusCodes.Status400BadRequest, "incomplete", "a change needs the current password and the new one");
+            return Refuse(StatusCodes.Status400BadRequest, "incomplete", "the password change is incomplete");
         }
 
         var view = await accounts.FindAsync(caller.Name, ct).ConfigureAwait(false);
-        if (view is null || !view.Record.IsEnabled)
+        if (view is null || !view.Record.IsEnabled || view.Record.Id != caller.Id)
         {
             return Refuse(StatusCodes.Status401Unauthorized, "unauthorized", "the account is gone or switched off");
         }
 
-        var changed = await accounts.ChangePasswordAsync(caller.Id, request.Current, request.Next, ct).ConfigureAwait(false);
+        if (view.Record.MustChangePassword != (changeId is not null)
+            || (changeId is not null && !await confirmations.IsPendingAsync(changeId, view.Record, ct).ConfigureAwait(false)))
+        {
+            return Refuse(StatusCodes.Status401Unauthorized, "session-ended", "sign in again to change the password");
+        }
+
+        var changed = changeId is null
+            ? await accounts.ChangePasswordAsync(caller.Id, request.Current!, request.Next, ct).ConfigureAwait(false)
+            : await accounts.ReplaceTemporaryPasswordAsync(view.Record, changeId, request.Next).ConfigureAwait(false);
         if (!changed.IsOk)
         {
-            return changed.Outcome == AccountOutcome.Weak
-                ? Refuse(StatusCodes.Status400BadRequest, "weak", changed.Message)
-                : Refuse(StatusCodes.Status401Unauthorized, "wrong-password", "the current password does not hold");
+            return changed.Outcome switch
+            {
+                AccountOutcome.Weak => Refuse(StatusCodes.Status400BadRequest, "weak", changed.Message),
+                AccountOutcome.PasswordReused => Refuse(StatusCodes.Status400BadRequest, "password-reused", changed.Message),
+                _ when changeId is not null => Refuse(StatusCodes.Status401Unauthorized, "session-ended", "sign in again to change the password"),
+                _ => Refuse(StatusCodes.Status401Unauthorized, "wrong-password", "the current password does not hold"),
+            };
         }
 
         if (caller.SessionId > 0)
@@ -121,8 +151,10 @@ public static class AuthEndpoints
             await login.EndAsync(caller.SessionId, ct).ConfigureAwait(false);
         }
 
+        var address = http.Address();
+        var agent = Agent(http);
         var result = await login
-            .PasswordAsync(caller.Name, request.Next, http.Address(), Agent(http), ct)
+            .PasswordAsync(caller.Name, request.Next, address, agent, ct)
             .ConfigureAwait(false);
 
         return await AnswerAsync(result, accounts, options, ct).ConfigureAwait(false);

@@ -1,3 +1,4 @@
+import { ValidationMessage } from "@/components/FormValidation"
 import { reason } from "@/api/auth"
 import { useState } from "react"
 import { useApplyPendingConfig, useCancelPendingConfig, usePendingConfig, failure } from "@/api/configs"
@@ -23,8 +24,8 @@ export function PendingConfigChange({ id }: { id: number }) {
         <button className={primary} disabled={busy || change.stale} onClick={() => setAsking(true)}>{t("configs.applyNow")}</button>
       </div>
     </div>
-    {change.preview.addressFault ? <p role="alert" className="mt-2 text-alarm">{t(reason(change.preview.addressFault.code))}</p> : change.stale && <p role="alert" className="mt-2 text-alarm">{t("error.configChangeStale")}</p>}
-    {(apply.error || cancel.error) && <p role="alert" className="mt-2 text-alarm">{failure(t, apply.error || cancel.error)}</p>}
+    {change.preview.addressFault ? <p role="alert" className="mt-2 text-alarm"><ValidationMessage>{t(reason(change.preview.addressFault.code))}</ValidationMessage></p> : change.stale && <p role="alert" className="mt-2 text-alarm"><ValidationMessage>{t("error.configChangeStale")}</ValidationMessage></p>}
+    {(apply.error || cancel.error) && <p role="alert" className="mt-2 text-alarm"><ValidationMessage>{failure(t, apply.error || cancel.error)}</ValidationMessage></p>}
     {asking && <Dialog title={t("configs.applyChangeTitle")} onClose={() => { if (!busy) setAsking(false) }} actions={<>
       <button className={secondary} disabled={busy} onClick={() => setAsking(false)}>{t("configs.cancel")}</button>
       <button className={primary} disabled={busy} onClick={() => apply.mutate(id, { onSuccess: () => setAsking(false) })}>{t("configs.applyNow")}</button>

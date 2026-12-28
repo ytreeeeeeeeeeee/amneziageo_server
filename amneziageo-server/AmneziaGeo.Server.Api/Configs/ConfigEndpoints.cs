@@ -1,6 +1,7 @@
 using AmneziaGeo.Server.Api.Proxies;
 using System.Security.Cryptography;
 using AmneziaGeo.Server.Api.Auth;
+using AmneziaGeo.Server.Api.Status;
 using AmneziaGeo.Server.Api.Firewall;
 using AmneziaGeo.Server.Api.Dns;
 using AmneziaGeo.Server.Api.Services;
@@ -30,24 +31,25 @@ public static partial class ConfigEndpoints
 
         var writing = routes.MapGroup("/api/configs").RequireScope(Scopes.ManageInterfaces);
         writing.AddEndpointFilter<UdpChangesFilter>();
+        writing.AddEndpointFilter(AmneziaGeo.Server.Api.Clients.InboundAccessApplication.CheckAsync);
         writing.MapGet("/draft", DraftAsync);
         writing.MapPost("/ipv6", Ipv6Async);
         writing.MapPost("/keys", Keys);
-        writing.MapPost("/cps/quic", QuicProfile);
+        writing.MapPost("/cps/{profile}", SignatureProfile);
         writing.MapPost("/preshared", Preshared);
         writing.MapPost("/import", Import);
-        writing.MapPost("/", AddAsync);
-        writing.MapPost("/apply", ApplyAllAsync);
-        writing.MapPost("/{id:long}/apply", ApplyAsync);
-        writing.MapPost("/{id:long}/switch", SwitchAsync);
-        writing.MapPost("/{id:long}/open", OpenAsync);
+        writing.MapPost("/", AddAsync).Recheck(ServiceChanges.Interface).NotifyPeers("amnezia", "subscriptions");
+        writing.MapPost("/apply", ApplyAllAsync).Recheck(ServiceChanges.Interface).NotifyPeers("amnezia", "subscriptions");
+        writing.MapPost("/{id:long}/apply", ApplyAsync).Recheck(ServiceChanges.Interface).NotifyPeers("amnezia", "subscriptions");
+        writing.MapPost("/{id:long}/switch", SwitchAsync).Recheck(ServiceChanges.Interface).NotifyPeers("amnezia", "subscriptions");
+        writing.MapPost("/{id:long}/open", OpenAsync).Recheck(ServiceChanges.Interface).NotifyPeers("amnezia", "subscriptions");
         writing.MapPost("/{id:long}/default", DefaultAsync);
-        writing.MapPut("/{id:long}", ChangeAsync);
+        writing.MapPut("/{id:long}", ChangeAsync).Recheck(ServiceChanges.Interface).NotifyPeers("amnezia", "subscriptions");
         writing.MapPost("/{id:long}/preview", PreviewAsync);
         writing.MapGet("/{id:long}/pending", PendingAsync);
-        writing.MapPost("/{id:long}/pending/apply", ApplyPendingAsync);
+        writing.MapPost("/{id:long}/pending/apply", ApplyPendingAsync).Recheck(ServiceChanges.Interface).NotifyPeers("amnezia", "subscriptions");
         writing.MapDelete("/{id:long}/pending", CancelPendingAsync);
-        writing.MapDelete("/{id:long}", RemoveAsync);
+        writing.MapDelete("/{id:long}", RemoveAsync).Recheck(ServiceChanges.Interface).NotifyPeers("amnezia", "subscriptions");
 
         return routes;
     }
@@ -103,7 +105,11 @@ public static partial class ConfigEndpoints
         return Results.Ok(new KeyPairResponse(pair.PrivateKey, pair.PublicKey));
     }
 
-    internal static IResult QuicProfile() => Results.Ok(new { I1 = QuicSignature.Create() });
+    internal static IResult SignatureProfile(string profile)
+    {
+        var packet = CpsProfiles.Create(profile);
+        return packet is null ? Results.NotFound() : Results.Ok(new { I1 = packet });
+    }
 
     private static IResult Preshared() =>
         Results.Ok(new KeyResponse(Convert.ToBase64String(RandomNumberGenerator.GetBytes(Curve25519.KeySize))));
@@ -120,9 +126,16 @@ public static partial class ConfigEndpoints
         {
             config = config with { Name = InterfaceNames.Suggest(config.Address.FirstOrDefault(), await ImportNames.ReadAsync(db, ct).ConfigureAwait(false), "awg0") };
         }
-        return ConfigRules.CheckName(config.Name) is { } fault
-            ? Refuse(StatusCodes.Status400BadRequest, fault.Code, fault.Message)
-            : Results.Ok(ConfigAnswers.Config(config, true));
+        if (ConfigRules.CheckName(config.Name) is { } fault)
+        {
+            return Refuse(StatusCodes.Status400BadRequest, fault.Code, fault.Message);
+        }
+        if (await TunnelAddressConflicts.InterfaceAsync(db, config, null, ct).ConfigureAwait(false) is { } conflict)
+        {
+            return Results.Conflict(new { error = TunnelAddressConflict.Error, message = conflict.Describe(), conflict });
+        }
+
+        return Results.Ok(ConfigAnswers.Config(config, true));
     }
 
     private static async Task<IResult> AddAsync(
@@ -168,6 +181,7 @@ public static partial class ConfigEndpoints
             return Explain(result);
         }
 
+        http.Items[AmneziaGeo.Server.Api.Clients.InboundAccessApplication.CreatedId] = result.Record!.Id;
         await RuleNaming.NameAsync(rules, RuleSide.Inbounds, result.Record!.Name, listed, ct).ConfigureAwait(false);
         await services.PrepareUdpAsync(ct).ConfigureAwait(false);
         var raised = await RaiseAsync(store, clients, host, keeper, result.Record!, ct).ConfigureAwait(false);
@@ -224,6 +238,13 @@ public static partial class ConfigEndpoints
         {
             return Refuse(409, "config-change-pending", "confirm replacement of the pending interface change");
         }
+
+        if (held.InboundAccess is not null && request.InboundAccess is null && request.Inbound is not null
+            && AmneziaGeo.Server.Awg.Client.InboundName.Read(request.Inbound, held.Inbound) != held.Inbound)
+        {
+            return Refuse(400, "inbound-access-required", "change the structured access sources instead of the legacy inbound mode");
+        }
+
         var draft = ConfigAnswers.Draft(request, held);
         if (ConfigRules.CheckReach(draft) is { } unreached)
         {
@@ -485,11 +506,7 @@ public static partial class ConfigEndpoints
         EndpointHost host,
         CancellationToken ct)
     {
-        await host.FirewallAsync(
-                await store.ListAsync(ct).ConfigureAwait(false),
-                await clients.ListAsync(ct).ConfigureAwait(false),
-                ct)
-            .ConfigureAwait(false);
+        await AmneziaGeo.Server.Api.Clients.InboundAccessApplication.RequireAsync(store, clients, host, ct).ConfigureAwait(false);
     }
 
     private static bool Secrets(HttpContext context) =>
@@ -515,9 +532,17 @@ public static partial class ConfigEndpoints
     private static ConfigResponse Describe(ServerConfig config, bool secrets, IReadOnlyList<ServerConfig> all) =>
         ConfigAnswers.Config(config, secrets) with { SubnetOverlap = ConfigSubnets.Conflict(config, all) };
 
-    private static IResult Explain(ConfigResult result) => result.Conflict is { } conflict
-        ? Results.Json(new { error = result.Code, result.Message, conflict }, statusCode: Status(result.Outcome))
-        : Refuse(Status(result.Outcome), result.Code, result.Message);
+    private static IResult Explain(ConfigResult result)
+    {
+        if (result.AddressConflict is { } addressConflict)
+        {
+            return Results.Conflict(new { error = result.Code, result.Message, conflict = addressConflict });
+        }
+
+        return result.Conflict is { } conflict
+            ? Results.Json(new { error = result.Code, result.Message, conflict }, statusCode: Status(result.Outcome))
+            : Refuse(Status(result.Outcome), result.Code, result.Message);
+    }
 
     private static int Status(ConfigOutcome outcome) => outcome switch
     {

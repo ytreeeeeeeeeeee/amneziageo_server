@@ -1,10 +1,21 @@
+import { recheckDns } from "./dns"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import axios from "axios"
 import type { Text } from "@/i18n"
-import { complaint } from "./auth"
+import { tunnelFault } from "./tunnelAddressConflict"
 import type { Inbound } from "./clients"
 import { client } from "./client"
+import type { InboundAccess } from "./inboundAccess"
 import type { Holding } from "./firewall"
+
+export const cpsPresets = [
+  { id: "quic", label: "QUIC" },
+  { id: "stun", label: "STUN" },
+  { id: "sip", label: "SIP/UDP" },
+  { id: "dns", label: "DNS" },
+] as const
+
+type CpsPreset = typeof cpsPresets[number]["id"]
 
 export interface Obfuscation {
   jc: number
@@ -23,7 +34,7 @@ export interface Obfuscation {
   i3: string | null
   i4: string | null
   i5: string | null
-  cpsProfile?: "quic" | "custom" | null
+  cpsProfile?: CpsPreset | "custom" | null
   headerProtectionKey: string
   contentPaddingAddition: string
   rekeyAfterTime: string
@@ -61,6 +72,7 @@ export interface Config {
   nat: boolean
   opened: boolean
   inbound: Inbound
+  inboundAccess?: InboundAccess | null
   webSocket: boolean
   servicesPort: number
   webSocketPath: string
@@ -90,6 +102,7 @@ export interface ConfigDraft {
   isDefault: boolean
   nat: boolean
   inbound: Inbound
+  inboundAccess?: InboundAccess | null
   webSocket: boolean
   servicesPort: number
   webSocketPath: string
@@ -119,8 +132,9 @@ export interface SingleKey {
   key: string
 }
 
-export function useConfigs() {
+export function useConfigs(enabled = true) {
   return useQuery({
+    enabled,
     queryKey: ["configs"],
     queryFn: async () => (await client.get<Config[]>("/configs")).data,
   })
@@ -185,9 +199,9 @@ export function useKeyPair() {
   })
 }
 
-export function useQuicProfile(group: "configs" | "outbounds") {
+export function useCpsProfile(group: "configs" | "outbounds") {
   return useMutation({
-    mutationFn: async () => (await client.post<{ i1: string }>(`/${group}/cps/quic`)).data,
+    mutationFn: async (preset: CpsPreset) => (await client.post<{ i1: string }>(`/${group}/cps/${preset}`)).data,
   })
 }
 
@@ -200,11 +214,10 @@ export function useImportConfig() {
 
 export interface Downed {
   error: string
-  message: string
   id: number
 }
 
-const downs = ["port-busy", "no-module", "no-rights", "forwarding-off", "raise-failed", "websocket-down"]
+const downs = ["port-busy", "no-module", "no-rights", "forwarding-off", "raise-failed", "websocket-down", "inbound-access-not-applied"]
 
 export function downedOf(error: unknown): Downed | null {
   if (!axios.isAxiosError(error)) {
@@ -213,8 +226,8 @@ export function downedOf(error: unknown): Downed | null {
 
   const said = error.response?.data as Partial<Downed> | undefined
 
-  return said !== undefined && downs.includes(said.error ?? "") && typeof said.id === "number"
-    ? { error: said.error ?? "", message: said.message ?? "", id: said.id }
+  return said?.error && downs.includes(said.error) && typeof said.id === "number"
+    ? { error: said.error, id: said.id }
     : null
 }
 
@@ -232,18 +245,7 @@ export function failure(t: Text, error: unknown): string {
     const overlap = error.response.data.conflict as ConfigSubnetOverlap | undefined
     if (overlap) return subnetOverlapText(t, overlap)
   }
-  if (axios.isAxiosError(error) && error.response?.data?.error === "config-change-pending") return t("error.configChangePending")
-  if (axios.isAxiosError(error) && error.response?.data?.error === "config-change-stale") return t("error.configChangeStale")
-  const downed = downedOf(error)
-  if (downed?.error === "raise-failed") {
-    return t("error.raiseFailed", { reason: downed.message })
-  }
-
-  if (downed?.error === "websocket-down") {
-    return t("error.webSocketDown", { reason: downed.message })
-  }
-
-  return t(complaint(error))
+  return tunnelFault(t, error)
 }
 
 export function draftOf(config: Config): ConfigDraft {
@@ -263,6 +265,7 @@ export function draftOf(config: Config): ConfigDraft {
     isDefault: config.isDefault,
     nat: config.nat,
     inbound: config.inbound,
+    inboundAccess: config.inboundAccess ?? null,
     webSocket: config.webSocket,
     servicesPort: config.servicesPort,
     webSocketPath: config.webSocketPath,
@@ -278,13 +281,16 @@ function useRefreshing<TArgs, TResult>(call: (args: TArgs) => Promise<TResult>) 
 
   return useMutation({
     mutationFn: call,
+    onSuccess: () => {
+      recheckDns(queryClient)
+      void queryClient.invalidateQueries({ queryKey: ["firewall", "tunnel"] })
+      void queryClient.invalidateQueries({ queryKey: ["firewall", "port"] })
+    },
     onSettled: async () => {
       await queryClient.invalidateQueries({ queryKey: ["configs"] })
       await queryClient.invalidateQueries({ queryKey: ["clients"] })
       await queryClient.invalidateQueries({ queryKey: ["client-config"] })
       await queryClient.invalidateQueries({ queryKey: ["client-info"] })
-      await queryClient.invalidateQueries({ queryKey: ["firewall", "port"] })
-      await queryClient.invalidateQueries({ queryKey: ["dns-conflicts"] })
       await queryClient.invalidateQueries({ queryKey: ["routing-entries"] })
     },
   })

@@ -4,11 +4,21 @@ using Microsoft.EntityFrameworkCore;
 
 namespace AmneziaGeo.Server.Dal;
 
-public sealed class TrafficPeriodStore(AppDbContext db)
+public sealed class TrafficPeriodStore
 {
+    private readonly AppDbContext _db;
+
+    /// <summary>
+    /// ctor
+    /// </summary>
+    public TrafficPeriodStore(AppDbContext db)
+    {
+        _db = db;
+    }
+
     public async Task<IReadOnlyList<TrafficPeriod>> ReadAsync(CancellationToken ct)
     {
-        var rows = await db.TrafficPeriods.AsNoTracking().ToListAsync(ct).ConfigureAwait(false);
+        var rows = await _db.TrafficPeriods.AsNoTracking().ToListAsync(ct).ConfigureAwait(false);
         return [.. rows.Select(Read)];
     }
 
@@ -20,17 +30,19 @@ public sealed class TrafficPeriodStore(AppDbContext db)
         }
 
         var ids = rows.Select(row => row.ClientId).Distinct().ToArray();
-        var held = (await db.Clients.AsNoTracking().Where(client => ids.Contains(client.Id)).Select(client => client.Id)
+        var held = (await _db.Clients.AsNoTracking().Where(client => ids.Contains(client.Id)).Select(client => client.Id)
             .ToListAsync(ct).ConfigureAwait(false)).ToHashSet();
-        var existing = await db.TrafficPeriods.Where(row => ids.Contains(row.ClientId)).ToListAsync(ct).ConfigureAwait(false);
+        var existing = await _db.TrafficPeriods.Where(row => ids.Contains(row.ClientId))
+            .ToListAsync(ct).ConfigureAwait(false);
+        var byPeriod = existing.ToDictionary(row => (row.ClientId, row.Period));
         foreach (var row in rows.Where(row => held.Contains(row.ClientId)))
         {
-            var entity = existing.FirstOrDefault(one => one.ClientId == row.ClientId && one.Period == row.Period);
-            if (entity is null)
+            var key = (row.ClientId, row.Period);
+            if (!byPeriod.TryGetValue(key, out var entity))
             {
                 entity = new TrafficPeriodEntity { ClientId = row.ClientId, Period = row.Period };
-                db.TrafficPeriods.Add(entity);
-                existing.Add(entity);
+                _db.TrafficPeriods.Add(entity);
+                byPeriod.Add(key, entity);
             }
 
             entity.StartedUtc = row.StartedUtc;
@@ -43,7 +55,7 @@ public sealed class TrafficPeriodStore(AppDbContext db)
             entity.ObservedUtc = row.ObservedUtc;
         }
 
-        await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        await _db.SaveChangesAsync(ct).ConfigureAwait(false);
     }
 
     private static TrafficPeriod Read(TrafficPeriodEntity row) => new(

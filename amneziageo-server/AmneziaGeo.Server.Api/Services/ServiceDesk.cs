@@ -6,6 +6,8 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using AmneziaGeo.Server.Api.Subscriptions;
+using AmneziaGeo.Server.Api.Clients;
+using AmneziaGeo.Server.Subscriptions;
 using AmneziaGeo.Server.Api.Web;
 using AmneziaGeo.Server.Awg.Client;
 using AmneziaGeo.Server.Awg.Config;
@@ -59,6 +61,7 @@ public sealed class ServiceDesk
     private readonly SubscriptionCertificates? _certificates;
     private readonly XHttpHost? _xhttp;
     private readonly ProxyHost? _fronts;
+    private readonly ClientRoutingUpdates? _routing;
 
     /// <summary>
     /// ctor
@@ -75,7 +78,8 @@ public sealed class ServiceDesk
         AnswerSlots? slots = null,
         SubscriptionCertificates? certificates = null,
         XHttpHost? xhttp = null,
-        ProxyHost? fronts = null)
+        ProxyHost? fronts = null,
+        ClientRoutingUpdates? routing = null)
     {
         ArgumentNullException.ThrowIfNull(life);
         ArgumentNullException.ThrowIfNull(json);
@@ -92,6 +96,7 @@ public sealed class ServiceDesk
         _certificates = certificates;
         _xhttp = xhttp;
         _fronts = fronts;
+        _routing = routing;
     }
 
     /// <summary>
@@ -127,6 +132,12 @@ public sealed class ServiceDesk
             case Wanted.Hello:
                 await _slots.AnswerAsync(() => HelloAsync(context, point), context.RequestAborted).ConfigureAwait(false);
                 break;
+            case Wanted.Geo:
+                using (var scope = _scopes.CreateScope())
+                {
+                    await GeoDelivery.WriteAsync(context, scope.ServiceProvider).ConfigureAwait(false);
+                }
+                break;
             case Wanted.Down:
                 await DownAsync(context).ConfigureAwait(false);
                 break;
@@ -134,7 +145,7 @@ public sealed class ServiceDesk
                 await UpAsync(context).ConfigureAwait(false);
                 break;
             case Wanted.Subscription:
-                await _slots.AnswerAsync(() => SubscriptionAnswer.WriteAsync(context, _subscriptions.Current, _scopes), context.RequestAborted)
+                await _slots.AnswerAsync(() => SubscriptionAnswer.WriteAsync(context, _subscriptions.Current, _scopes), context.RequestAborted, context.Response)
                     .ConfigureAwait(false);
                 break;
             default:
@@ -190,30 +201,71 @@ public sealed class ServiceDesk
             return;
         }
 
-        var client = await HeardAsync(request, proven, ct).ConfigureAwait(false);
+        var words = Says(request, proven.Shared);
+        if (words?.VpnTransport is { } transport)
+        {
+            using var scope = _scopes.CreateScope();
+            var service = scope.ServiceProvider.GetRequiredService<LinkedVpnTransport>();
+            var remote = new HelloPeer(proven.Client!, proven.Endpoint!, proven.Template, context);
+            var result = await service.ReadAsync(remote, transport, ct).ConfigureAwait(false);
+            if (result is null)
+            {
+                await RefuseAsync(context, StatusCodes.Status403Forbidden, new HelloFailure("vpn-unavailable", "VPN node unavailable"))
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            await ReplyAsync(new SortedDictionary<string, object>(StringComparer.Ordinal)
+            {
+                [LinkedVpnTransport.Feature] = result,
+            }).ConfigureAwait(false);
+            return;
+        }
+
+        var client = await HeardAsync(words, proven, ct).ConfigureAwait(false);
         var peer = new HelloPeer(client, proven.Endpoint!, proven.Template, context);
         var offered = new SortedDictionary<string, object>(StringComparer.Ordinal);
         foreach (var feature in _features)
         {
             if (await feature.OfferAsync(peer, ct).ConfigureAwait(false) is { } arguments)
             {
-                offered[feature.Name] = arguments;
+                if (arguments is LinkedOffers linked)
+                {
+                    offered[feature.Name] = linked.Catalog;
+                    if (linked.Vpn.Entries.Length > 0)
+                    {
+                        offered[LinkedVpn.Feature] = linked.Vpn;
+                    }
+
+                    if (linked.Access.Entries.Length > 0)
+                    {
+                        offered["linkedProfileAccess"] = linked.Access;
+                    }
+                }
+                else
+                {
+                    offered[feature.Name] = arguments;
+                }
             }
         }
 
-        var body = JsonSerializer.SerializeToUtf8Bytes(
-            new FeatureResponse(FeatureNames.Server, Version(), peer.Client.Name, offered),
-            _json);
-        context.Response.Headers.CacheControl = "no-store";
-        await WriteAsync(context, StatusCodes.Status200OK, PeerToken.Seal(proven.Shared, Trim(request.Nonce), body))
-            .ConfigureAwait(false);
+        await ReplyAsync(offered).ConfigureAwait(false);
+
+        Task ReplyAsync(SortedDictionary<string, object> features)
+        {
+            var body = JsonSerializer.SerializeToUtf8Bytes(
+                new FeatureResponse(FeatureNames.Server, Version(), proven.Client!.Name, features), _json);
+            context.Response.Headers.CacheControl = "no-store";
+            return WriteAsync(context, StatusCodes.Status200OK, PeerToken.Seal(proven.Shared, Trim(request.Nonce), body));
+        }
     }
 
     // Keeps whether the application of a client takes the signal to disconnect, as its hello says.
-    private async Task<TunnelClient> HeardAsync(HelloRequest request, Proven proven, CancellationToken ct)
+    private async Task<TunnelClient> HeardAsync(Said? words, Proven proven, CancellationToken ct)
     {
         var client = proven.Client!;
-        var refused = Says(request, proven.Shared) is { Disconnect: false };
+        _routing?.Note(client, words?.TakesRoutingSignal == true);
+        var refused = words is { Disconnect: false };
         if (client.DisconnectRefused == refused)
         {
             return client;
@@ -595,6 +647,13 @@ public sealed class ServiceDesk
             return Wanted.Up;
         }
 
+        if ((HttpMethods.IsGet(method) || HttpMethods.IsHead(method))
+            && GeoDelivery.IsPath(path)
+            && (context.Request.IsHttps || PlainInside.Reaches(context, point)))
+        {
+            return Wanted.Geo;
+        }
+
         var subscriptions = _subscriptions.Current;
         var asked = SubscriptionAnswer.Asked(path, subscriptions)
             ?? SubscriptionAnswer.AskedHold(path, subscriptions)
@@ -651,7 +710,8 @@ public sealed class ServiceDesk
         }
 
         var shared = PeerToken.Shared(endpoint.PrivateKey, client.PublicKey);
-        if (!PeerToken.Holds(shared, key, request.Time, nonce, Trim(request.Proof)))
+        if (CryptographicOperations.FixedTimeEquals(shared, new byte[Curve25519.KeySize])
+            || !PeerToken.Holds(shared, key, request.Time, nonce, Trim(request.Proof)))
         {
             return Proven.No(new HelloFailure("bad-proof", "the token does not come from the key of that peer"));
         }
@@ -806,10 +866,11 @@ public sealed class ServiceDesk
         Down = 3,
         Up = 4,
         Subscription = 5,
+        Geo = 8,
     }
 
     // What an application says about itself with its hello.
-    private sealed record Said(bool? Disconnect);
+    private sealed record Said(bool? Disconnect, bool TakesRoutingSignal, VpnTransportRequest? VpnTransport = null);
 
     // The client behind a token and what it shares with its endpoint, or why the token was refused.
     private sealed record Proven(

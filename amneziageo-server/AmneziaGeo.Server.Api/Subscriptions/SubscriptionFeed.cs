@@ -1,3 +1,5 @@
+using AmneziaGeo.Server.Api.Federation;
+using AmneziaGeo.Server.Subscriptions;
 using AmneziaGeo.Server.Core.Tls;
 using AmneziaGeo.Server.Api.Proxies;
 using AmneziaGeo.Server.Core.Panel;
@@ -15,7 +17,7 @@ namespace AmneziaGeo.Server.Api.Subscriptions;
 /// <summary>
 /// Gathers what a subscription hands out.
 /// </summary>
-public sealed class SubscriptionFeed
+public sealed class SubscriptionFeed : ISubscriptionSource
 {
     private readonly ClientStore _clients;
 
@@ -83,7 +85,33 @@ public sealed class SubscriptionFeed
     /// Returns what a subscription hands out, null when no client carries it, naming the configurations with the host
     /// the subscription is read at for an endpoint that names none.
     /// </summary>
-    public async Task<ClientFeed?> ReadAsync(string id, string host, CancellationToken ct)
+    public Task<ClientFeed?> ReadAsync(string id, string host, CancellationToken ct) =>
+        ReadAsync(id, host, keep: true, ct);
+
+    /// <inheritdoc />
+    public async Task<string?> RevisionAsync(
+        string id,
+        string host,
+        SubscriptionSettings settings,
+        CancellationToken ct)
+    {
+        var feed = await ReadAsync(id, host, keep: false, ct, linksOnly: true).ConfigureAwait(false);
+        if (feed is null || _subscriptions?.Current is { } current
+            && (settings.Rebinds(current) || current.Prefix != settings.Prefix
+                || !current.Domains.SequenceEqual(settings.Domains, StringComparer.OrdinalIgnoreCase)))
+        {
+            return null;
+        }
+
+        return SubscriptionAnswer.Revision(feed.Body);
+    }
+
+    private async Task<ClientFeed?> ReadAsync(
+        string id,
+        string host,
+        bool keep,
+        CancellationToken ct,
+        bool linksOnly = false)
     {
         var members = await _clients.SubscribedAsync(id, ct).ConfigureAwait(false);
         if (members.Count == 0)
@@ -92,11 +120,67 @@ public sealed class SubscriptionFeed
         }
 
         var endpoints = await _configs.ListAsync(ct).ConfigureAwait(false);
-        var templates = (await _templates.EffectiveListAsync(ct).ConfigureAwait(false)).ToDictionary(one => one.Id);
+        return await BuildAsync(endpoints, members, host, keep, ct, linksOnly).ConfigureAwait(false);
+    }
+
+    internal Task<ClientFeed> ReplicaAsync(
+        ServerConfig endpoint,
+        TunnelClient member,
+        ProfileSettings settings,
+        CancellationToken ct)
+    {
+        var host = endpoint.Host.Trim('[', ']');
+        return BuildAsync([endpoint], [member], host, keep: false, ct, linksOnly: true, profileSettings: settings);
+    }
+
+    internal async Task<FederationPublicProfile?> PublicReplicaAsync(ServerConfig endpoint, TunnelClient member, CancellationToken ct)
+    {
+        var settings = await ReadProfileSettingsAsync(ct).ConfigureAwait(false);
+        return PublicReplica(endpoint, member, settings);
+    }
+
+    internal static FederationPublicProfile? PublicReplica(
+        ServerConfig endpoint,
+        TunnelClient member,
+        ProfileSettings settings)
+    {
+        var template = member.TemplateId is { } templateId ? settings.Templates.GetValueOrDefault(templateId) : null;
+        var served = DnsHandout.For(endpoint, settings.Handing, settings.KeptOut);
+        var offered = DnsHandout.For(endpoint, settings.Offering, settings.KeptOut);
+        var dns = ClientText.Dns(endpoint, member, template, served, offered, settings.Files);
+        return FederationPublicProfile.Create(member.Id, member.PublicKey, endpoint.PublicKey, endpoint.Host,
+            endpoint.ListenPort, member.Address, ClientText.Routed(endpoint, member, template, dns),
+            dns.Servers, template?.Mtu ?? endpoint.Mtu, template?.Keepalive ?? endpoint.Keepalive);
+    }
+
+    internal async Task<ProfileSettings> ReadProfileSettingsAsync(CancellationToken ct)
+    {
+        var listed = await _templates.EffectiveListAsync(ct).ConfigureAwait(false);
+        var templates = listed.ToDictionary(item => item.Id);
         var held = await _dns.ReadAsync(ct).ConfigureAwait(false);
         var handing = _resolver.Handing ?? held with { IsEnabled = false };
         var offering = _resolver.Chosen ?? held;
-        var keptOut = _resolver.KeptOut;
+        return new ProfileSettings(templates, handing, offering, _resolver.KeptOut, held.Files);
+    }
+
+    internal sealed record ProfileSettings(
+        IReadOnlyDictionary<long, ClientTemplate> Templates,
+        DnsSettings Handing,
+        DnsSettings Offering,
+        IReadOnlyList<string> KeptOut,
+        DnsFiles Files);
+
+    private async Task<ClientFeed> BuildAsync(
+        IReadOnlyList<ServerConfig> endpoints,
+        IReadOnlyList<TunnelClient> members,
+        string host,
+        bool keep,
+        CancellationToken ct,
+        bool linksOnly = false,
+        ProfileSettings? profileSettings = null)
+    {
+        var shared = profileSettings ?? await ReadProfileSettingsAsync(ct).ConfigureAwait(false);
+        var (templates, handing, offering, keptOut, files) = shared;
         var settings = await _panels.ReadAsync(ct).ConfigureAwait(false);
         var naming = settings.NameTemplate;
         var configuredProxies = _proxies is null ? Array.Empty<TransportProxyEntity>() : await _proxies.ListAsync(ct).ConfigureAwait(false);
@@ -111,22 +195,12 @@ public sealed class SubscriptionFeed
             }
         }
 
-        var proxyLists = new Dictionary<long, string>();
-        if (_services is not null)
-        {
-            var active = endpoints.Where(endpoint => endpoint.IsEnabled).ToDictionary(endpoint => endpoint.Id);
-            foreach (var member in members.Where(member => member.IsEnabled && member.PrivateKey.Length > 0))
-            {
-                var template = templates.GetValueOrDefault(member.TemplateId ?? 0);
-                if (active.TryGetValue(member.ConfigId, out var endpoint)
-                    && await ProxyOffer.ConfigAsync(_services, endpoint, member, template, host, ct).ConfigureAwait(false) is { } list)
-                {
-                    proxyLists.Add(member.Id, list);
-                }
-            }
-        }
+        var proxyLists = _services is null ? null
+            : await ProxyOffer.ConfigsAsync(_services, endpoints, members, templates, host, ct).ConfigureAwait(false);
 
         var identities = new Dictionary<long, ServiceTlsIdentity?>();
+        var running = _runningPanel ?? settings;
+        var updateSources = await UpdatesOffer.ConfigAsync(_services, running, host, endpoints, null, ct).ConfigureAwait(false);
         var feed = ClientFeed.Of(
             endpoints,
             members,
@@ -135,18 +209,23 @@ public sealed class SubscriptionFeed
             endpoint => DnsHandout.For(endpoint, handing, keptOut),
             (endpoint, member) => ClientText.Title(endpoint, member, naming, host),
             endpoint => DnsHandout.For(endpoint, offering, keptOut),
-            held.Files,
+            files,
             Trust,
             Accounting,
-            proxyLists);
-        await KeepAsync(
-            endpoints,
-            members,
-            templates,
-            endpoint => DnsHandout.For(endpoint, handing, keptOut),
-            endpoint => DnsHandout.For(endpoint, offering, keptOut),
-            held.Files,
-            ct).ConfigureAwait(false);
+            proxyLists,
+            updateSources,
+            linksOnly);
+        if (keep)
+        {
+            await KeepAsync(
+                endpoints,
+                members,
+                templates,
+                endpoint => DnsHandout.For(endpoint, handing, keptOut),
+                endpoint => DnsHandout.For(endpoint, offering, keptOut),
+                files,
+                ct).ConfigureAwait(false);
+        }
 
         return feed;
 
@@ -175,6 +254,10 @@ public sealed class SubscriptionFeed
             return selected;
         }
     }
+
+    /// <inheritdoc />
+    public Task<bool> HasKeyAsync(string id, string publicKey, CancellationToken ct) =>
+        _clients.SubscriptionHasKeyAsync(id, publicKey, ct);
 
     // Keeps which of the clients the subscription hands out were handed a file that names the resolver.
     private Task KeepAsync(

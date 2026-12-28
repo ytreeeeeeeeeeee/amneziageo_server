@@ -15,6 +15,8 @@ public static class ClientUpdateRules
     /// </summary>
     public const int MaxTokenLength = 128;
 
+    public const int MaxAdditionalSources = 16;
+
     private static readonly string[] Held = ["api", "assets", "sub"];
 
     /// <summary>
@@ -30,9 +32,35 @@ public static class ClientUpdateRules
             return new PanelFault("bad-updates-source", $"the source of the releases is one of {string.Join(", ", ClientUpdateDefaults.Sources)}");
         }
 
-        return settings.Own
+        var primary = settings.Own
             ? CheckPort(settings.Port) ?? CheckDirectory(settings.Directory) ?? CheckPath(settings.Path) ?? CheckShared(settings, panel) ?? CheckToken(settings.Token)
             : CheckAddress(settings.Address) ?? CheckToken(settings.Token);
+        return primary ?? CheckAdditionalSources(settings);
+    }
+
+    private static PanelFault? CheckAdditionalSources(ClientUpdateSettings settings)
+    {
+        if (settings.AdditionalSources.Count > MaxAdditionalSources)
+        {
+            return new PanelFault("bad-additional-update-sources", $"specify up to {MaxAdditionalSources} additional update sources");
+        }
+
+        foreach (var source in settings.AdditionalSources)
+        {
+            if (source.Url.Length is 0 or > MaxAddressLength
+                || !Uri.TryCreate(source.Url, UriKind.Absolute, out var url)
+                || url.Scheme != Uri.UriSchemeHttps
+                || url.Host.Length == 0
+                || url.UserInfo.Length > 0
+                || url.Query.Length > 0
+                || url.Fragment.Length > 0
+                || (source.Pin.Length > 0 && (source.Pin.Length != 64 || !source.Pin.All(char.IsAsciiHexDigit))))
+            {
+                return new PanelFault("bad-additional-update-sources", "use an HTTPS address and an optional SHA-256 certificate fingerprint");
+            }
+        }
+
+        return null;
     }
 
     private static PanelFault? CheckPort(int port) => port is < 0 or > 65535
@@ -85,6 +113,7 @@ public static class ClientUpdateRules
         var shaped = address.Length is > 0 and <= MaxAddressLength
             && Uri.TryCreate(address, UriKind.Absolute, out var uri)
             && (uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp)
+            && uri.UserInfo.Length == 0
             && uri.Query.Length == 0
             && uri.Fragment.Length == 0;
 

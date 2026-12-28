@@ -1,5 +1,6 @@
 using System.Threading.Channels;
 using AmneziaGeo.Server.Core.Diagnostics;
+using AmneziaGeo.Server.Dal;
 
 namespace AmneziaGeo.Server.Api.Diagnostics;
 
@@ -15,6 +16,8 @@ public sealed class PanelJournal : ILoggerProvider
     private readonly TimeProvider _time;
 
     private readonly Channel<JournalEntry> _waiting;
+
+    private volatile LogLevel _minimumLevel = LogLevel.Information;
 
     private int _next;
 
@@ -43,6 +46,20 @@ public sealed class PanelJournal : ILoggerProvider
         });
     }
 
+    public LogLevel MinimumLevel
+    {
+        get => _minimumLevel;
+        internal set => _minimumLevel = value;
+    }
+
+    internal bool Accepts(LogLevel level) => level >= _minimumLevel && level < LogLevel.None;
+
+    internal static LogLevel? Level(string? name) =>
+        Enum.TryParse<LogLevel>(name, true, out var level) && level is >= LogLevel.Trace and < LogLevel.None
+            && string.Equals(name, level.ToString(), StringComparison.OrdinalIgnoreCase)
+            ? level
+            : null;
+
     /// <summary>
     /// The records that wait for the file of the journal.
     /// </summary>
@@ -64,12 +81,78 @@ public sealed class PanelJournal : ILoggerProvider
         }
     }
 
+    internal IReadOnlyList<JournalEntry> Filter(JournalRecords? records, LogLevel level, bool orHigher = false)
+    {
+        var names = orHigher
+            ? Enum.GetValues<LogLevel>()
+                .Where(item => item >= level && item < LogLevel.None)
+                .Select(item => item.ToString()).ToArray()
+            : [level.ToString()];
+        var recent = Latest().Where(entry => names.Contains(entry.Level)).ToList();
+        if (recent.Count >= JournalDefaults.View || records is null || !File.Exists(records.Location))
+        {
+            return recent;
+        }
+
+        // Match each buffered event once at the timestamp precision of SQLite.
+        var seen = recent.CountBy(entry => entry with
+        {
+            Time = DateTimeOffset.FromUnixTimeMilliseconds(entry.Time.ToUnixTimeMilliseconds()),
+        }).ToDictionary();
+
+        foreach (var entry in records.Latest(JournalDefaults.View, names))
+        {
+            if (seen.TryGetValue(entry, out var count) && count > 0)
+            {
+                seen[entry] = count - 1;
+                continue;
+            }
+
+            recent.Add(entry);
+            if (recent.Count == JournalDefaults.View)
+            {
+                break;
+            }
+        }
+
+        return recent;
+    }
+
+    /// <summary>
+    /// Returns the kept record with the requested reference.
+    /// </summary>
+    public JournalEntry? Find(Guid reference)
+    {
+        lock (_sync)
+        {
+            for (var back = 1; back <= _count; back++)
+            {
+                var entry = _entries[(_next - back + _entries.Length) % _entries.Length];
+                if (entry.Reference == reference)
+                {
+                    return entry;
+                }
+            }
+
+            return null;
+        }
+    }
+
     /// <summary>
     /// Keeps a record in place of the oldest one once the journal is full and puts it in line for the file.
     /// </summary>
-    public void Keep(JournalEntry entry)
+    public bool Keep(JournalEntry entry)
     {
         ArgumentNullException.ThrowIfNull(entry);
+        return Level(entry.Level) is { } level && Keep(entry, level);
+    }
+
+    internal bool Keep(JournalEntry entry, LogLevel level)
+    {
+        if (!Accepts(level))
+        {
+            return false;
+        }
 
         lock (_sync)
         {
@@ -80,6 +163,8 @@ public sealed class PanelJournal : ILoggerProvider
         {
             Interlocked.Increment(ref _dropped);
         }
+
+        return true;
     }
 
     /// <summary>
@@ -167,7 +252,7 @@ internal sealed class JournalLogger : ILogger
         where TState : notnull => null;
 
     /// <inheritdoc/>
-    public bool IsEnabled(LogLevel logLevel) => logLevel != LogLevel.None;
+    public bool IsEnabled(LogLevel logLevel) => _journal.Accepts(logLevel);
 
     /// <inheritdoc/>
     public void Log<TState>(
@@ -190,7 +275,7 @@ internal sealed class JournalLogger : ILogger
             logLevel.ToString(),
             _category,
             Cut(formatter(state, exception), JournalDefaults.LongestMessage),
-            Cut(fault, JournalDefaults.LongestFault)));
+            Cut(fault, JournalDefaults.LongestFault)), logLevel);
     }
 
     private static string Cut(string text, int longest) => text.Length <= longest ? text : text[..longest];

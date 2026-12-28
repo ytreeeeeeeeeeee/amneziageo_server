@@ -1,3 +1,4 @@
+import { InlineValidation } from "@/components/FormValidation"
 import { useEffect, useId, useRef } from "react"
 import type { ReactNode } from "react"
 import { card } from "@/components/styles"
@@ -55,7 +56,7 @@ export function Dialog({
         <h2 id={heading} className="text-base font-semibold text-ink">
           {title}
         </h2>
-        {children !== undefined && <div className="text-sm text-body">{children}</div>}
+        {children !== undefined && <InlineValidation><div className="text-sm text-body">{children}</div></InlineValidation>}
         <div className="mt-2 flex flex-wrap justify-end gap-2">{actions}</div>
       </div>
     </div>

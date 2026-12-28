@@ -1,0 +1,29 @@
+[Unit]
+Description=AmneziaGeo Configuration Server
+Documentation=https://github.com/bor-project/amneziageo_server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=amneziageo-configs
+Group=amneziageo-configs
+WorkingDirectory=/opt/amneziageo-configs/current
+ExecStart=/opt/amneziageo-configs/current/AmneziaGeo.Server.Configs.Host
+Environment=DOTNET_NOLOGO=1
+Environment=Configs__Directory=/var/lib/amneziageo-configs
+EnvironmentFile=/etc/amneziageo-configs/configs.env
+UMask=0077
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/amneziageo-configs
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

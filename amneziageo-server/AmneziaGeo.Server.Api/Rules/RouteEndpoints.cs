@@ -1,4 +1,5 @@
 using AmneziaGeo.Server.Api.Auth;
+using AmneziaGeo.Server.Api.Status;
 using AmneziaGeo.Server.Auth;
 using AmneziaGeo.Server.Dal;
 using AmneziaGeo.Server.Routing.Host;
@@ -24,7 +25,7 @@ public static class RouteEndpoints
         reading.MapGet("/{id:long}", FindAsync);
         reading.MapPost("/test", TestAsync);
 
-        var writing = routes.MapGroup("/api/routing-entries").RequireScope(Scopes.ManageRouting);
+        var writing = routes.MapGroup("/api/routing-entries").RequireScope(Scopes.ManageRouting).NotifyPeers("amnezia", "subscriptions").Recheck(ServiceChanges.Routing);
         writing.MapGet("/draft", Draft);
         writing.MapGet("/ruleset", RulesetAsync);
         writing.MapPost("/", AddAsync);

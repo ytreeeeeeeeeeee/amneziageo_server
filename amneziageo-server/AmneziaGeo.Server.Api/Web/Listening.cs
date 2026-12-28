@@ -75,6 +75,11 @@ public sealed record ListenPlan(
     /// Tells whether anything at all is bound.
     /// </summary>
     public bool IsEmpty => AnyPorts.Count == 0 && Points.Count == 0;
+
+    internal bool Accepts(IPAddress address, int port) =>
+        AnyPorts.Contains(port) || Points.Any(point => point.Port == port
+            && (point.Address.Equals(address) || point.Address.Equals(IPAddress.IPv6Any)
+                || point.Address.Equals(IPAddress.Any) && address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork));
 }
 
 /// <summary>

@@ -1,15 +1,16 @@
+import { FieldError } from "@/components/FormValidation"
+import { FormFooter } from "@/components/FormFooter"
 import { useState } from "react"
 import { useNavigate } from "react-router-dom"
 import { maxTokenDays, useMintApiToken } from "@/api/apiTokens"
 import type { MintedApiToken } from "@/api/apiTokens"
-import { complaint } from "@/api/auth"
 import { useRoles } from "@/api/roles"
 import { TokenSecret } from "@/components/TokenSecret"
 import { useTail } from "@/components/crumbs"
 import { EditorClose, useEditorExit } from "@/components/EditorExit"
 import { Line, Part, Pick } from "@/components/fields"
 import { narrowest, titleOf } from "@/components/roles"
-import { footer, primary, secondary } from "@/components/styles"
+import { primary, secondary } from "@/components/styles"
 import { useText } from "@/i18n"
 import { useSpot } from "@/store/spots"
 
@@ -45,9 +46,10 @@ export function TokenPage() {
       <EditorClose onClose={() => navigate(back)} pending={mint.isPending} />
       {prompt}
       <Part title={t("apiTokens.title")}>
-        <Line id="token-name" caption={t("apiTokens.name")} value={name} onChange={setName} />
+        <Line id="token-name" fault={edited && !name.trim() ? t("error.interfaceNameEmpty") : ""} caption={t("apiTokens.name")} value={name} onChange={setName} />
 
-        <Pick id="token-role" caption={t("apiTokens.role")} value={role} onChange={setPicked}>
+        <Pick id="token-role" caption={t("apiTokens.role")} value={role} onChange={setPicked}
+          note={edited && !role && <FieldError>{t("validation.tokenRole")}</FieldError>}>
           {roles.map((one) => (
             <option key={one.name} value={one.name}>
               {titleOf(roles, one.name)}
@@ -65,16 +67,14 @@ export function TokenPage() {
         />
       </Part>
 
-      {mint.error !== null && <div className="text-sm text-alarm">{t(complaint(mint.error))}</div>}
-
-      <div className={footer}>
+      <FormFooter error={mint.error}>
         <button type="button" onClick={() => { mint.reset(); setName(""); setPicked(null); setDays("") }} disabled={!edited || mint.isPending} className={secondary}>
           {t("apiTokens.cancel")}
         </button>
         <button type="button" onClick={() => void save().catch(() => undefined)} disabled={!ready} className={primary}>
           {mint.isPending ? t("apiTokens.busy") : t("apiTokens.save")}
         </button>
-      </div>
+      </FormFooter>
     </div>
   )
 }

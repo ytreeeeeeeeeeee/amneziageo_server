@@ -1,6 +1,11 @@
+import { ValidationMessage } from "@/components/FormValidation"
+import { CheckSpinner } from "@/components/CheckSpinner"
 import { useState } from "react"
 import type { MouseEvent, ReactNode } from "react"
 import { Link } from "react-router-dom"
+import { scopes } from "@/api/scopes"
+import { holds } from "@/store/authSlice"
+import { useAppSelector } from "@/store/hooks"
 import { useResolver } from "@/api/dns"
 import type { DnsFinding, DnsLevel, DnsSubject } from "@/api/dns"
 import { levelOf, ofTemplate, tell, tone } from "@/components/dnsWords"
@@ -15,12 +20,14 @@ const width = 440
 // The icon of a level with the list of what the findings say behind it.
 export function DnsMark({
   findings,
+  checking,
   view,
   title,
   everyone,
   members,
 }: {
   findings: DnsFinding[]
+  checking?: boolean
   view: DnsView
   title?: string
   everyone?: (subject: DnsSubject) => boolean
@@ -51,20 +58,21 @@ export function DnsMark({
     }
 
     const box = event.currentTarget.getBoundingClientRect()
-    setSpot({ top: box.bottom + 4, left: Math.max(8, Math.min(box.left, window.innerWidth - width - 8)) })
+    setSpot({ top: Math.min(box.bottom + 4, window.innerHeight / 2 - 8), left: Math.max(8, Math.min(box.left, window.innerWidth - width - 8)) })
   }
 
   return (
     <span className="inline-flex shrink-0">
       <button type="button" title={hover} aria-label={hover} onClick={toggle} className="flex items-center">
         <LevelIcon level={level} />
+        {checking && <CheckSpinner />}
       </button>
       {spot !== null && (
         <>
           <span className="fixed inset-0 z-30" onMouseDown={() => setSpot(null)} />
           <span
-            style={{ top: spot.top, left: spot.left, maxWidth: width }}
-            className={`fixed z-40 flex w-max flex-col gap-1 px-3 py-2.5 text-left text-[13px] font-normal whitespace-normal text-body ${menu}`}
+            style={{ top: spot.top, left: spot.left, maxWidth: `min(${width}px, calc(100vw - 16px))` }}
+            className={`fixed z-40 flex max-h-[50dvh] w-max flex-col gap-1 overflow-y-auto px-3 py-2.5 text-left text-[13px] font-normal whitespace-normal wrap-anywhere text-body ${menu}`}
           >
             {title !== undefined && <span className="font-medium text-ink">{title}</span>}
             <Told said={said} />
@@ -78,11 +86,13 @@ export function DnsMark({
 // The findings of a draft as lines of a form, each with its list behind the icon.
 export function DnsNotes({
   findings,
+  checking,
   view,
   skip = [],
   members,
 }: {
   findings: DnsFinding[]
+  checking?: boolean
   view: DnsView
   skip?: string[]
   members?: number[]
@@ -97,18 +107,18 @@ export function DnsNotes({
   }
 
   return (
-    <div className="flex flex-col gap-1 sm:col-span-2">
+    <div className="flex min-w-0 flex-col gap-1 sm:col-span-2">
       {shown.map((one) => {
         const said = tell(t, language, one, view, context)
 
         return (
           <div key={said.key} className={`flex items-start gap-1.5 text-sm ${tone(one.level)}`}>
             {one.level !== "hint" && (
-              <span className="mt-0.5">
+              <span className="mt-0.5 shrink-0">
                 {said.rows.length > 0 ? <DnsMark findings={[one]} view={view} /> : <LevelIcon level={one.level} />}
               </span>
             )}
-            <span>{said.text}</span>
+            <span className="min-w-0 whitespace-normal wrap-anywhere"><ValidationMessage active={one.level === "error"}>{said.text}</ValidationMessage> {checking && one.level !== "hint" && <CheckSpinner />}</span>
           </div>
         )
       })}
@@ -143,6 +153,7 @@ export function LevelIcon({ level }: { level: DnsLevel }) {
 
 function Told({ said }: { said: Said[] }) {
   const t = useText()
+  const may = useAppSelector((s) => holds(s.auth.user, scopes.manageClients))
   const lines: ReactNode[] = []
   let left = 0
 
@@ -168,9 +179,9 @@ function Told({ said }: { said: Said[] }) {
 
       lines.push(
         <span key={`${one.key}-${row.key}`}>
-          <Link to={`/clients/${row.id}/settings`} className="text-brand-ink hover:text-brand-lit">
+          {may ? <Link to={`/clients/${row.id}/settings`} className="text-brand-ink hover:text-brand-lit">
             {row.name}
-          </Link>
+          </Link> : row.name}
           {row.how.length > 0 && ` - ${row.how}`}
         </span>,
       )

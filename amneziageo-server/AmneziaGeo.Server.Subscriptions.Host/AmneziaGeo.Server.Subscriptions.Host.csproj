@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <ItemGroup>
+    <ProjectReference Include="../AmneziaGeo.Server.Federation/AmneziaGeo.Server.Federation.csproj" />
+    <ProjectReference Include="..\AmneziaGeo.Server.Subscriptions\AmneziaGeo.Server.Subscriptions.csproj" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Product>AmneziaGeo Subscriptions</Product>
+    <Description>AmneziaGeo Subscriptions - configuration subscriptions served apart from the panel.</Description>
+  </PropertyGroup>
+
+</Project>

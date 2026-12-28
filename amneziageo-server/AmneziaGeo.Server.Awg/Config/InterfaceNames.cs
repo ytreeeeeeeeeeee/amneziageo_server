@@ -50,6 +50,7 @@ public static class InterfaceNames
     {
         var result = new StringBuilder();
         var length = 0;
+        var end = 0;
         foreach (var rune in text.EnumerateRunes())
         {
             length += rune.Utf8SequenceLength;
@@ -58,7 +59,11 @@ public static class InterfaceNames
                 break;
             }
             result.Append(rune.ToString());
+            if (!Rune.IsPunctuation(rune))
+            {
+                end = result.Length;
+            }
         }
-        return result.ToString();
+        return result.ToString(0, end);
     }
 }

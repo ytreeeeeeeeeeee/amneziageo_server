@@ -108,6 +108,11 @@ public static class FileInspector
 
             if (name == "control.tar.gz")
             {
+                if (size > file.Length - file.Position || size > 16 * 1024 * 1024)
+                {
+                    return NotFormat(slot, "a Debian package");
+                }
+
                 control = new byte[size];
                 file.ReadExactly(control);
                 break;
@@ -151,6 +156,11 @@ public static class FileInspector
             if (entry.Name.TrimStart('.', '/') != "control" || entry.DataStream is null)
             {
                 continue;
+            }
+
+            if (entry.Length > 1024 * 1024)
+            {
+                return null;
             }
 
             using var reader = new StreamReader(entry.DataStream, Encoding.UTF8);

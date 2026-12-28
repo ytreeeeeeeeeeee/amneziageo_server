@@ -15,7 +15,7 @@ public static class AwgEndpoints
         routes.MapGet("/api/panel/awg", ReadAsync).RequireScope(Scopes.ReadState);
         routes.MapPut("/api/panel/awg", SetAsync)
             .RequireScope(Scopes.ManageInterfaces)
-            .AddEndpointFilter<UdpChangesFilter>();
+            .AddEndpointFilter<UdpChangesFilter>().NotifyPeers("amnezia");
 
         return routes;
     }

@@ -10,6 +10,11 @@ here=$(cd "$(dirname "$0")" && pwd)
 release=$(cat "$here/release" 2>/dev/null || date -u +%Y%m%d-%H%M%S)
 force=
 proxy_choice=
+from_version=${AMNEZIAGEO_UPDATE_FROM:-}
+rollback_id=
+if [[ ! $from_version =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  from_version=
+fi
 
 fail() {
   echo "$*" >&2
@@ -21,7 +26,7 @@ usage() {
 usage:
   install.sh              put the whole panel on and start the server over on it
   install.sh --ui         put the web interface on alone, the server keeps running
-  install.sh --rollback   go back to the release before the current one
+  install.sh --rollback [<snapshot>]   restore a release and its database snapshot
   install.sh --list       show the releases the host keeps
   install.sh --with-proxy install the VPN panel and independent proxy service
   install.sh --without-proxy disable the proxy service for this VPN installation
@@ -29,6 +34,17 @@ usage:
   --force                 put the package on where the host already runs it, or runs another server
 EOF
   exit 2
+}
+
+# Locks panel release changes.
+lock_update() {
+  local path=$data/.update-operation.lock
+  mkdir -p "$data"
+  if [ -L "$path" ] || { [ -e "$path" ] && [ ! -f "$path" ]; }; then
+    fail 'the panel update lock is not a regular file'
+  fi
+  exec {update_lock}>>"$path"
+  flock -n "$update_lock" || fail 'another panel update operation is running'
 }
 
 # Points a link at a target in one step.
@@ -76,6 +92,9 @@ stage_release() {
         install -m 755 "$here/$tool" "$target/$tool"
       fi
     done
+    if [ -f "$here/version" ] && ! cmp -s "$here/version" "$target/version"; then
+      install -m 644 "$here/version" "$target/version"
+    fi
     return 0
   fi
 
@@ -83,6 +102,9 @@ stage_release() {
   cp -a --no-preserve=ownership "$here/publish" "$target.new"
   rm -rf "$target.new/wwwroot"
   cp "$here/install.sh" "$here/proxy-handover.sh" "$here/database-handover.sh" "$here/release" "$here/server" "$target.new/"
+  if [ -f "$here/version" ]; then
+    install -m 644 "$here/version" "$target.new/version"
+  fi
   for tool in wstunnel wstunnel-get wstunnel-quic; do
     if [ -f "$here/$tool" ]; then
       install -m 755 "$here/$tool" "$target.new/"
@@ -183,6 +205,17 @@ shortcuts() {
 # Copies the database of the stopped server aside.
 keep_database() {
   db_save "$data" "native:$1"
+}
+
+# Reads the version of a retained release.
+release_version() {
+  local name=$1 version
+  if [ -f "$base/$name/version" ] && IFS= read -r version < "$base/$name/version" \
+      && [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    printf '%s\n' "$version"
+  else
+    printf '%s\n' "${name##*/}"
+  fi
 }
 
 # Restores a matching database snapshot.
@@ -288,7 +321,9 @@ whole() {
     point "$base/previous-web" "$handover_before_web"
   fi
   shortcuts
-  systemctl enable --quiet "$unit"
+  if [ -z "$handover_before" ]; then
+    systemctl enable --quiet "$unit"
+  fi
   if [ "$handover_was" = active ] && ! start_server; then
     fail "journalctl -u $unit tells what stopped $release; restoring the previous release"
   fi
@@ -297,6 +332,10 @@ whole() {
   proxy_keep_installer
   trap - EXIT
   prune
+  if [ -n "$handover_saved" ] && [ -n "$handover_before" ] && [ "$handover_before" != "releases/$release" ]; then
+    db_note_update "$handover_saved" "${from_version:-$(release_version "$handover_before")}" "$(release_version "releases/$release")" \
+      || echo 'the update backup details could not be saved' >&2
+  fi
   if [ "$handover_was" != active ]; then
     echo "$release is on the host, the server is not running"
     if [ ! -f "$data/server.db" ]; then
@@ -356,7 +395,7 @@ rollback_failed() {
     exit "$status"
   fi
   point "$base/current" "$handover_after"
-  point "$base/previous" "$handover_before"
+  if [ -n "$handover_after_previous" ]; then point "$base/previous" "$handover_after_previous"; else rm -f "$base/previous"; fi
   point "$base/wwwroot" "$handover_after_web"
   if [ -n "$handover_after_previous_web" ]; then point "$base/previous-web" "$handover_after_previous_web"; else rm -f "$base/previous-web"; fi
   if proxy_restore "$handover_proxy_saved"; then
@@ -369,22 +408,51 @@ rollback_failed() {
 
 # Goes back to the preceding panel and proxy service ownership.
 rollback() {
+  local identity
   handover_before= handover_after= handover_web= handover_was= handover_proxy_saved= handover_profile= handover_after_web= handover_after_previous_web= handover_saved= handover_database=
   source "$here/proxy-handover.sh"
   source "$here/database-handover.sh"
-  handover_before=$(readlink "$base/previous" || true)
+  handover_after_previous=$(readlink "$base/previous" || true)
   handover_after=$(readlink "$base/current" || true)
-  if [ -z "$handover_before" ] || [ ! -d "$base/$handover_before" ]; then fail "there is no release to go back to"; fi
-  handover_profile=$(proxy_profile "$handover_before")
-  if [ ! -f "$handover_profile/panel.env" ]; then fail 'proxy ownership state is missing for the preceding release'; fi
-  proxy_check_restore_files "$handover_profile" || fail 'the preceding proxy configuration cannot be restored'
-  handover_database=$(db_find "$data" "native:$handover_before") || {
-    [ ! -f "$data/server.db" ] || fail 'the matching database backup for the preceding release is missing; the running release was kept'
-    handover_database=
-  }
-  echo "restoring ${handover_before##*/} with its pre-upgrade database; the current database will be saved in $data/backup"
+  if [[ ! $handover_after =~ ^releases/[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]]; then fail 'the current release was not found'; fi
+  if [ -n "$rollback_id" ]; then
+    handover_database=$(db_snapshot "$data" "$rollback_id") || fail 'the selected database backup is missing or invalid'
+    identity=$(cat "$handover_database/build")
+    [[ $identity =~ ^native:releases/[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || fail 'the selected backup does not belong to a panel package'
+    handover_before=${identity#native:}
+  else
+    handover_before=$handover_after_previous
+  fi
+  if [[ ! $handover_before =~ ^releases/[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || [ ! -d "$base/$handover_before" ]; then
+    fail 'there is no retained release to go back to'
+  fi
+  if [ "$handover_before" = "$handover_after" ]; then fail 'the selected release is already running'; fi
   handover_web=web/${handover_before##*/}
-  if [ ! -d "$base/$handover_web" ]; then handover_web=$(readlink "$base/previous-web" || readlink "$base/wwwroot"); fi
+  handover_profile=$(proxy_profile "$handover_before")
+  if [ -n "$rollback_id" ]; then
+    if [ -L "$base/releases" ] || [ -L "$base/$handover_before" ] \
+        || [ ! -f "$base/$handover_before/AmneziaGeo.Server.Api" ] || [ -L "$base/$handover_before/AmneziaGeo.Server.Api" ] \
+        || [ ! -x "$base/$handover_before/AmneziaGeo.Server.Api" ]; then
+      fail 'the selected release executable is unavailable'
+    fi
+    if [ -L "$base/web" ] || [ -L "$base/$handover_web" ] || [ -L "$base/$handover_web/index.html" ] || [ ! -f "$base/$handover_web/index.html" ]; then
+      fail 'the selected release web interface is unavailable'
+    fi
+    if [ -L "$data/proxy-handover" ] || [ -L "$data/proxy-handover/releases" ] \
+        || [ -L "$handover_profile" ] || [ -L "$handover_profile/panel.env" ] \
+        || [ -L "$handover_profile/legacy" ] || [ ! -f "$handover_profile/legacy" ]; then
+      fail 'the selected release proxy configuration is unavailable'
+    fi
+  else
+    handover_database=$(db_find "$data" "native:$handover_before") || {
+      [ ! -f "$data/server.db" ] || fail 'the matching database backup for the preceding release is missing; the running release was kept'
+      handover_database=
+    }
+    if [ ! -d "$base/$handover_web" ]; then handover_web=$(readlink "$base/previous-web" || readlink "$base/wwwroot"); fi
+  fi
+  if [ ! -f "$handover_profile/panel.env" ]; then fail 'proxy ownership state is missing for the selected release'; fi
+  proxy_check_restore_files "$handover_profile" || fail 'the selected proxy configuration cannot be restored'
+  echo "restoring ${handover_before##*/} with its pre-upgrade database; the current database will be saved in $data/backup"
   own
   handover_was=$(systemctl is-active "$unit" || true)
   handover_after_web=$(readlink "$base/wwwroot")
@@ -424,13 +492,13 @@ list() {
 configure_proxy() {
   local choice=$proxy_choice file=/etc/amneziageo-server/server.env
   if [ -z "$choice" ]; then
-    if grep -q '^Proxy__Enabled=false$' "$file"; then choice=off
+    if grep -q '^Proxy__Enabled=false$' "$file"; then choice=external
     elif [ -L "$base/previous" ] || [ -L "$base/current" ]; then choice=on
     else choice=off; fi
   fi
   if [ "$choice" = on ]; then
     bash "$here/proxy-install.sh"
-  elif systemctl list-unit-files amneziageo-proxy.service --no-legend | grep -q '^amneziageo-proxy.service'; then
+  elif [ "$choice" = off ] && systemctl list-unit-files amneziageo-proxy.service --no-legend | grep -q '^amneziageo-proxy.service'; then
     bash "$here/proxy-install.sh" --disable
   fi
   sed '/^Proxy__Enabled=/d; /^Proxy__Isolated=/d' "$file" > "$file.next"
@@ -448,17 +516,26 @@ proxy_only() {
 }
 
 mode=whole
-for word in "$@"; do
-  case $word in
+while [ $# -gt 0 ]; do
+  case $1 in
     --ui) mode=web ;;
-    --rollback) mode=rollback ;;
+    --rollback)
+      mode=rollback
+      if [ $# -gt 1 ] && [[ $2 != --* ]]; then
+        rollback_id=$2
+        [ -n "$rollback_id" ] || usage
+        shift
+      fi
+      ;;
     --list) mode=list ;;
     --force) force=1 ;;
     --with-proxy) proxy_choice=on ;;
+    --external-proxy) proxy_choice=external ;;
     --without-proxy) proxy_choice=off ;;
     --proxy-only) mode=proxy_only ;;
     *) usage ;;
   esac
+  shift
 done
 
 if [ "$(id -u)" != 0 ]; then
@@ -469,4 +546,7 @@ if [ "$mode" = whole ] && [ ! -d "$here/publish" ] && [ -d "$here/wwwroot" ]; th
   mode=web
 fi
 
+case $mode in
+  whole | web | rollback) lock_update ;;
+esac
 "$mode"

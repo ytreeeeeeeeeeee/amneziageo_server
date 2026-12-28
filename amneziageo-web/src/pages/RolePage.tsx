@@ -1,14 +1,16 @@
+import { RoleRemove } from "@/pages/RoleRemove"
+import { FormFooter } from "@/components/FormFooter"
 import { useState } from "react"
 import { Navigate, useNavigate, useParams } from "react-router-dom"
 import { useApiTokens } from "@/api/apiTokens"
-import { complaint } from "@/api/auth"
 import { useAddRole, useChangeRole, useRoles } from "@/api/roles"
 import { useUsers } from "@/api/users"
+import type { Role, RoleList } from "@/api/roles"
 import { useTail } from "@/components/crumbs"
 import { EditorClose, useEditorExit } from "@/components/EditorExit"
 import { Line, LinkLine, Links, Part } from "@/components/fields"
 import { tokenItems, userItems } from "@/components/members"
-import { danger, footer, label, primary, secondary } from "@/components/styles"
+import { label, primary, secondary } from "@/components/styles"
 import { useText } from "@/i18n"
 import type { TextKey } from "@/i18n"
 import { same } from "@/store/draftSlice"
@@ -59,7 +61,7 @@ function NewRole() {
       <EditorClose onClose={() => navigate(back)} pending={add.isPending} />
       {prompt}
       <Part title={t("roles.partMain")}>
-        <Line id="new-role-name" caption={t("roles.name")} value={name} onChange={setName} />
+        <Line id="new-role-name" fault={edited && !name.trim() ? t("error.interfaceNameEmpty") : ""} caption={t("roles.name")} value={name} onChange={setName} />
         <Line id="new-role-title" caption={t("roles.label")} value={title} onChange={setTitle} />
         <Rights all={catalog.data?.scopes ?? []} held={held} onChange={setHeld} />
       </Part>
@@ -76,9 +78,7 @@ function NewRole() {
         </div>
       </Part>
 
-      {add.error !== null && <div className="text-sm text-alarm">{t(complaint(add.error))}</div>}
-
-      <div className={footer}>
+      <FormFooter error={add.error}>
         <button type="button" onClick={cancel} disabled={!edited || add.isPending} className={secondary}>
           {t("roles.cancel")}
         </button>
@@ -90,45 +90,50 @@ function NewRole() {
         >
           {add.isPending ? t("roles.busy") : t("roles.save")}
         </button>
-      </div>
+      </FormFooter>
     </div>
   )
 }
 
 function HeldRole({ name }: { name: string }) {
   const t = useText()
-  const navigate = useNavigate()
   const back = useSpot("/settings/users")
   const catalog = useRoles()
-  const change = useChangeRole()
   const held = catalog.data?.roles.find((one) => one.name === name)
-  const [title, setTitle] = useState<string | null>(null)
-  const [scopes, setScopes] = useState<string[] | null>(null)
-  const users = useUsers(true).data ?? []
-  const tokens = useApiTokens().data ?? []
-  const [members, setMembers] = useState<string[] | null>(null)
-
-  const shown = title ?? held?.title ?? ""
-  const rights = scopes ?? held?.scopes ?? []
-  const builtin = held?.builtin ?? false
-  const holding = users.filter((one) => one.role === name).map((one) => one.name)
-  const team = members ?? holding
-  const mine = tokens.filter((one) => one.role === name)
-  const edited = held !== undefined && (
-    shown.trim() !== held.title ||
-    (!builtin && !same(rights, held.scopes)) ||
-    (members !== null && !same(members, holding)))
-
-  const { prompt } = useEditorExit(edited, change.isPending)
   useTail([{ label: name }])
 
-  if (held === undefined) {
+  if (catalog.data === undefined || held === undefined) {
     return catalog.data === undefined ? (
       <div className="mt-4 text-sm text-muted">{t("roles.loading")}</div>
     ) : (
       <Navigate to={back} replace />
     )
   }
+
+  return <RoleEditor key={name} held={held} catalog={catalog.data} back={back} />
+}
+
+function RoleEditor({ held, catalog, back }: { held: Role; catalog: RoleList; back: string }) {
+  const t = useText()
+  const navigate = useNavigate()
+  const { name, builtin } = held
+  const change = useChangeRole()
+  const [title, setTitle] = useState<string | null>(null)
+  const [scopes, setScopes] = useState<string[] | null>(null)
+  const users = useUsers(true).data ?? []
+  const tokens = useApiTokens().data ?? []
+  const [members, setMembers] = useState<string[] | null>(null)
+
+  const shown = title ?? held.title
+  const rights = scopes ?? held.scopes
+  const holding = users.filter((one) => one.role === name).map((one) => one.name)
+  const team = members ?? holding
+  const mine = tokens.filter((one) => one.role === name)
+  const edited = shown.trim() !== held.title ||
+    (!builtin && !same(rights, held.scopes)) ||
+    (members !== null && !same(members, holding))
+
+  const { leave, prompt } = useEditorExit(edited, change.isPending)
 
   async function save() {
     await change.mutateAsync({
@@ -159,7 +164,7 @@ function HeldRole({ name }: { name: string }) {
       <Part title={t("roles.partMain")}>
         <Line id="edit-role-title" caption={t("roles.label")} value={shown} onChange={setTitle} />
         <div />
-        <Rights all={catalog.data?.scopes ?? []} held={rights} onChange={setScopes} locked={builtin} />
+        <Rights all={catalog.scopes} held={rights} onChange={setScopes} locked={builtin} />
       </Part>
 
       <Part title={t("roles.users")}>
@@ -167,7 +172,7 @@ function HeldRole({ name }: { name: string }) {
           <Links
             id="role-users"
             value={team}
-            items={userItems(users, catalog.data?.roles ?? [], t("role.none"))}
+            items={userItems(users, catalog.roles, t("role.none"))}
             placeholder={t("roles.addUser")}
             fixed={holding}
             onChange={setMembers}
@@ -181,18 +186,8 @@ function HeldRole({ name }: { name: string }) {
         </div>
       </Part>
 
-      {change.error !== null && <div className="text-sm text-alarm">{t(complaint(change.error))}</div>}
-
-      <div className={footer}>
-        {!builtin && (
-          <button
-            type="button"
-            onClick={() => navigate(`/settings/users/roles/${name}/delete`)}
-            className={`mr-auto ${danger}`}
-          >
-            {t("roles.remove")}
-          </button>
-        )}
+      <FormFooter error={change.error} leave={leave} busy={change.isPending}
+        removal={builtin ? undefined : (controls) => <RoleRemove {...controls} held={held} back={back} />}>
         <button
           type="button"
           onClick={cancel}
@@ -209,7 +204,7 @@ function HeldRole({ name }: { name: string }) {
         >
           {change.isPending ? t("roles.busy") : t("roles.save")}
         </button>
-      </div>
+      </FormFooter>
     </div>
   )
 }

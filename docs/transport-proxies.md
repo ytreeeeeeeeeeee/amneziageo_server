@@ -2,10 +2,16 @@
 
 The decrypted hello publishes `features.proxies` as an object with `version: 1`,
 `source` (the persistent UUID of the catalog), and `items` (a complete array of
-proxies selected by the authenticated client's template, in template order).
-An enabled proxy not selected by that template is not published. A client without
-a template receives an empty array. The database migration adds tables and a
-template selection column without changing endpoint or client keys and settings.
+eligible proxies in the order selected for this client). The effective list comes
+from the client's override or its template, including Default. An empty override
+suppresses template entries. Only enabled entries with valid TLS settings qualify.
+The legacy and current catalogs can differ because their transports differ.
+
+With template failover or a client override, `features.proxiesV2.automatic` is true.
+The offer then requires a matching VPN host and UDP port and, for an external
+proxy that requires authentication, a stored upstream token. The signed initial
+list also travels with the AmneziaGeo configuration. A subsequent authenticated
+hello refreshes it. These checks do not establish network reachability.
 
 [Examples](examples/proxy-hello.json) contain zero, one, and multiple proxies,
 a CDN public host, two servers reusing id `1`, and both compatibility directions.
@@ -115,17 +121,20 @@ and the publishing client id with HMAC-SHA256 over `transport-proxy-v1:<id>`.
 WebSocket uses unpadded base64url of the digest. VLESS uses the first sixteen
 digest bytes as the .NET `Guid` byte layout and its standard hyphenated UUID.
 No VPN key participates in the derivation. The runtime must accept credentials
-only for enabled clients whose current templates select the enabled proxy;
-template removal, client disabling/deletion and secret rotation revoke access
-on new connections. Existing connections end when their transport is closed.
+only for enabled clients whose effective list contains the enabled proxy.
+Removing the assignment, disabling or deleting the client, or rotating the
+secret revokes access on new connections. Existing connections end when their
+transport is closed.
 
 ## Selection and availability
 
-A configuration stores either no proxy or one `(source, id)` reference. Any
-registered source is allowed. Hello updates connection parameters without
-changing the explicit selection. Missing, disabled, invalid, unsupported or
-unavailable selected proxies cause an explicit connection error; they do not
-select another proxy or send traffic directly. Availability is `Unknown` until a
+A configuration can select several compatible `(source, id)` references and
+enable or disable the whole list. A new automatic offer can preselect entries
+without turning on proxy use. A client with proxy use enabled tries selected
+entries in order until the VPN connects or the attempt budget expires. It
+does not fall back to direct UDP on failure.
+
+Availability is `Unknown` until a
 transport-level probe completes, `Available` after TLS and transport authorization
 succeed, and `Unavailable` after a classified transport failure. TCP connect
 alone is not an availability probe.

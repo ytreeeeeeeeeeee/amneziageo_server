@@ -33,7 +33,7 @@ public static class PanelEdit
     /// <summary>
     /// The channel that takes the builds before a release as well.
     /// </summary>
-    public const string Test = "test";
+    public const string Beta = "beta";
 
     /// <summary>
     /// Returns the settings a reset leaves: the loopback, the default port, a fresh path, any name, no certificate.
@@ -109,7 +109,7 @@ public static class PanelEdit
         return word.Trim().ToLowerInvariant() switch
         {
             Stable => false,
-            Test => true,
+            Beta => true,
             _ => null,
         };
     }
@@ -121,6 +121,6 @@ public static class PanelEdit
     {
         ArgumentNullException.ThrowIfNull(settings);
 
-        return settings.Prereleases ? Test : Stable;
+        return settings.Prereleases ? Beta : Stable;
     }
 }

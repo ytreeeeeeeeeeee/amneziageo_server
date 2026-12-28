@@ -1,5 +1,8 @@
 using System.Net;
+using AmneziaGeo.Server.Api.ClientUpdates;
+using AmneziaGeo.Server.Core.Panel;
 using AmneziaGeo.Server.Dal;
+using AmneziaGeo.Server.Updates;
 
 namespace AmneziaGeo.Server.Api.Web;
 
@@ -101,17 +104,30 @@ public static class TunnelGate
     }
 
     /// <summary>
-    /// Answers nothing to a request that arrives on an address of an interface.
+    /// Keeps the panel private and serves public downloads over HTTPS.
     /// </summary>
     public static WebApplication UseTunnelGate(this WebApplication app)
     {
         ArgumentNullException.ThrowIfNull(app);
 
+        var updates = app.Services.GetService<ClientUpdateState>();
+        var panel = app.Services.GetService<PanelSettings>();
         app.Use(async (context, next) =>
         {
             var addresses = context.RequestServices.GetRequiredService<TunnelAddresses>();
             if (await addresses.HoldsAsync(context.Connection.LocalIpAddress, context.RequestAborted).ConfigureAwait(false))
             {
+                if (context.Request.IsHttps && panel is not null
+                    && updates?.Current is { IsEnabled: true, Own: true } settings
+                    && settings.PortOr(panel.Port) == panel.Port && updates.Store is { } store)
+                {
+                    var prefix = settings.Prefix;
+                    if (await UpdateApi.TryDownloadAsync(context, prefix, store).ConfigureAwait(false))
+                    {
+                        return;
+                    }
+                }
+
                 context.Response.StatusCode = StatusCodes.Status404NotFound;
 
                 return;

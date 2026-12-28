@@ -46,6 +46,8 @@ public sealed record FirewallPlan(IReadOnlyList<FirewallPort> Ports, IReadOnlyLi
     /// </summary>
     public static readonly FirewallPlan None = new([], []);
 
+    internal IReadOnlyList<TunnelAccess> TunnelScopes { get; init; } = [];
+
     /// <summary>
     /// Returns what the panel holds open for the endpoints with their services and the resolver their clients ask,
     /// itself and the subscriptions.
@@ -95,7 +97,10 @@ public sealed record FirewallPlan(IReadOnlyList<FirewallPort> Ports, IReadOnlyLi
             Take(ports, proxy);
         }
 
-        return new FirewallPlan(ports, interfaces);
+        return new FirewallPlan(ports, interfaces)
+        {
+            TunnelScopes = [.. configs.Where(config => config.IsEnabled).SelectMany(config => TunnelAccess.For(config, resolver))],
+        };
     }
 
     /// <summary>

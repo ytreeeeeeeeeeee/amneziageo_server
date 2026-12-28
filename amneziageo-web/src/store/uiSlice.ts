@@ -8,6 +8,9 @@ import { storedLanguage, storedTheme } from './preferences'
 interface Watched {
   to: string
   started: number
+  from?: string
+  runStarted?: string
+  rollback?: boolean
 }
 
 interface UiState {

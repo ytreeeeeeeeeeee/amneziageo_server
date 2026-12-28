@@ -70,6 +70,9 @@ function useRefreshing<TArgs, TResult>(call: (args: TArgs) => Promise<TResult>) 
 
   return useMutation({
     mutationFn: call,
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["users"] }),
+    onSuccess: () => Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["session-account"] }),
+      queryClient.invalidateQueries({ queryKey: ["users"] }),
+    ]),
   })
 }

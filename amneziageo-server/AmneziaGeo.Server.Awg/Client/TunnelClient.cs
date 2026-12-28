@@ -97,6 +97,8 @@ public sealed record TunnelClient
     /// </summary>
     public ClientInbound Inbound { get; init; }
 
+    public InboundAccessPolicy? InboundAccess { get; init; }
+
     /// <summary>
     /// Whether the server takes the tunnel of the client down by its signal.
     /// </summary>

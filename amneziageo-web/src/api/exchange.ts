@@ -15,6 +15,7 @@ export interface ExchangePlan {
   missingOutbounds: string[]
   missingClients: string[]
   detached: string[]
+  detachedRules?: string[]
   doc: {
     rules: { name: string }[]
     entries: { name: string }[]
@@ -23,7 +24,15 @@ export interface ExchangePlan {
   }
 }
 
+export interface ExchangeIssue {
+  kind: "routing entry" | "traffic rule" | "balancer" | "preset" | "source"
+  name: string
+  code: string
+}
+
 export interface ExchangeAnswer {
+  issues?: ExchangeIssue[]
+  detachedRules?: string[]
   added: string[]
   replaced: string[]
   refused: string[]

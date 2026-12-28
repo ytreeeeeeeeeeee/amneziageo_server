@@ -36,6 +36,16 @@ public sealed class AuthOptions
     public TimeSpan AccessLifetime { get; set; } = TimeSpan.FromMinutes(10);
 
     /// <summary>
+    /// Limits a temporary login to five minutes.
+    /// </summary>
+    public TimeSpan AccessDuration(bool mustChangePassword)
+    {
+        var limit = TimeSpan.FromMinutes(5);
+
+        return mustChangePassword && AccessLifetime > limit ? limit : AccessLifetime;
+    }
+
+    /// <summary>
     /// How long a refresh token stays valid after it is issued.
     /// </summary>
     public TimeSpan RefreshLifetime { get; set; } = TimeSpan.FromDays(14);

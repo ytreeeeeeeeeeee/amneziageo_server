@@ -120,26 +120,36 @@ public sealed class LinkedHelloTests
         var offer = new OutboundOffer("proxy-a", "A", "websocket", "proxy.example.test", 443, "path",
             "proxy.example.test", string.Empty, "fixture-token", true, true);
         Assert.True(await bench.Outbounds.DiscoverAsync(saved, new OutboundDiscovery { Offers = [offer] }, ct).ConfigureAwait(false));
-        var rule = RouteDefaults.Fresh("via-proxy") with { Outbound = saved.Name, ProxyChoice = offer.Id };
+        var rule = RouteDefaults.Fresh("shared-rule") with { Outbound = saved.Name };
         var madeRule = await bench.Rules.AddAsync(rule, ct,
             new TrafficRule { Name = rule.Name, Targets = ["example.test"], DnsMode = TrafficDnsMode.Default }).ConfigureAwait(false);
         Assert.True(madeRule.IsOk, madeRule.Message);
-        Assert.Equal(offer.Id, madeRule.Record!.ProxyChoice);
-        Assert.Equal(offer.Id, (await bench.Outbounds.FindAsync(saved.Id, ct).ConfigureAwait(false))!.ActiveProxy);
+        Assert.False((await bench.Outbounds.FindAsync(saved.Id, ct).ConfigureAwait(false))!.UsesProxy);
 
         var group = BalanceDefaults.Fresh("pool") with { Members = [saved.Name] };
-        var conflict = await bench.Balancers.AddAsync(group, ct).ConfigureAwait(false);
-        Assert.Equal("outbound-proxy-conflict", conflict.Code);
-        var madeGroup = await bench.Balancers.AddAsync(group with
-        {
-            ProxyChoices = new Dictionary<string, string> { [saved.Name] = offer.Id },
-        }, ct).ConfigureAwait(false);
+        var madeGroup = await bench.Balancers.AddAsync(group, ct).ConfigureAwait(false);
         Assert.True(madeGroup.IsOk, madeGroup.Message);
-        var direct = await bench.Rules.ChangeAsync(madeRule.Record.Id, madeRule.Record with { ProxyChoice = "" }, ct).ConfigureAwait(false);
+        var groupId = madeGroup.Record!.Id;
+        var throughProxy = group with { ProxyChoices = new Dictionary<string, string> { [saved.Name] = offer.Id } };
+
+        Assert.True((await bench.Balancers.ChangeAsync(groupId, throughProxy, ct).ConfigureAwait(false)).IsOk);
+        Assert.Equal(offer.Id, (await bench.Balancers.FindAsync(groupId, ct).ConfigureAwait(false))!.ProxyChoices[saved.Name]);
+        Assert.Equal(offer.WebSocket, (await bench.Outbounds.FindAsync(saved.Id, ct).ConfigureAwait(false))!.CarrierLink);
+        var savedRule = (await bench.Rules.FindAsync(madeRule.Record!.Id, ct).ConfigureAwait(false))!;
+        Assert.Null(savedRule.ProxyChoice);
+        var direct = await bench.Rules.ChangeAsync(savedRule.Id, savedRule with { ProxyChoice = "" }, ct).ConfigureAwait(false);
         Assert.Equal("outbound-proxy-conflict", direct.Code);
-        Assert.True((await bench.Balancers.SwitchAsync(madeGroup.Record!.Id, false, ct).ConfigureAwait(false)).IsOk);
-        Assert.True((await bench.Rules.ChangeAsync(madeRule.Record.Id, madeRule.Record with { ProxyChoice = "" }, ct).ConfigureAwait(false)).IsOk);
+
+        Assert.True((await bench.Balancers.ChangeAsync(groupId, group, ct).ConfigureAwait(false)).IsOk);
         Assert.False((await bench.Outbounds.FindAsync(saved.Id, ct).ConfigureAwait(false))!.UsesProxy);
-        Assert.Equal(offer.Id, (await bench.Balancers.FindAsync(madeGroup.Record.Id, ct).ConfigureAwait(false))!.ProxyChoices[saved.Name]);
+        Assert.True((await bench.Rules.ChangeAsync(savedRule.Id, savedRule with { ProxyChoice = offer.Id }, ct).ConfigureAwait(false)).IsOk);
+        Assert.True((await bench.Balancers.ChangeAsync(groupId, group, ct).ConfigureAwait(false)).IsOk);
+        Assert.Equal(offer.Id, (await bench.Outbounds.FindAsync(saved.Id, ct).ConfigureAwait(false))!.ActiveProxy);
+        var blockedGroup = await bench.Balancers.ChangeAsync(groupId, group with
+        {
+            ProxyChoices = new Dictionary<string, string> { [saved.Name] = "" },
+        }, ct).ConfigureAwait(false);
+        Assert.Equal("outbound-proxy-conflict", blockedGroup.Code);
+        Assert.Empty((await bench.Balancers.FindAsync(groupId, ct).ConfigureAwait(false))!.ProxyChoices);
     }
 }

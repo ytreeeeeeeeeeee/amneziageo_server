@@ -12,6 +12,7 @@ using AmneziaGeo.Server.Awg.Config;
 using AmneziaGeo.Server.Core.Panel;
 using AmneziaGeo.Server.Core.Proxy;
 using AmneziaGeo.Server.Dal;
+using AmneziaGeo.Server.Api.Components;
 using AmneziaGeo.Server.Routing.Proxy;
 using Microsoft.AspNetCore.Connections;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
@@ -391,7 +392,8 @@ public sealed class ServiceServer : IHostedService, IAsyncDisposable
     private async Task<IReadOnlyDictionary<long, string>> SettlePointsAsync(CancellationToken ct)
     {
         using var scope = _scopes.CreateScope();
-        var configs = await scope.ServiceProvider.GetRequiredService<ConfigStore>().ListAsync(ct).ConfigureAwait(false);
+        var configs = scope.ServiceProvider.GetService<LocalComponents>()?.Roles.Amnezia == false ? [] :
+            await scope.ServiceProvider.GetRequiredService<ConfigStore>().ListAsync(ct).ConfigureAwait(false);
         var panel = await scope.ServiceProvider.GetRequiredService<PanelStore>().ReadAsync(ct).ConfigureAwait(false);
         var apart = Apart();
         var wanted = ServicePoints.Of(configs, Listening.Chain(_options, panel), Listening.Key(_options, panel))
@@ -429,7 +431,7 @@ public sealed class ServiceServer : IHostedService, IAsyncDisposable
         wanted = [.. wanted.Select(point => point with
         {
             Endpoints = [.. point.Endpoints.Select(endpoint => endpoint.ProxyId == 0 && linked.TryGetValue(endpoint.ConfigId, out var proxy)
-                ? endpoint with { PolicyProxyId = proxy.Id, WebSocket = endpoint.WebSocket && proxy.IsEnabled && !faults.ContainsKey(-proxy.Id) }
+                ? endpoint with { PolicyProxyId = proxy.Id, WebSocket = _frontOptions.Enabled && endpoint.WebSocket && proxy.IsEnabled && !faults.ContainsKey(-proxy.Id) }
                 : endpoint with { WebSocket = false })],
         })];
         _proxyCertificates?.Update(ready, Listening.Chain(_options, panel), Listening.Key(_options, panel));
@@ -457,7 +459,8 @@ public sealed class ServiceServer : IHostedService, IAsyncDisposable
             }
         }
 
-        var subscriptions = await scope.ServiceProvider.GetRequiredService<SubscriptionStore>().ReadAsync(ct).ConfigureAwait(false);
+        var subscriptions = scope.ServiceProvider.GetService<LocalComponents>()?.Roles.Subscriptions == false ? null :
+            await scope.ServiceProvider.GetRequiredService<SubscriptionStore>().ReadAsync(ct).ConfigureAwait(false);
         if (subscriptions is { IsEnabled: true, Separate: true } && subscriptions.Certificate.Length > 0)
         {
             var at = wanted.FindIndex(point => point.Port == subscriptions.Port && point.Port != _running.Port);
@@ -716,7 +719,8 @@ public sealed class ServiceServer : IHostedService, IAsyncDisposable
         }
 
         using var scope = _scopes.CreateScope();
-        var configs = (await scope.ServiceProvider.GetRequiredService<ConfigStore>().ListAsync(ct).ConfigureAwait(false)).ToList();
+        var configs = scope.ServiceProvider.GetService<LocalComponents>()?.Roles.Amnezia == false ? [] :
+            (await scope.ServiceProvider.GetRequiredService<ConfigStore>().ListAsync(ct).ConfigureAwait(false)).ToList();
         var proxies = (await scope.ServiceProvider.GetRequiredService<TransportProxyStore>().ListAsync(ct).ConfigureAwait(false)).ToList();
         if (config is not null)
         {
@@ -760,7 +764,8 @@ public sealed class ServiceServer : IHostedService, IAsyncDisposable
 
         using var scope = _scopes.CreateScope();
         var proxies = await scope.ServiceProvider.GetRequiredService<TransportProxyStore>().ListAsync(ct).ConfigureAwait(false);
-        var configs = await scope.ServiceProvider.GetRequiredService<ConfigStore>().ListAsync(ct).ConfigureAwait(false);
+        var configs = scope.ServiceProvider.GetService<LocalComponents>()?.Roles.Amnezia == false ? [] :
+            await scope.ServiceProvider.GetRequiredService<ConfigStore>().ListAsync(ct).ConfigureAwait(false);
         await _udp.PrepareAsync(configs, proxies.Where(one => _frontOptions.Enabled && one.IsEnabled && one.Hosted && one.Transport == "quic")
             .Select(one => one.ListenPort == 0 ? one.Port : one.ListenPort).ToHashSet(), ct).ConfigureAwait(false);
     }

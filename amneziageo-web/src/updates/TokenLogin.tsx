@@ -1,3 +1,4 @@
+import { RequestProblem } from "@/components/RequestProblem"
 import { useState } from "react"
 import type { FormEvent } from "react"
 import axios from "axios"
@@ -57,7 +58,7 @@ export function TokenLogin() {
           className="mt-1 w-full rounded border border-line bg-surface px-3 py-2 font-mono text-sm text-ink outline-none focus:border-brand"
         />
 
-        {error && <div className="mt-4 rounded bg-alarm-soft px-3 py-2 text-sm text-alarm">{t(error)}</div>}
+        {error && <div className="mt-4 rounded bg-alarm-soft px-3 py-2 text-sm text-alarm"><RequestProblem word={error} /></div>}
 
         <button
           type="submit"

@@ -93,33 +93,61 @@ public sealed class DnsResolver
             return DnsMessage.Refusal(question.Span, DnsMessage.ServerFailure);
         }
 
-        var held = _cache.Take(asked.Question, asked.Type, asked.Id, selected?.Key ?? string.Empty);
+        var scope = selected?.Key ?? string.Empty;
+        var held = _cache.Take(asked.Question, asked.Type, asked.Id, scope);
         if (held is not null)
         {
             _state.Held();
 
-            return await TellAsync(question, stream, client, asked, held, DnsMessage.Read(held), ct, selected?.Key ?? string.Empty).ConfigureAwait(false);
+            return await TellAsync(question, stream, client, asked, held, DnsMessage.Read(held), ct, scope).ConfigureAwait(false);
         }
 
         var answer = selected is null
             ? await _upstream.AskAsync(question, stream, ct).ConfigureAwait(false)
             : await _routes!.AskAsync(selected, question, stream, ct).ConfigureAwait(false);
-        if (answer is null)
+        var read = answer is null ? null : DnsMessage.Read(answer);
+        if (answer is null || read?.Code == DnsMessage.ServerFailure)
         {
             _state.Lost();
+            var reserve = _cache.Take(asked.Question, asked.Type, asked.Id, scope, onFailure: true);
+            if (reserve is not null)
+            {
+                return await TellAsync(question, stream, client, asked, reserve, DnsMessage.Read(reserve), ct, scope).ConfigureAwait(false);
+            }
 
-            return DnsMessage.Refusal(question.Span, DnsMessage.ServerFailure);
+            return Carried(question, stream, answer ?? DnsMessage.Refusal(question.Span, DnsMessage.ServerFailure));
         }
 
-        var read = DnsMessage.Read(answer);
-        if (read is not { Code: 0 })
+        if (read is not { IsResponse: true, Code: 0 or 3 } || (answer[2] & 2) != 0)
         {
             return Carried(question, stream, answer);
         }
 
-        _cache.Keep(read.Question, read.Type, answer, Lifetime(read), selected?.Key ?? string.Empty);
+        if (read.Code == 3)
+        {
+            _cache.Forget(asked.Question, asked.Type, scope);
+            _cache.Forget(asked.Question, DnsRecordType.A, scope);
+            _cache.Forget(asked.Question, DnsRecordType.Aaaa, scope);
+            return Carried(question, stream, answer);
+        }
 
-        return await TellAsync(question, stream, client, asked, answer, read, ct, selected?.Key ?? string.Empty).ConfigureAwait(false);
+        var seconds = _settings.Limit(read.Lifetime);
+        if (read.Answers.Count > 0)
+        {
+            DnsMessage.LimitTtl(answer, seconds);
+        }
+
+        if (seconds > 0 && seconds >= _settings.MinTtl)
+        {
+            var positive = asked.Type is (DnsRecordType.A or DnsRecordType.Aaaa) && read.Addresses.Any();
+            _cache.Keep(asked.Question, asked.Type, answer, TimeSpan.FromSeconds(seconds), scope, positive);
+        }
+        else
+        {
+            _cache.Forget(asked.Question, asked.Type, scope);
+        }
+
+        return await TellAsync(question, stream, client, asked, answer, read, ct, scope).ConfigureAwait(false);
     }
 
     // Returns the answer as the asking side takes it: whole over a stream, within the size of a datagram otherwise.
@@ -171,7 +199,7 @@ public sealed class DnsResolver
             return null;
         }
 
-        var address = _standIns.Take(asked.Question, real, out waiting, scope);
+        var address = _standIns.Take(asked.Question, real, out waiting, scope, _settings.RouteLifetime(read.Lifetime));
 
         return DnsMessage.Single(question, address, StandInLife(read));
     }
@@ -180,7 +208,7 @@ public sealed class DnsResolver
         names.Matches(answer.Question) || answer.Answers.Any(record => names.Matches(record.Name));
 
     private uint StandInLife(DnsMessage answer) =>
-        Math.Min(Math.Clamp(answer.Lifetime, (uint)_settings.MinTtl, (uint)_settings.MaxTtl), DnsDefaults.StandInSeconds);
+        Math.Min(_settings.Limit(answer.Lifetime), DnsDefaults.StandInSeconds);
 
     private void Heard(IPAddress? client, DnsMessage? answer)
     {
@@ -188,18 +216,6 @@ public sealed class DnsResolver
         {
             _heard(client, answer);
         }
-    }
-
-    private TimeSpan Lifetime(DnsMessage answer)
-    {
-        if (answer.Answers.Count == 0)
-        {
-            return TimeSpan.Zero;
-        }
-
-        var seconds = Math.Clamp(answer.Lifetime, (uint)_settings.MinTtl, (uint)_settings.MaxTtl);
-
-        return TimeSpan.FromSeconds(seconds);
     }
 
     private async Task LandAsync(DnsMessage? answer, bool waiting, CancellationToken ct)
@@ -243,7 +259,7 @@ public sealed class DnsResolver
         {
             foreach (var address in addresses)
             {
-                queued |= _sets.Add(rule, address, _settings.NameLifetime);
+                queued |= _sets.Add(rule, address, _settings.RouteLifetime(answer.Lifetime));
             }
         }
 

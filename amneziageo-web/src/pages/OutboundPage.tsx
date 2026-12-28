@@ -1,7 +1,9 @@
 import { complaint } from "@/api/auth"
+import { OutboundRemove } from "@/pages/OutboundRemove"
 import { Link, Navigate, useLocation, useNavigate, useParams } from "react-router-dom"
 import {
   draftOf,
+  useRemoveOutbound,
   outboundSaved,
   useAddOutbound,
   useApplyOutbound,
@@ -13,10 +15,11 @@ import {
 import type { Outbound } from "@/api/outbounds"
 import { awgDraftOf } from "@/api/awgOutbounds"
 import { isAwgOutbound } from "@/api/outboundTypes"
+import { AdminDetails } from "@/components/AdminDetails"
+import { RequestProblem } from "@/components/RequestProblem"
 import { OutboundForm } from "@/components/OutboundForm"
-import { proxyLabel } from "@/components/LinkedProxy"
 import { ChannelState } from "@/components/RouteStates"
-import { connectionCaption, connectionsOf, connectionEdit } from "@/components/outboundConnections"
+import { connectionCaption, connectionsOf, connectionEdit, proxyLabel } from "@/components/outboundConnections"
 import { Part } from "@/components/fields"
 import { Glyph } from "@/components/Glyph"
 import { HeadActions } from "@/components/Section"
@@ -41,11 +44,12 @@ function NewOutbound({ parentId }: { parentId?: number }) {
   const back = useSpot("/routing/channels")
   const navigate = useNavigate()
   const close = useRelatedReturn(back)
-  const { state } = useLocation()
+  const { state, search } = useLocation()
+  const external = parentId === undefined && new URLSearchParams(search).get("kind") === "interface"
   const [revision, restart] = useEditorRevision()
   const outbounds = useOutbounds()
   const parent = outbounds.data?.filter(isAwgOutbound).find((one) => one.id === parentId && one.parentId == null)
-  const fresh = useFreshOutbound(outbounds.data !== undefined && (parentId === undefined || parent !== undefined), nextName(outbounds.data), "wg")
+  const fresh = useFreshOutbound(outbounds.data !== undefined && (parentId === undefined || parent !== undefined), nextName(outbounds.data), external ? "interface" : "wg")
   const parentLink = parent === undefined ? undefined : connectionEdit(parent.id)
   const add = useAddOutbound()
   const probe = useProbeOutbound()
@@ -57,7 +61,7 @@ function NewOutbound({ parentId }: { parentId?: number }) {
     return <Navigate to={back} replace />
   }
 
-  if (fresh.data === undefined || !isAwgOutbound(fresh.data)) {
+  if (fresh.data === undefined) {
     return <div className="mt-4 text-sm text-muted">{t("outbounds.loading")}</div>
   }
 
@@ -73,12 +77,12 @@ function NewOutbound({ parentId }: { parentId?: number }) {
   return (
     <OutboundForm
       key={revision}
-      start={{
+      start={isAwgOutbound(fresh.data) ? {
         ...awgDraftOf(fresh.data),
         parentId: parent?.id ?? null,
         host: parent?.host ?? fresh.data.host,
         port: parent?.port ?? fresh.data.port,
-      }}
+      } : draftOf(fresh.data)}
       source={fresh.data}
       pending={add.isPending}
       error={add.error}
@@ -96,10 +100,11 @@ function NewOutbound({ parentId }: { parentId?: number }) {
 
 function HeldOutbound({ outboundId }: { outboundId: number }) {
   const t = useText()
-  const navigate = useNavigate()
   const list = useSpot("/routing/channels")
   const outbounds = useOutbounds()
   const change = useChangeOutbound()
+  const remove = useRemoveOutbound()
+  const navigate = useNavigate()
   const [revision, restart] = useEditorRevision()
   const apply = useApplyOutbound()
   const probe = useProbeOutbound()
@@ -114,10 +119,10 @@ function HeldOutbound({ outboundId }: { outboundId: number }) {
     : [{ label: parent.name, to: back }, { label: held.name }])
 
   if (held === undefined) {
-    return outbounds.data === undefined ? (
+    return outbounds.data === undefined || remove.isPending ? (
       <div className="mt-4 text-sm text-muted">{t("outbounds.loading")}</div>
     ) : (
-      <Navigate to={back} replace />
+      <Navigate to={back} replace state={{ outboundPending: outboundSaved(remove.error) }} />
     )
   }
 
@@ -157,6 +162,7 @@ function HeldOutbound({ outboundId }: { outboundId: number }) {
         </div>
       )}
 
+      {probe.isError && <div role="alert" className="text-sm text-alarm"><RequestProblem error={probe.error} /></div>}
       <OutboundForm
         key={`${held.id}:${revision}`}
         start={draftOf(held)}
@@ -177,7 +183,7 @@ function HeldOutbound({ outboundId }: { outboundId: number }) {
         }}
         onCancel={() => { change.reset(); restart() }}
         onClose={() => close({ outbound: held.name })}
-        onRemove={() => navigate(`/routing/channels/${held.id}/delete`)}
+        removal={(controls) => <OutboundRemove {...controls} remove={remove} held={held} back={back} />}
       />
     </div>
   )
@@ -209,7 +215,13 @@ function Connections({ root, all, checking, onCheck }: { root: Outbound; all: Ou
             {t(!one.compatible ? "outbounds.unsupportedProxy" : one.reached === null ? "outbounds.notChecked" : one.reached ? "outbounds.reached" : "outbounds.unreachable")}
           </span>}
       </div>)}
-      {root.discovery?.fault && <p className="text-sm text-muted">{t("outbounds.helloUnavailable")}</p>}
+      {root.isEnabled && (root.discovery?.fault || root.state?.fault) && (
+        <div role="alert" className="text-sm text-warn">
+          {root.state?.fault && <div>{t("outbounds.checkConnection")}</div>}
+          {root.discovery?.fault && <div>{t("outbounds.helloUnavailable")}</div>}
+          <AdminDetails text={t("outbounds.adminCheck", { id: root.id })} />
+        </div>
+      )}
     </div>
   </Part>
 }

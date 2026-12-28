@@ -43,11 +43,12 @@ public static class ClientInformation
             template?.Mtu is not null ? "template" : "interface",
             template?.Keepalive ?? config.Keepalive,
             template?.Keepalive is not null ? "template" : "interface",
-            InboundName.Of(client.Inbound == ClientInbound.Endpoint ? config.Inbound : client.Inbound),
+            InboundName.Of(InboundAccessPolicy.Legacy(client, config)),
             presets,
             template?.PresetsOnly ?? false,
             template?.ProxyIds ?? [],
-            config.RequireUpdate);
+            config.RequireUpdate,
+            InboundAccessPolicy.Taken(client, config));
     }
 
     public static ClientLimitsInfo Limits(TunnelClient client, ClientTemplate? template, ClientLimitStatus? status)

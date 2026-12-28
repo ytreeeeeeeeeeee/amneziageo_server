@@ -1,20 +1,32 @@
+import { FieldError } from "@/components/FormValidation"
 import { useBalancers } from "@/api/balancers"
+import type { Balancer } from "@/api/balancers"
 import { useOutbounds } from "@/api/outbounds"
+import type { Outbound } from "@/api/outbounds"
 import { useRoutingEntries } from "@/api/routingEntries"
 import type { RouteLink, RoutingEntry } from "@/api/routingEntries"
 import { connectionCaption, connectionRoot } from "@/components/outboundConnections"
 import { LinkLine, Links, Part, Pick } from "@/components/fields"
+import type { LinkItem } from "@/components/fields"
 import { balancerItems, gone, ruleItems } from "@/components/members"
 import { label } from "@/components/styles"
 import { useText } from "@/i18n"
+
+export function RemovalLinks({ caption, items }: { caption: string; items: LinkItem[] }) {
+  const t = useText()
+  return <div className="text-[13px] text-muted in-[.form-bar]:truncate">
+    {`${caption}: `}
+    {items.length > 0 ? <LinkLine items={items} /> : t("clients.dash")}
+  </div>
+}
 
 export function RuleLeave({ clients, inbounds }: { clients: string[]; inbounds: string[] }) {
   const t = useText()
   const { left, off } = gone(useRoutingEntries().data ?? [], clients, inbounds)
 
   return <>
-    {left.length > 0 && <div className="text-[13px] text-muted">{`${t("clients.removeRules")}: `}<LinkLine items={ruleItems(left)} /></div>}
-    {off.length > 0 && <div className="text-[13px] text-muted">{`${t("clients.removeRulesOff")}: `}<LinkLine items={ruleItems(off)} /></div>}
+    {left.length > 0 && <RemovalLinks caption={t("clients.removeRules")} items={ruleItems(left)} />}
+    {off.length > 0 && <RemovalLinks caption={t("clients.removeRulesOff")} items={ruleItems(off)} />}
   </>
 }
 
@@ -60,12 +72,6 @@ export function WayUse({ name, balancers, onBalancers, ruleLinks = [], onRuleLin
     put([...changes.values()])
   }
 
-  function replace(link: RouteLink, value: string) {
-    const action = value.startsWith("out:") ? "out" : value === "direct" || value === "block" ? value : ""
-    const outbound = action === "out" ? value.slice(4) : ""
-    put(ruleLinks.map((one) => one.id === link.id ? { ...one, action, outbound } : one))
-  }
-
   const items = ruleItems(all.map((one) => one.isDefault ? { ...one, name: t("routing.defaultRow") } : one))
   const removals = ruleLinks.filter((one) => !linked(one))
   return <Part title={t("outbounds.partUse")}>
@@ -77,23 +83,9 @@ export function WayUse({ name, balancers, onBalancers, ruleLinks = [], onRuleLin
       {removals.length > 0 && <div className="mt-3 grid gap-2 sm:grid-cols-2">
         {removals.map((one) => {
           const item = items.find((item) => item.key === String(one.id))
-          return <Pick key={one.id} id={`way-rule-${one.id}`}
-            caption={t("routing.newRuleRoute", { name: item?.name ?? String(one.id) })}
-            value={one.action === "out" ? `out:${one.outbound}` : one.action} onChange={(value) => replace(one, value)}>
-            <option value="">{t("rules.pick")}</option>
-            <option value="direct">{t("rules.actionDirect")}</option>
-            <option value="block">{t("rules.actionBlock")}</option>
-            <optgroup label={t("routing.linkedServers")}>
-              {outbounds.filter((way) => way.name !== name && way.kind !== "local").map((way) => (
-                <option key={way.id} value={`out:${way.name}`}>
-                  {connectionRoot(way, outbounds).name} · {connectionCaption(t, way)}
-                </option>
-              ))}
-            </optgroup>
-            <optgroup label={t("routing.balancers")}>
-              {groups.filter((way) => way.name !== name).map((way) => <option key={way.id} value={`out:${way.name}`}>{way.name}</option>)}
-            </optgroup>
-          </Pick>
+          return <RouteReplacement key={one.id} id={`way-rule-${one.id}`}
+            ruleName={item?.name ?? String(one.id)} previous={name} outbounds={outbounds} groups={groups} value={one}
+            onChange={(destination) => put(ruleLinks.map((link) => link.id === one.id ? { ...link, ...destination } : link))} />
         })}
       </div>}
     </div>
@@ -106,13 +98,54 @@ export function WayUse({ name, balancers, onBalancers, ruleLinks = [], onRuleLin
   </Part>
 }
 
+export interface RouteDestination {
+  action: RouteLink["action"]
+  outbound: string
+}
+
+export function RouteReplacement({ id, ruleName, previous, outbounds, groups, value, onChange, disabled }: {
+  id: string
+  ruleName: string
+  previous: string
+  outbounds: Outbound[]
+  groups: Balancer[]
+  value?: RouteDestination
+  onChange: (value: RouteDestination) => void
+  disabled?: boolean
+}) {
+  const t = useText()
+  const selected = value?.action === "out" ? `out:${value.outbound}` : value?.action ?? ""
+
+  function choose(choice: string) {
+    const action = choice.startsWith("out:") ? "out" : choice === "direct" || choice === "block" ? choice : ""
+    onChange({ action, outbound: action === "out" ? choice.slice(4) : "" })
+  }
+
+  return <Pick id={id} caption={t("routing.newRuleRoute", { name: ruleName })} value={selected} onChange={choose} disabled={disabled}
+    note={!selected && <FieldError>{t("routing.replaceNeeded", { name: ruleName })}</FieldError>}>
+    <option value="">{t("rules.pick")}</option>
+    <option value="direct">{t("rules.actionDirect")}</option>
+    <option value="block">{t("rules.actionBlock")}</option>
+    <optgroup label={t("routing.outbounds")}>
+      {outbounds.filter((way) => way.name !== previous && way.kind !== "local").map((way) => (
+        <option key={way.id} value={`out:${way.name}`}>
+          {connectionRoot(way, outbounds).name} · {connectionCaption(t, way)}
+        </option>
+      ))}
+    </optgroup>
+    <optgroup label={t("routing.balancers")}>
+      {groups.filter((way) => way.name !== previous).map((way) => <option key={way.id} value={`out:${way.name}`}>{way.name}</option>)}
+    </optgroup>
+  </Pick>
+}
+
 export function WayHolders({ name }: { name: string }) {
   const t = useText()
   const entries = (useRoutingEntries().data ?? []).filter((one) => one.action === "out" && one.outbound === name)
   const groups = (useBalancers().data ?? []).filter((one) => one.members.includes(name))
 
   return <>
-    {entries.length > 0 && <div className="text-[13px] text-muted">{`${t("routing.table")}: `}<LinkLine items={ruleItems(entries)} /></div>}
-    {groups.length > 0 && <div className="text-[13px] text-muted">{`${t("rules.balancers")}: `}<LinkLine items={balancerItems(groups)} /></div>}
+    {entries.length > 0 && <RemovalLinks caption={t("routing.table")} items={ruleItems(entries)} />}
+    {groups.length > 0 && <RemovalLinks caption={t("rules.balancers")} items={balancerItems(groups)} />}
   </>
 }

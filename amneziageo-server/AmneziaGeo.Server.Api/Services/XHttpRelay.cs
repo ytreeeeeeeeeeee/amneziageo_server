@@ -9,6 +9,8 @@ namespace AmneziaGeo.Server.Api.Services;
 /// </summary>
 public static class XHttpRelay
 {
+    private const int BodyLimit = 32 * 1024;
+
     private static readonly HttpClient Client = new(new SocketsHttpHandler
     {
         UseProxy = false,
@@ -34,7 +36,7 @@ public static class XHttpRelay
         }
 
         if ((method == "GET" && (context.Request.ContentLength is > 0 || context.Request.Headers.ContainsKey("Transfer-Encoding")))
-            || context.Request.ContentLength is > 32768 || (method == "POST" && context.Request.Headers.ContainsKey("X-WG-Data"))
+            || context.Request.ContentLength is > BodyLimit || (method == "POST" && context.Request.Headers.ContainsKey("X-WG-Data"))
             || context.Request.Headers.ContainsKey("Upgrade"))
         {
             context.Response.StatusCode = StatusCodes.Status404NotFound;
@@ -73,13 +75,16 @@ public static class XHttpRelay
         {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
             deadline.CancelAfter(TimeSpan.FromSeconds(5));
-            var body = new byte[32769];
+            const int limit = BodyLimit + 1;
+            var body = ArrayPool<byte>.Shared.Rent(limit);
             var length = 0;
+            var handed = false;
             try
             {
-                while (length < body.Length)
+                while (length < limit)
                 {
-                    var read = await context.Request.Body.ReadAsync(body.AsMemory(length), deadline.Token).ConfigureAwait(false);
+                    var room = body.AsMemory(length, limit - length);
+                    var read = await context.Request.Body.ReadAsync(room, deadline.Token).ConfigureAwait(false);
                     if (read == 0)
                     {
                         break;
@@ -87,6 +92,15 @@ public static class XHttpRelay
 
                     length += read;
                 }
+
+                if (length > BodyLimit)
+                {
+                    context.Response.StatusCode = StatusCodes.Status404NotFound;
+                    return;
+                }
+
+                request.Content = new PooledBody(body, length);
+                handed = true;
             }
             catch (Exception ex) when (ex is OperationCanceledException or IOException)
             {
@@ -95,14 +109,13 @@ public static class XHttpRelay
                 context.Response.StatusCode = StatusCodes.Status404NotFound;
                 return;
             }
-
-            if (length > 32768)
+            finally
             {
-                context.Response.StatusCode = StatusCodes.Status404NotFound;
-                return;
+                if (!handed)
+                {
+                    ArrayPool<byte>.Shared.Return(body, clearArray: true);
+                }
             }
-
-            request.Content = new ByteArrayContent(body, 0, length);
         }
 
         foreach (var header in context.Request.Headers.Where(header => !excluded.Contains(header.Key)
@@ -185,6 +198,28 @@ public static class XHttpRelay
             else
             {
                 context.Response.StatusCode = StatusCodes.Status404NotFound;
+            }
+        }
+    }
+
+    private sealed class PooledBody : ByteArrayContent
+    {
+        private byte[]? _buffer;
+
+        /// <summary>
+        /// ctor
+        /// </summary>
+        public PooledBody(byte[] buffer, int length) : base(buffer, 0, length)
+        {
+            _buffer = buffer;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            base.Dispose(disposing);
+            if (disposing && Interlocked.Exchange(ref _buffer, null) is { } buffer)
+            {
+                ArrayPool<byte>.Shared.Return(buffer, clearArray: true);
             }
         }
     }

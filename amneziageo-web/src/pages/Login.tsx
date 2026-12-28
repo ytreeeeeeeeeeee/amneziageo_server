@@ -1,6 +1,7 @@
+import { RequestProblem } from "@/components/RequestProblem"
 import { useState } from "react"
 import type { FormEvent } from "react"
-import { Navigate } from "react-router-dom"
+import { Navigate, useLocation } from "react-router-dom"
 import { complaint, signIn } from "@/api/auth"
 import { useHealth } from "@/api/health"
 import { LanguagePicker } from "@/components/LanguagePicker"
@@ -15,9 +16,10 @@ export function Login() {
   const dispatch = useAppDispatch()
   const status = useAppSelector((s) => s.auth.status)
   const health = useHealth()
+  const location = useLocation()
   const [user, setUser] = useState("")
   const [password, setPassword] = useState("")
-  const [error, setError] = useState<TextKey | null>(null)
+  const [error, setError] = useState<TextKey | null>(location.state?.passwordExpired ? "password.expired" : null)
   const [busy, setBusy] = useState(false)
 
   if (status === "active") {
@@ -25,7 +27,7 @@ export function Login() {
   }
 
   if (status === "must-change") {
-    return <Navigate to="/password" replace />
+    return <Navigate to="/password" state={{ temporaryLogin: true }} replace />
   }
 
   async function submit(event: FormEvent) {
@@ -78,7 +80,7 @@ export function Login() {
           />
 
           {error && (
-            <div className="mt-4 rounded bg-alarm-soft px-3 py-2 text-sm text-alarm">{t(error)}</div>
+            <div className="mt-4 rounded bg-alarm-soft px-3 py-2 text-sm text-alarm"><RequestProblem word={error} /></div>
           )}
 
           <button

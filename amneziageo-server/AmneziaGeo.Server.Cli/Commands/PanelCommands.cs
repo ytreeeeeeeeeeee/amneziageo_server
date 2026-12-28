@@ -95,6 +95,21 @@ public static class PanelCommands
             return Refuse(refusal);
         }
 
+        if (args.Value("channel")?.Trim().ToLowerInvariant() is { } channel)
+        {
+            if (draft == held)
+            {
+                return await UpdateCommands.ChannelAsync(context, channel, ct).ConfigureAwait(false);
+            }
+
+            if (PanelEdit.ChannelOf(channel) is not { } prereleases)
+            {
+                return Refuse("set the release channel separately with update channel stable|beta|test");
+            }
+
+            draft = draft with { Prereleases = prereleases };
+        }
+
         if (draft == held)
         {
             return Refuse("name what to change: --port, --path, --listen, --domains, --certificate, --opened or --channel");
@@ -179,16 +194,6 @@ public static class PanelCommands
             }
 
             draft = draft with { Opened = open };
-        }
-
-        if (args.Value("channel") is { } channel)
-        {
-            if (PanelEdit.ChannelOf(channel) is not { } prereleases)
-            {
-                return (null, $"--channel takes {PanelEdit.Stable} or {PanelEdit.Test}");
-            }
-
-            draft = draft with { Prereleases = prereleases };
         }
 
         return (draft, string.Empty);

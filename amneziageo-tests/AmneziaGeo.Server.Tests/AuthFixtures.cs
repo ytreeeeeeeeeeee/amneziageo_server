@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using AmneziaGeo.Server.Api.Dns;
 using AmneziaGeo.Server.Api.Subscriptions;
+using AmneziaGeo.Server.Subscriptions;
 using AmneziaGeo.Server.Auth;
 using AmneziaGeo.Server.Dal;
 using AmneziaGeo.Server.Geo.Files;
@@ -90,6 +91,7 @@ public sealed class Bench : IDisposable
         services.AddSingleton<DnsState>();
         services.AddSingleton<DnsHolders>();
         services.AddScoped<SubscriptionFeed>();
+        services.AddScoped<ISubscriptionSource>(provider => provider.GetRequiredService<SubscriptionFeed>());
         services.AddSingleton(new SubscriptionPage(PagePath));
 
         configure?.Invoke(services);

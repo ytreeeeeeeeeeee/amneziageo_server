@@ -1,5 +1,6 @@
 import { Link } from "react-router-dom"
 import { useQuery } from "@tanstack/react-query"
+import { useEmbedded } from "@/api/components"
 import { useClientConfig } from "@/api/clients"
 import type { Miss } from "@/api/clients"
 import { scopes } from "@/api/scopes"
@@ -36,6 +37,7 @@ export function ClientConfig({ id, editable }: { id: number; editable: boolean }
   const t = useText()
   const language = useLanguage()
   const user = useAppSelector((s) => s.auth.user)
+  const localSubscriptions = useEmbedded()("subscriptions")
   const config = useClientConfig(id)
   const words: Record<Kind, string> = {
     subscription: config.data?.subscription ?? "",
@@ -59,7 +61,7 @@ export function ClientConfig({ id, editable }: { id: number; editable: boolean }
   const carried = config.data?.subscriptionFault ?? ""
   const asked = config.data?.panelFault ?? ""
   const fix = holds(user, scopes.manageAccess) ? "/settings/certificates" : null
-  const offered = kinds.filter((one) => words[one.kind].length > 0 || (one.kind === "subscription" && miss !== ""))
+  const offered = kinds.filter((one) => words[one.kind].length > 0 || (one.kind === "subscription" && localSubscriptions && miss !== ""))
 
   function missing(kind: Kind): Missing | null {
     if (kind !== "subscription" || miss === "" || words.subscription.length > 0) {
@@ -67,7 +69,7 @@ export function ClientConfig({ id, editable }: { id: number; editable: boolean }
     }
 
     if (miss === "off") {
-      return { says: t(misses[miss]), to: holds(user, scopes.manageAccess) ? "/settings/subscriptions" : null }
+      return { says: t(misses[miss]), to: localSubscriptions && holds(user, scopes.manageAccess) ? "/subscriptions" : null }
     }
 
     return { says: t(misses[miss]), to: miss === "no-id" && editable ? `/clients/${id}/settings` : null }
@@ -88,7 +90,7 @@ export function ClientConfig({ id, editable }: { id: number; editable: boolean }
   }
 
   function why(code: string, detail: string): string {
-    return certificateWhy(code, detail, t, language) ?? code
+    return certificateWhy(code, detail, t, language) ?? t("services.certificateUntrusted")
   }
 
   function note(kind: Kind) {

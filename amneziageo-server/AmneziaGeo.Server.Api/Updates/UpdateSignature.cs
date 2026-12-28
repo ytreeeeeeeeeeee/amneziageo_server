@@ -17,6 +17,28 @@ public static class UpdateSignature
         -----END PUBLIC KEY-----
         """;
 
+    public const string TestPublic = """
+        -----BEGIN PUBLIC KEY-----
+        MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEA7I5O/67U0PQGZCVi8ATB
+        /TN57w8uGM22xdfoM2UI5t7kG/Emnws7htTPKEvxHZ0mXlblwA6dfVMeqEy4y4xF
+        4DMtlykBzMbbcq8tJED+bkisfuiAXB3udP7O3uUbrETrYNf8lBgWXOxtNhvdztNd
+        gMLIcAJ0l3nReXQqIUlkXcUsihx7VZHBJuYDhTdVK+CdWnfl1YnPISxx5X6nsYXi
+        SOInJSyhPVD/z1WM2v2hN8Gk/QdpvD/FEEMnMiDyJ5AnIPE6HblIGbd6pIAboBmE
+        eOxepGNbphFTy+Djd+7S/Ib4sEY8+W4RoIf0/88gpazjldQ1WNipZqxlC6I6RI3r
+        XajIt0UvxfSTPQ6bmX+VxuYOI5AH6zNPAyrnNWh1I8b06F0eC01bSxpQoVJHd4lf
+        czIoUgct9VsNAGGf2NpXXEg/cUT9o+32NYFeKbdfe+KASxSQ/Mj5oAULnXWnqfzS
+        pgBeijBtL1sjllpWG1cH1Wk+1cvgmzrQNmxAExmnfMsVAgMBAAE=
+        -----END PUBLIC KEY-----
+        """;
+
+    public static bool HoldsTest(byte[] data, byte[] signature, string key)
+    {
+        using var rsa = RSA.Create();
+        rsa.ImportFromPem(key);
+
+        return rsa.VerifyData(data, signature, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+    }
+
     /// <summary>
     /// The largest signature the panel reads, in bytes.
     /// </summary>

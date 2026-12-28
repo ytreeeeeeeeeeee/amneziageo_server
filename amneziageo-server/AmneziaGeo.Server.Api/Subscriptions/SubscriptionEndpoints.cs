@@ -1,4 +1,5 @@
 using AmneziaGeo.Server.Api.Auth;
+using AmneziaGeo.Server.Api.Status;
 using AmneziaGeo.Server.Api.Firewall;
 using AmneziaGeo.Server.Api.Web;
 using AmneziaGeo.Server.Auth;
@@ -20,9 +21,12 @@ public static class SubscriptionEndpoints
     {
         ArgumentNullException.ThrowIfNull(routes);
 
-        var group = routes.MapGroup("/api/subscription").RequireScope(Scopes.ManageAccess);
+        var group = routes.MapGroup("/api/subscription").RequireScope(Scopes.ManageAccess).Recheck(ServiceChanges.Subscriptions);
         group.MapGet("/", ReadAsync);
-        group.MapPut("/", SaveAsync);
+        group.MapPut("/", (SubscriptionRequest request, [AsParameters] SaveContext context) =>
+            SaveAsync(context, request, request.IsEnabled)).NotifyPeers("subscriptions");
+        group.MapPut("/enabled/{enabled:bool}", (bool enabled, [AsParameters] SaveContext context) =>
+            SaveAsync(context, null, enabled)).NotifyPeers("subscriptions");
         group.MapPost("/open", OpenAsync);
 
         return routes;
@@ -39,53 +43,66 @@ public static class SubscriptionEndpoints
         return Results.Ok(SubscriptionAnswers.Settings(settings, state.Fault, options));
     }
 
+    private sealed record SaveContext(
+        HttpContext Http,
+        SubscriptionStore Store,
+        ConfigStore Configs,
+        SubscriptionServer Server,
+        SubscriptionState State,
+        PanelSettings Panel,
+        WebOptions Options,
+        FirewallApplier Firewall,
+        ILoggerFactory Loggers,
+        CancellationToken Cancellation);
+
     private static async Task<IResult> SaveAsync(
-        HttpContext context,
-        SubscriptionRequest request,
-        SubscriptionStore store,
-        ConfigStore configs,
-        SubscriptionServer server,
-        SubscriptionState state,
-        PanelSettings panel,
-        WebOptions options,
-        FirewallApplier firewall,
-        ILoggerFactory loggers,
-        CancellationToken ct)
+        SaveContext input,
+        SubscriptionRequest? request,
+        bool enabled)
     {
-        var draft = SubscriptionAnswers.Draft(request, await store.ReadAsync(ct).ConfigureAwait(false));
-        var logger = loggers.CreateLogger(typeof(SubscriptionEndpoints));
-        var fault = SubscriptionRules.Check(draft, panel)
-            ?? CertificateFiles.Check(draft.Certificate, draft.CertificateKey, logger);
-        if (fault is not null)
+        var held = await input.Store.ReadAsync(input.Cancellation).ConfigureAwait(false);
+        var draft = request is null ? held with { IsEnabled = enabled } : SubscriptionAnswers.Draft(request, held);
+        if (request is not null || enabled)
         {
-            return Refuse(fault.Code, fault.Message);
+            var logger = input.Loggers.CreateLogger(typeof(SubscriptionEndpoints));
+            var fault = SubscriptionRules.Check(draft, input.Panel)
+                ?? CertificateFiles.Check(draft.Certificate, draft.CertificateKey, logger);
+            if (fault is not null)
+            {
+                return Refuse(fault.Code, fault.Message);
+            }
+
+            var port = draft.Separate ? draft.Port : default(int?);
+            if (draft.IsEnabled && await input.Configs.SocketUnderAsync(port, draft.Path, input.Cancellation).ConfigureAwait(false) is { } socket)
+            {
+                var socketPath = ConfigServices.WebSocketPath(socket);
+                var socketPort = ConfigServices.Port(socket);
+                var message = $"the websocket of {socket.Name} comes under '/{socketPath}' on TCP port {socketPort}";
+                return Refuse("subscription-path-taken", message);
+            }
+
+            var db = input.Http.RequestServices.GetRequiredService<AppDbContext>();
+            var proxies = new TransportProxyStore(db);
+            if (await proxies.UnderAsync(port, draft.Path, null, input.Cancellation).ConfigureAwait(false) is { } proxy)
+            {
+                var message = "the path is used by proxy " + proxy.Name;
+                return Refuse("subscription-path-taken", message);
+            }
         }
 
-        if (draft.IsEnabled
-            && await configs.SocketUnderAsync(draft.Separate ? draft.Port : null, draft.Path, ct).ConfigureAwait(false) is { } socket)
-        {
-            return Refuse(
-                "subscription-path-taken",
-                $"the websocket of {socket.Name} comes under '/{ConfigServices.WebSocketPath(socket)}' on TCP port {ConfigServices.Port(socket)}");
-        }
-
-        if (await new TransportProxyStore(context.RequestServices.GetRequiredService<AppDbContext>()).UnderAsync(draft.Separate ? draft.Port : null, draft.Path, null, ct).ConfigureAwait(false) is { } proxy)
-        {
-            return Results.Json(new Failure("subscription-path-taken", "the path is used by proxy " + proxy.Name), statusCode: StatusCodes.Status400BadRequest);
-        }
-
-        var refused = await server.ApplyAsync(draft, ct).ConfigureAwait(false);
+        var refused = await input.Server.ApplyAsync(draft, input.Cancellation).ConfigureAwait(false);
         if (refused.Length > 0)
         {
             return Refuse(refused, $"the host did not serve the subscriptions on port {draft.Port}");
         }
 
-        var previous = request.Keep == true ? await firewall.PlanAsync(ct).ConfigureAwait(false) : null;
-        var saved = await store.SaveAsync(draft, ct).ConfigureAwait(false);
-        await context.RequestServices.GetRequiredService<AmneziaGeo.Server.Api.Services.ServiceServer>().SettleAsync(ct).ConfigureAwait(false);
-        await firewall.SettleAsync(previous, ct).ConfigureAwait(false);
+        var previous = request?.Keep == true ? await input.Firewall.PlanAsync(input.Cancellation).ConfigureAwait(false) : null;
+        var saved = await input.Store.SaveAsync(draft, input.Cancellation).ConfigureAwait(false);
+        await input.Http.RequestServices.GetRequiredService<AmneziaGeo.Server.Api.Services.ServiceServer>().SettleAsync(input.Cancellation).ConfigureAwait(false);
+        await input.Firewall.SettleAsync(previous, input.Cancellation).ConfigureAwait(false);
 
-        return Results.Ok(SubscriptionAnswers.Settings(saved, state.Fault, options));
+        var answer = SubscriptionAnswers.Settings(saved, input.State.Fault, input.Options);
+        return Results.Ok(answer);
     }
 
     // Holds the port of the subscriptions open in the firewall of the host at once, answering as a save does.

@@ -6,6 +6,7 @@ obj/
 *.user
 *.DotSettings.user
 TestResults/
+__pycache__/
 
 node_modules/
 dist/

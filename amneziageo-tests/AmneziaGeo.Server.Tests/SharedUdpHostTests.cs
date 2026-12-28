@@ -32,6 +32,16 @@ public sealed class SharedUdpHostTests
                 Assert.Equal(client, first.Resolve(relay));
                 Assert.Equal(relay, first.KernelEndpoint(config.Name, client));
                 Assert.Equal(relay, first.KernelEndpoint(config.Name, relay));
+                var fronts = Fronts(first);
+                var front = fronts[config.ListenPort];
+                var expiredAt = Environment.TickCount64 + 300_001;
+                front.Sweep(expiredAt);
+                var flow = front.Client(relay);
+                var known = first.Resolve(relay, config.Name);
+                var foreign = first.Resolve(relay, "other");
+                Assert.Null(flow);
+                Assert.Equal(client, known);
+                Assert.Null(foreign);
             }
 
             var file = Path.Combine(directory, "peers.json");
@@ -43,7 +53,9 @@ public sealed class SharedUdpHostTests
 
             await using var second = new SharedUdpHost(new UdpPorts(), new Ledger(), kernel, NullLogger<SharedUdpHost>.Instance, directory);
             await second.PrepareAsync([config], new HashSet<int> { config.ListenPort }, default).ConfigureAwait(false);
-            Assert.Equal(client, second.Resolve(kernel.Find(config.Name)!.Peers[0].Endpoint!));
+            var restored = kernel.Find(config.Name)!.Peers[0].Endpoint!;
+            var publicEndpoint = second.Resolve(restored, config.Name);
+            Assert.Equal(client, publicEndpoint);
         }
         finally
         {
@@ -52,6 +64,67 @@ public sealed class SharedUdpHostTests
                 Directory.Delete(directory, true);
             }
         }
+    }
+
+    [Fact]
+    public void RetiredRelayPortsCannotBeReusedWhileTheInterfaceHoldsThem()
+    {
+        var time = new RelayTime();
+        var relays = new SharedUdpRelays(time);
+        var relay = new IPEndPoint(IPAddress.Loopback, 41025);
+        var oldAddress = IPAddress.Parse("2001:db8::7");
+        var oldPeer = new IPEndPoint(oldAddress, 42025);
+        var nextAddress = IPAddress.Parse("203.0.113.8");
+        var nextPeer = new IPEndPoint(nextAddress, 42025);
+        var first = relays.Reserve("vpn:awg1", relay, oldPeer);
+        Assert.True(first);
+
+        relays.Retire(relay);
+        time.Now += TimeSpan.FromMinutes(1);
+        relays.Prune(_ => null);
+        var whileUnknown = relays.Client(relay, "vpn:awg1");
+        Assert.Equal(oldPeer, whileUnknown);
+        relays.Prune(_ => [relay]);
+        var whileHeld = relays.Client(relay, "vpn:awg1");
+        var foreign = relays.Client(relay, "vpn:awg2");
+        var reused = relays.Reserve("vpn:awg1", relay, nextPeer);
+        var reserved = relays.Reserve("vpn:awg2", relay, nextPeer);
+        Assert.Equal(oldPeer, whileHeld);
+        Assert.Null(foreign);
+        Assert.False(reused);
+        Assert.False(reserved);
+
+        relays.Prune(_ => []);
+        var next = relays.Reserve("vpn:awg2", relay, nextPeer);
+        var former = relays.Client(relay, "vpn:awg1");
+        var current = relays.Client(relay, "vpn:awg2");
+        Assert.True(next);
+        Assert.Null(former);
+        Assert.Equal(nextPeer, current);
+    }
+
+    [Fact]
+    public async Task RemovingABackendForgetsItsRelayAddress()
+    {
+        await using var front = new UdpFront(0, NullLogger<UdpFront>.Instance);
+        var port = Free();
+        var backend = new UdpBackend("proxy", port);
+        var address = IPAddress.Parse("2001:db8::7");
+        var client = new IPEndPoint(address, 41234);
+        front.Configure([backend]);
+        var relay = front.Relay(backend.Id, client);
+        var resolved = front.Client(relay);
+        Assert.Equal(client, resolved);
+
+        front.Configure([]);
+        resolved = front.Client(relay);
+        Assert.Null(resolved);
+
+        front.Configure([backend]);
+        var nextClient = new IPEndPoint(IPAddress.Loopback, 41235);
+        var nextRelay = front.Relay(backend.Id, nextClient);
+        resolved = front.Client(nextRelay);
+        Assert.Equal(nextClient, resolved);
     }
 
     [Fact]
@@ -170,7 +243,7 @@ public sealed class SharedUdpHostTests
         await using var host = new SharedUdpHost(new UdpPorts(), new Ledger(), kernel, NullLogger<SharedUdpHost>.Instance);
         var quic = new HashSet<int> { config.ListenPort };
         await host.PrepareAsync([config], quic, default).ConfigureAwait(false);
-        var fronts = (Dictionary<int, UdpFront>)typeof(SharedUdpHost).GetField("_fronts", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(host)!;
+        var fronts = Fronts(host);
         var failed = fronts[config.ListenPort];
         var socket = (Socket)typeof(UdpFront).GetField("_socket", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(failed)!;
         socket.Dispose();
@@ -245,6 +318,19 @@ public sealed class SharedUdpHostTests
         existing.ServerName = draft.ServerName;
         await store.SaveAsync(saved.Id, existing, default).ConfigureAwait(false);
         Assert.NotNull(await new ProxyRules(bench.Db, catalog).QuicConflictAsync(draft, 0, default).ConfigureAwait(false));
+    }
+
+    private static Dictionary<int, UdpFront> Fronts(SharedUdpHost host)
+    {
+        var field = typeof(SharedUdpHost).GetField("_fronts", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        return (Dictionary<int, UdpFront>)field.GetValue(host)!;
+    }
+
+    private sealed class RelayTime : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = DateTimeOffset.UnixEpoch;
+
+        public override DateTimeOffset GetUtcNow() => Now;
     }
 
     private static int Free()

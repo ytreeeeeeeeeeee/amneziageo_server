@@ -1,5 +1,6 @@
+import { FieldError } from "@/components/FormValidation"
 import { useState } from "react"
-import type { KeyboardEvent, ReactNode } from "react"
+import type { KeyboardEvent, ReactNode, Ref } from "react"
 import { Link } from "react-router-dom"
 import { card, field, label, note as noteText } from "@/components/styles"
 import { parts } from "@/format"
@@ -15,13 +16,19 @@ export function Part({ title, children }: { title: ReactNode; children: ReactNod
 }
 
 // A value shown the way a field is, not to be changed.
-export function Shown({ id, caption, value, wide = false }: { id: string; caption: string; value: string; wide?: boolean }) {
+export function Shown({ id, caption, value, wide = false, disabled = false }: {
+  id: string
+  caption: string
+  value: string
+  wide?: boolean
+  disabled?: boolean
+}) {
   return (
     <div className={wide ? "sm:col-span-2" : ""}>
       <label className={label} htmlFor={id}>
         {caption}
       </label>
-      <input id={id} value={value} readOnly className={`mt-1 ${field}`} />
+      <input id={id} value={value} readOnly disabled={disabled} className={`mt-1 ${field}`} />
     </div>
   )
 }
@@ -38,6 +45,8 @@ export function Box({ caption, children }: { caption: string; children: ReactNod
 export function Line({
   id,
   caption,
+  captionAction,
+  password = false,
   value,
   onChange,
   wide = false,
@@ -50,6 +59,8 @@ export function Line({
 }: {
   id: string
   caption: ReactNode
+  captionAction?: ReactNode
+  password?: boolean
   value: string
   onChange: (value: string) => void
   wide?: boolean
@@ -62,6 +73,10 @@ export function Line({
 }) {
   const input = (
     <input
+      type={password ? "password" : "text"}
+      autoComplete={password ? "new-password" : undefined}
+      aria-invalid={fault.length > 0 || undefined}
+      aria-describedby={fault.length > 0 ? `${id}-error` : undefined}
       id={id}
       value={value}
       placeholder={placeholder}
@@ -74,9 +89,12 @@ export function Line({
 
   return (
     <div className={wide ? "sm:col-span-2" : ""}>
-      <label className={label} htmlFor={id}>
-        {caption}
-      </label>
+      {captionAction ? (
+        <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
+          <label className={label} htmlFor={id}>{caption}</label>
+          {captionAction}
+        </div>
+      ) : <label className={label} htmlFor={id}>{caption}</label>}
       {after === undefined ? (
         input
       ) : (
@@ -86,7 +104,7 @@ export function Line({
         </div>
       )}
       {preview.length > 0 && <div className={noteText}>{preview}</div>}
-      {fault.length > 0 && <div className="mt-1 text-xs text-alarm">{fault}</div>}
+      {fault.length > 0 && <FieldError id={`${id}-error`}>{fault}</FieldError>}
     </div>
   )
 }
@@ -243,6 +261,7 @@ export function Hinted({ caption, text }: { caption: string; text: string }) {
 export function Pick({
   id,
   caption,
+  action,
   value,
   onChange,
   children,
@@ -252,6 +271,7 @@ export function Pick({
 }: {
   id: string
   caption: ReactNode
+  action?: ReactNode
   value: string
   onChange: (value: string) => void
   children: ReactNode
@@ -261,9 +281,18 @@ export function Pick({
 }) {
   return (
     <div className={wide ? "sm:col-span-2" : ""}>
-      <label className={label} htmlFor={id}>
-        {caption}
-      </label>
+      {action ? (
+        <div className="flex flex-wrap items-center justify-between gap-x-2">
+          <label className={label} htmlFor={id}>
+            {caption}
+          </label>
+          {action}
+        </div>
+      ) : (
+        <label className={label} htmlFor={id}>
+          {caption}
+        </label>
+      )}
       <select
         id={id}
         value={value}
@@ -301,6 +330,8 @@ export function Count({
         {caption}
       </label>
       <input
+        aria-invalid={fault.length > 0 || undefined}
+        aria-describedby={fault.length > 0 ? `${id}-error` : undefined}
         id={id}
         type="number"
         value={unset.length > 0 && value === 0 ? "" : value}
@@ -308,7 +339,7 @@ export function Count({
         onChange={(e) => onChange(Number(e.target.value))}
         className={`mt-1 ${field}`}
       />
-      {fault.length > 0 && <div className="mt-1 text-xs text-alarm">{fault}</div>}
+      {fault.length > 0 && <FieldError id={`${id}-error`}>{fault}</FieldError>}
       {fault.length === 0 && note}
     </div>
   )
@@ -318,18 +349,21 @@ export function Flag({
   id,
   caption,
   value,
+  disabled = false,
   onChange,
 }: {
   id: string
   caption: ReactNode
   value: boolean
+  disabled?: boolean
   onChange: (value: boolean) => void
 }) {
   return (
-    <label className="flex items-center gap-2 text-sm text-muted" htmlFor={id}>
+    <label className="flex items-center gap-2 text-sm text-muted has-disabled:opacity-50" htmlFor={id}>
       <input
         id={id}
         type="checkbox"
+        disabled={disabled}
         checked={value}
         onChange={(e) => onChange(e.target.checked)}
         className="size-4 accent-brand"
@@ -377,11 +411,13 @@ export function Switch({
 }
 
 export function Knob({
+  id,
   value,
   onChange,
   title,
   disabled = false,
 }: {
+  id?: string
   value: boolean
   onChange: (value: boolean) => void
   title: string
@@ -389,6 +425,7 @@ export function Knob({
 }) {
   return (
     <button
+      id={id}
       type="button"
       role="switch"
       aria-checked={value}
@@ -688,10 +725,14 @@ export function LinkLine({ items }: { items: LinkItem[] }) {
 
 // The search field over a list.
 export function Find({
+  placeholder,
+  inputRef,
   value,
   onChange,
   className = "",
 }: {
+  placeholder?: string
+  inputRef?: Ref<HTMLInputElement>
   value: string
   onChange: (value: string) => void
   className?: string
@@ -715,8 +756,9 @@ export function Find({
       <input
         type="search"
         value={value}
-        placeholder={t("action.search")}
-        aria-label={t("action.search")}
+        ref={inputRef}
+        placeholder={placeholder ?? t("action.search")}
+        aria-label={placeholder ?? t("action.search")}
         onChange={(e) => onChange(e.target.value)}
         className="w-full rounded-lg border border-line-input bg-input py-2.25 pr-3 pl-9 text-sm text-ink outline-none focus:border-brand"
       />

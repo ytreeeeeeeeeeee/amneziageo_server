@@ -1,0 +1,131 @@
+:root {
+  color-scheme: light dark;
+  --canvas: #f5f7fb;
+  --surface: #fff;
+  --ink: #17233c;
+  --muted: #4a5870;
+  --border: #bac6d8;
+  --brand: #2453bb;
+  --brand-ink: #fff;
+  --error: #a12632;
+  font: 16px/1.5 system-ui, sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --canvas: #101725;
+    --surface: #172234;
+    --ink: #e7eefb;
+    --muted: #bac7df;
+    --border: #52617b;
+    --brand: #97b6ff;
+    --brand-ink: #102143;
+    --error: #ffa9af;
+  }
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none; }
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  padding: clamp(16px, 6vw, 56px) 16px;
+  background: var(--canvas);
+  color: var(--ink);
+}
+
+main {
+  width: min(100%, 38rem);
+  margin: 0 auto;
+  padding: clamp(16px, 5vw, 32px);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--surface);
+}
+
+.product {
+  margin: 0;
+  color: var(--muted);
+  font-size: .875rem;
+  font-weight: 600;
+}
+
+h1 {
+  margin: 4px 0 24px;
+  font-size: clamp(1.375rem, 5vw, 1.75rem);
+  line-height: 1.2;
+}
+
+label {
+  display: block;
+  margin-bottom: 6px;
+  font-weight: 600;
+}
+
+input,
+textarea {
+  min-width: 0;
+  width: 100%;
+  min-height: 44px;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+}
+
+textarea {
+  display: block;
+  resize: vertical;
+  overflow-wrap: anywhere;
+}
+
+#challenge { font-family: ui-monospace, monospace; font-size: .875rem; }
+
+.field,
+.actions { display: flex; gap: 8px; }
+
+.actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  margin-top: 16px;
+}
+
+.hint {
+  margin: 6px 0 16px;
+  color: var(--muted);
+  font-size: .875rem;
+}
+
+button {
+  min-height: 44px;
+  padding: 8px 14px;
+  border: 1px solid var(--brand);
+  border-radius: 8px;
+  background: var(--brand);
+  color: var(--brand-ink);
+  font: inherit;
+  font-size: .9375rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+button.secondary {
+  border-color: var(--border);
+  background: var(--surface);
+  color: var(--ink);
+}
+
+button:disabled { opacity: .56; cursor: default; }
+:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+
+#status {
+  color: var(--muted);
+  margin: 12px 0 0;
+  font-size: .875rem;
+}
+
+#status:empty { display: none; }
+#status[data-error] { color: var(--error); }

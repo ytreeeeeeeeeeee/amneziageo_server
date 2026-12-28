@@ -91,6 +91,21 @@ public sealed class ClientSignals
         await Task.WhenAll(due).ConfigureAwait(false);
     }
 
+    internal async ValueTask SendRoutingAsync(ServerConfig endpoint, TunnelClient client, CancellationToken ct)
+    {
+        if (!_connected(endpoint, client))
+        {
+            return;
+        }
+
+        var outcome = await _signal.SendRoutingAsync(endpoint, client, ct).ConfigureAwait(false);
+        if (!outcome.IsTaken)
+        {
+            _logger.LogDebug("routing notification for {Client} on {Endpoint} was not received: {Reason}",
+                client.Name, endpoint.Name, outcome.Error);
+        }
+    }
+
     private async Task SendOneAsync(ServerConfig endpoint, TunnelClient client, CancellationToken ct)
     {
         var outcome = await _signal.SendAsync(endpoint, client, ct).ConfigureAwait(false);

@@ -102,7 +102,7 @@ public sealed class NameDesk
         var told = false;
         foreach (var rule in Match(plan, name))
         {
-            if (_sets.Add(rule, address, plan.Dns.NameLifetime))
+            if (_sets.Add(rule, address, plan.Dns.NameLifetime, observed: true))
             {
                 Interlocked.Increment(ref _learned);
                 told = true;

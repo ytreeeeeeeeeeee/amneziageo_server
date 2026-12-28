@@ -1,16 +1,19 @@
+import { RequestProblem } from "@/components/RequestProblem"
 import { kindKey } from "@/components/routeKind"
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom"
-import { complaint } from "@/api/auth"
 import { useFailure } from "@/api/failure"
 import { useMoveOutbound, useOutbounds } from "@/api/outbounds"
 import type { Outbound } from "@/api/outbounds"
 import { useRoutingEntries } from "@/api/routingEntries"
 import { scopes } from "@/api/scopes"
+import { FederationPeers } from "@/components/FederationPeers"
 import { Find } from "@/components/fields"
 import { Move } from "@/components/Move"
 import { RoutingSettings, RoutingToolbar } from "@/components/RoutingEditor"
+import { LinkedServerActions } from "@/components/ServerEntry"
+import { useMayPair } from "@/components/useServerEntry"
 import { Rows } from "@/components/Rows"
-import { alarmLine, card } from "@/components/styles"
+import { alarmLine, card, secondary } from "@/components/styles"
 import { bytes } from "@/format"
 import { useLanguage, useText } from "@/i18n"
 import { ChannelState } from "@/components/RouteStates"
@@ -30,9 +33,9 @@ export function Directions() {
   const rules = useRoutingEntries().data ?? []
   const move = useMoveOutbound()
   const registered = outbounds.data ?? []
-  const all = registered.filter((one) => one.parentId == null)
-  const movable = all.filter((one) => one.kind !== "local")
+  const all = registered.filter((one) => one.parentId == null && one.kind !== "local")
   const may = holds(user, scopes.manageRouting)
+  const mayPair = useMayPair()
   const find = params.get("find") ?? ""
   const shown = all.filter((one) => (one.name + " " + addressOf(one)).toLowerCase().includes(find.trim().toLowerCase()))
 
@@ -49,18 +52,22 @@ export function Directions() {
 
   return (
     <>
-      <RoutingToolbar onAdd={may && outbounds.isSuccess ? () => navigate("/routing/channels/new") : undefined}>
+      <RoutingToolbar actions={<>
+        {may && outbounds.isSuccess && <Link className={secondary} to="/routing/channels/new?kind=interface">{t("outbounds.kindInterface")}</Link>}
+        <LinkedServerActions role="amnezia" mayPair={mayPair} mayImport={mayPair || (may && outbounds.isSuccess)} />
+      </>}>
         <Find value={find} onChange={filter} className="min-w-0 flex-[1_1_12rem] sm:max-w-72" />
       </RoutingToolbar>
+      <FederationPeers find={find} manage={mayPair} />
       {outboundPending && <div role="status" className={alarmLine}>{t("outbounds.savedPending")}</div>}
+      <h2 className="mt-4 mb-2 font-semibold">{t("routing.outbounds")}</h2>
       <div className={card}>
-        {failed !== null && <div className={alarmLine}>{t(complaint(failed))}</div>}
+        {failed !== null && <div className={alarmLine}><RequestProblem error={failed} /></div>}
         {outbounds.isPending && <div className="p-4 text-muted">{t("outbounds.loading")}</div>}
         <Rows name="routing-linked-servers" items={shown} keyOf={(one) => one.id}
           drag={may && find === "" ? {
             title: t("rules.drag"),
             disabled: move.isPending,
-            canMove: (one) => one.kind !== "local",
             onMove: (one, to, up) => void move.mutateAsync({ id: one.id, up, targetId: to.id }).catch(() => undefined),
           } : undefined}
           columns={[
@@ -78,7 +85,7 @@ export function Directions() {
             {
               key: "address", caption: t("outbounds.host"), wrap: true,
               cell: (one) => <div className="[overflow-wrap:anywhere]">
-                {one.kind === "local" ? t("outbounds.kindLocal") : addressOf(one)}
+                {addressOf(one)}
                 <div className="mt-1 text-xs text-muted">DNS: {one.dns?.join(", ") || "-"}</div>
                 {one.state?.rxBytes != null && one.state.txBytes != null && <div className="mt-1 text-xs text-muted">
                   {bytes(t, one.state.rxBytes) + " / " + bytes(t, one.state.txBytes)}
@@ -90,22 +97,22 @@ export function Directions() {
             {
               key: "actions", width: 120, caption: t("outbounds.actions"), tail: true,
               cell: (one) => may && <div className="flex justify-end gap-1">
-                {one.kind !== "local" && <Move first={movable[0]?.id === one.id || move.isPending}
-                  last={movable.at(-1)?.id === one.id || move.isPending}
+                <Move first={all[0]?.id === one.id || move.isPending}
+                  last={all.at(-1)?.id === one.id || move.isPending}
                   upTitle={t("outbounds.up")} downTitle={t("outbounds.down")}
                   onMove={(up) => {
-                    const target = movable[movable.findIndex((server) => server.id === one.id) + (up ? -1 : 1)]
+                    const target = all[all.findIndex((server) => server.id === one.id) + (up ? -1 : 1)]
                     if (target !== undefined) {
                       void move.mutateAsync({ id: one.id, up, targetId: target.id }).catch(() => undefined)
                     }
-                  }} />}
+                  }} />
                 <RoutingSettings onClick={() => navigate(`/routing/channels/${one.id}/edit`)} />
               </div>,
             },
           ]}
         />
       </div>
-      {move.error && <div className="mt-2 text-sm text-alarm">{t(complaint(move.error))}</div>}
+      {move.error && <div className="mt-2 text-sm text-alarm"><RequestProblem error={move.error} /></div>}
     </>
   )
 }

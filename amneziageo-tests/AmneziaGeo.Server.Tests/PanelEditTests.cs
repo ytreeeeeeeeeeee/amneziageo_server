@@ -73,10 +73,10 @@ public class PanelEditTests
     [Fact]
     public void TheChannelIsReadBothWays()
     {
-        Assert.True(PanelEdit.ChannelOf("test"));
+        Assert.True(PanelEdit.ChannelOf("beta"));
         Assert.False(PanelEdit.ChannelOf("stable"));
         Assert.Null(PanelEdit.ChannelOf("nightly"));
-        Assert.Equal(PanelEdit.Test, PanelEdit.Channel(PanelDefaults.Settings with { Prereleases = true }));
+        Assert.Equal(PanelEdit.Beta, PanelEdit.Channel(PanelDefaults.Settings with { Prereleases = true }));
         Assert.Equal(PanelEdit.Stable, PanelEdit.Channel(PanelDefaults.Settings));
     }
 }

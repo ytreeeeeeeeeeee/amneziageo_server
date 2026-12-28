@@ -115,8 +115,8 @@ public static class DnsChecks
         }
 
         var entries = TemplateAnswers.Entries(template.Entries);
-        var standIns = template.StandIns ?? false;
-        var held = request.Id is > 0 ? world.Templates.FirstOrDefault(one => one.Id == request.Id) : null;
+        var held = request.Id is >= 0 ? world.Templates.FirstOrDefault(one => one.Id == request.Id) : null;
+        var standIns = template.StandIns ?? held?.StandIns ?? TemplateDefaults.RouteByName;
         if (held is not null && held.StandIns == standIns && held.Entries.SequenceEqual(entries, StringComparer.Ordinal))
         {
             return null;
@@ -160,8 +160,9 @@ public static class DnsChecks
 
         if (request.Template is { } template)
         {
-            var held = id >= 0 ? world.Templates.FirstOrDefault(one => one.Id == id) : null;
-            var draft = TemplateAnswers.Draft(template) with { Id = id, AllowedIps = ranges ?? held?.AllowedIps ?? [] };
+            var held = request.Id is >= 0 ? world.Templates.FirstOrDefault(one => one.Id == id) : null;
+            var asked = held is null ? TemplateAnswers.Draft(template) : TemplateAnswers.Change(template, held);
+            var draft = asked with { Id = id, AllowedIps = ranges ?? held?.AllowedIps ?? [] };
             var handed = TemplateAnswers.Members(template);
             var after = world with
             {

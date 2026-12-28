@@ -52,6 +52,7 @@ public static partial class ClientRules
             ?? CheckLimit(client.DailyLimit)
             ?? TrafficLimitsRules.Check(client.Limits)
             ?? CheckInbound(client.Inbound)
+            ?? CheckAccess(client.InboundAccess)
             ?? CheckDns(client.DnsMode, client.Dns);
     }
 
@@ -112,6 +113,10 @@ public static partial class ClientRules
     /// <summary>
     /// Returns why what a client takes from the tunnel is unusable, or null when it holds.
     /// </summary>
+    public static ClientFault? CheckAccess(InboundAccessPolicy? policy) =>
+        InboundAccessPolicy.Check(policy, inherited: true) is { } message
+            ? new ClientFault("bad-inbound-access", message) : null;
+
     public static ClientFault? CheckInbound(ClientInbound inbound) =>
         inbound is ClientInbound.Off or ClientInbound.Server or ClientInbound.Network or ClientInbound.Endpoint
             ? null

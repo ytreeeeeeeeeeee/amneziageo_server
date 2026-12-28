@@ -16,6 +16,8 @@ public sealed record DnsWarmName(long Rule, string Name);
 /// </summary>
 public static class DnsWarm
 {
+    public sealed record Answer(DnsWarmName Name, IPAddress Address, uint Ttl, DateTimeOffset Received);
+
     /// <summary>
     /// How many names of one rule are asked about.
     /// </summary>
@@ -30,7 +32,7 @@ public static class DnsWarm
     /// <summary>
     /// Returns how long a name that answered stands before it is asked about again.
     /// </summary>
-    public static TimeSpan Rest(TimeSpan lifetime) => lifetime > TimeSpan.Zero ? lifetime / 2 : Miss;
+    public static TimeSpan Rest(TimeSpan lifetime) => lifetime / 2 > Miss ? lifetime / 2 : Miss;
 
     /// <summary>
     /// Returns how long a name that did not answer waits before it is asked about again.
@@ -69,33 +71,57 @@ public static class DnsWarm
     /// <summary>
     /// Returns what the names answered with, asked through the upstream given.
     /// </summary>
-    public static async Task<IReadOnlyList<(DnsWarmName Name, IPAddress Address)>> AskAsync(
+    public static async Task<IReadOnlyList<Answer>> AskAsync(
         IDnsUpstream upstream,
         IReadOnlyList<DnsWarmName> names,
         CancellationToken ct,
-        Func<DnsWarmName, IDnsUpstream>? select = null)
+        Func<DnsWarmName, IDnsUpstream>? select = null,
+        TimeProvider? time = null)
     {
         ArgumentNullException.ThrowIfNull(upstream);
         ArgumentNullException.ThrowIfNull(names);
 
         using var gate = new SemaphoreSlim(Parallel);
-        var answers = await Task.WhenAll(names.Select(one => OneAsync(select?.Invoke(one) ?? upstream, one, gate, ct))).ConfigureAwait(false);
+        var answers = await Task.WhenAll(names.Select(one => OneAsync(select?.Invoke(one) ?? upstream, one, gate, time ?? TimeProvider.System, ct))).ConfigureAwait(false);
 
         return [.. answers.SelectMany(found => found)];
     }
 
-    private static async Task<IReadOnlyList<(DnsWarmName Name, IPAddress Address)>> OneAsync(
+    private static async Task<IReadOnlyList<Answer>> OneAsync(
         IDnsUpstream upstream,
         DnsWarmName name,
         SemaphoreSlim gate,
+        TimeProvider time,
         CancellationToken ct)
     {
         await gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            var found = await DnsLookup.AskAsync(upstream, name.Name, ct).ConfigureAwait(false);
+            if (DnsLookup.Ascii(name.Name) is not { } ascii)
+            {
+                return [];
+            }
 
-            return [.. found.Select(address => (name, address))];
+            var found = new List<Answer>();
+            foreach (var kind in new[] { DnsRecordType.A, DnsRecordType.Aaaa })
+            {
+                var response = await DnsLookup.AskRecordsAsync(upstream, ascii, kind, ct).ConfigureAwait(false);
+                if (response is not { Code: 0 })
+                {
+                    continue;
+                }
+
+                var received = time.GetUtcNow();
+                foreach (var record in response.Answers)
+                {
+                    if (record.Type == kind && record.Address is { } address)
+                    {
+                        found.Add(new Answer(name, address, response.Lifetime, received));
+                    }
+                }
+            }
+
+            return found;
         }
         finally
         {

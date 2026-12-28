@@ -27,6 +27,11 @@ public sealed record GeoDownload(
     string LastModified);
 
 /// <summary>
+/// A validated geo download and its file.
+/// </summary>
+public sealed record GeoFetched(GeoDownload Download, byte[]? Data);
+
+/// <summary>
 /// Downloads geo databases and puts them in the file store.
 /// </summary>
 public sealed class GeoDownloader
@@ -61,19 +66,31 @@ public sealed class GeoDownloader
     /// </summary>
     public async Task<GeoDownload> UpdateAsync(GeoSource source, CancellationToken ct)
     {
+        var fetched = await FetchFileAsync(source, ct).ConfigureAwait(false);
+        if (fetched.Data is { } data)
+        {
+            await _files.WriteAsync(source.Name, data, ct).ConfigureAwait(false);
+        }
+
+        return fetched.Download;
+    }
+
+    /// <summary>
+    /// Fetches and validates a database.
+    /// </summary>
+    public async Task<GeoFetched> FetchFileAsync(GeoSource source, CancellationToken ct)
+    {
         var fetched = await FetchAsync(source, ct).ConfigureAwait(false);
         var now = _time.GetUtcNow();
         if (fetched is null)
         {
-            return new GeoDownload(false, now, source.Sha256, source.EntryCount, source.Size, source.ETag, source.LastModified);
+            return new GeoFetched(new GeoDownload(false, now, source.Sha256, source.EntryCount, source.Size, source.ETag, source.LastModified), null);
         }
 
         var (data, etag, lastModified) = fetched.Value;
         var count = Entries(source, data);
 
-        await _files.WriteAsync(source.Name, data, ct).ConfigureAwait(false);
-
-        return new GeoDownload(
+        var download = new GeoDownload(
             true,
             now,
             Convert.ToHexStringLower(SHA256.HashData(data)),
@@ -81,6 +98,7 @@ public sealed class GeoDownloader
             data.LongLength,
             etag,
             lastModified);
+        return new GeoFetched(download, data);
     }
 
     // Reads the head of the file, so an address that answers with a page instead of a database is refused here.

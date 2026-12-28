@@ -1,5 +1,8 @@
+import { recheckDns } from "./dns"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { client } from "./client"
+import type { TunnelAddressConflict } from "./tunnelAddressConflict"
+import type { InboundAccess } from "./inboundAccess"
 import type { DnsMode } from "./dns"
 import type { TrafficLimits, TrafficLimitsState } from "./trafficLimits"
 
@@ -57,6 +60,7 @@ export interface Client {
   limits: TrafficLimits | null
   overrideLimits: boolean
   inbound: Inbound
+  inboundAccess?: InboundAccess | null
   disconnect: boolean
   dnsMode: DnsMode
   dns: string[]
@@ -83,6 +87,7 @@ export interface ClientDraft {
   limits: TrafficLimits | null
   overrideLimits: boolean
   inbound: Inbound
+  inboundAccess?: InboundAccess | null
   disconnect: boolean
   dnsMode: DnsMode
   dns: string[]
@@ -104,8 +109,9 @@ export interface ClientConfig {
   panelDetail?: string
 }
 
-export function useClients() {
+export function useClients(enabled = true) {
   return useQuery({
+    enabled,
     queryKey: ["clients"],
     queryFn: async () => (await client.get<Client[]>("/clients")).data,
     refetchInterval: 2000,
@@ -151,7 +157,7 @@ export function useSwitchClient() {
 
 export interface ClientBatch {
   done: number[]
-  failed: { id: number; code: string; message: string }[]
+  failed: { id: number; code: string; message: string; addressConflict?: TunnelAddressConflict | null }[]
   unsynced: { config: string; message: string }[]
 }
 
@@ -183,6 +189,7 @@ export function draftOf(one: Client): ClientDraft {
     limits: one.limits ?? null,
     overrideLimits: one.overrideLimits ?? false,
     inbound: one.inbound,
+    inboundAccess: one.inboundAccess ?? null,
     disconnect: one.disconnect,
     dnsMode: one.dnsMode,
     dns: one.dns,
@@ -194,11 +201,11 @@ function useRefreshing<TArgs, TResult>(call: (args: TArgs) => Promise<TResult>) 
 
   return useMutation({
     mutationFn: call,
-    onSuccess: async () => {
+    onSuccess: () => recheckDns(queryClient),
+    onSettled: async () => {
       await queryClient.invalidateQueries({ queryKey: ["clients"] })
       await queryClient.invalidateQueries({ queryKey: ["templates"] })
       await queryClient.invalidateQueries({ queryKey: ["client-config"] })
-      await queryClient.invalidateQueries({ queryKey: ["dns-conflicts"] })
       await queryClient.invalidateQueries({ queryKey: ["routing-entries"] })
     },
   })

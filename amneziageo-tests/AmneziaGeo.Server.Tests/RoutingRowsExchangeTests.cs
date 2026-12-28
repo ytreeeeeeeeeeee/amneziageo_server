@@ -45,6 +45,39 @@ public class RoutingRowsExchangeTests
     }
 
     [Fact]
+    public async Task SystemDnsForTheDefaultRouteSurvivesExportAndImport()
+    {
+        using var source = new Bench();
+        using var target = new Bench();
+        var sourceDefault = await AddDefaultAsync(source, "source default", "source DNS", RouteAction.Out, "direct",
+            "9.9.9.9", "{}").ConfigureAwait(false);
+        var targetDefault = await AddDefaultAsync(target, "target default", "target DNS", RouteAction.Direct, "",
+            "1.1.1.1", "{}").ConfigureAwait(false);
+        var before = Assert.Single(await source.Rules.TableAsync(default).ConfigureAwait(false));
+        var system = Assert.Single(before.Criteria) with { DnsMode = TrafficDnsMode.System, Dns = [] };
+        var changed = await source.Rules.ChangeAsync(sourceDefault.Id, before, default, system).ConfigureAwait(false);
+        Assert.True(changed.IsOk, changed.Message);
+
+        var exported = await RoutingExport.TakeAsync(source.Rules, source.Presets, source.Geo, default).ConfigureAwait(false);
+        var read = RoutingFile.Read(RoutingExport.Text(exported));
+        Assert.True(read.IsOk, read.Message);
+
+        var plan = await PlanAsync(read.Doc!, target).ConfigureAwait(false);
+        var applied = await RoutingImport.ApplyAsync(plan, target.Rules, target.Presets, target.Geo, default).ConfigureAwait(false);
+        Assert.Empty(applied.Refused);
+
+        var after = Assert.Single(await target.Rules.TableAsync(default).ConfigureAwait(false));
+        Assert.Equal(targetDefault.Id, after.Id);
+        Assert.True(after.IsDefault);
+        Assert.Equal(RouteAction.Out, after.Action);
+        Assert.Equal("direct", after.Outbound);
+        var imported = Assert.Single(after.Criteria);
+        Assert.Equal(TrafficDnsMode.System, imported.DnsMode);
+        Assert.Empty(imported.Dns);
+        Assert.Empty(imported.DnsMembers);
+    }
+
+    [Fact]
     public async Task OldFileKeepsTheLocalDefaultAndSplitsItsCriteriaInPlace()
     {
         using var bench = new Bench();
@@ -132,6 +165,10 @@ public class RoutingRowsExchangeTests
         Assert.Equal(row.Rules, Assert.Single(plan.Doc.Entries).Rules);
         var answer = await RoutingImport.ApplyAsync(plan, bench.Rules, bench.Presets, bench.Geo, default).ConfigureAwait(false);
         Assert.Single(answer.Refused);
+        var issue = Assert.Single(answer.Issues);
+        Assert.Equal("routing entry", issue.Kind);
+        Assert.Equal(row.Name, issue.Name);
+        Assert.Equal("duplicate-traffic-rule", issue.Code);
         Assert.Empty(await bench.Rules.TableAsync(default).ConfigureAwait(false));
     }
 

@@ -21,7 +21,10 @@ public sealed record DnsStateBody(
     IReadOnlyList<string> KeptOut,
     bool Needed,
     int Holders,
-    int Picked);
+    int Picked)
+{
+    public IReadOnlyList<DnsRouteFailure> DnsFailures { get; init; } = [];
+}
 
 /// <summary>
 /// What the reading of names out of the connections themselves has done since the panel started.
@@ -113,7 +116,7 @@ public static class DnsAnswers
             new DnsStateBody(
                 state.IsRunning,
                 state.Listening,
-                state.Fault ?? state.Way ?? fault ?? string.Empty,
+                state.Fault ?? fault ?? string.Empty,
                 state.Questions,
                 state.Cached,
                 state.Failed,
@@ -121,10 +124,13 @@ public static class DnsAnswers
                 sets.Waiting,
                 DnsNames.Build(plan).Count,
                 state.StartedUtc,
-                keptOut ?? [],
+                keptOut ?? state.KeptOut,
                 state.Needed,
                 state.Holders,
-                state.Picked),
+                state.Picked)
+            {
+                DnsFailures = state.DnsFailures,
+            },
             reading ?? new DnsReadingBody(false, false, 0, 0, 0, 0, 0, 0, 0),
             DnsChoiceName.Of(settings.FilesMode),
             settings.FilesDns);

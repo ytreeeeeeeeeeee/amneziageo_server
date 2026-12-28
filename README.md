@@ -1,6 +1,6 @@
 # AmneziaGeo Server
 
-**English** | [Русский](README.ru.md)
+**English** | [Русский](README.ru.md) | [简体中文](README.zh-CN.md)
 
 AmneziaGeo Server is a panel for an AmneziaWG server on Linux. It provides VPN access to remote networks and manages connections: it raises the tunnel interfaces in the kernel itself, keeps the clients and hands them their configurations as a file, a QR code, a link and a subscription, counts their traffic, and can send that traffic further: by geo databases and domains through other servers, through the host itself or into a block. It runs on Debian and Ubuntu with the `amneziawg` kernel module, as a service or in Docker, on amd64 and arm64.
 
@@ -45,6 +45,10 @@ The reference by section, written together with the code:
 - [firewall](docs/firewall.md) - how the ports of the panel are opened in the firewall of the host;
 - [install](docs/install.md) and [docker](docs/docker.md) - how the panel goes on a server;
 - [updates](docs/updates.md) - how it updates itself.
+
+## Contact
+
+[bor.project.mail@gmail.com](mailto:bor.project.mail@gmail.com)
 
 ## License
 

@@ -141,7 +141,9 @@ public sealed class RefreshTokenStore : IRefreshTokens
     private async Task<Principal?> PrincipalAsync(SessionEntity session, CancellationToken ct)
     {
         var user = await _db.Users.FirstOrDefaultAsync(item => item.Id == session.UserId, ct).ConfigureAwait(false);
-        if (user is null || !user.IsEnabled)
+        if (user is null || !user.IsEnabled
+            || (session.Scheme == AuthScheme.Password
+                && (user.MustChangePassword || session.CreatedUtc < user.PasswordChangedUtc)))
         {
             return null;
         }

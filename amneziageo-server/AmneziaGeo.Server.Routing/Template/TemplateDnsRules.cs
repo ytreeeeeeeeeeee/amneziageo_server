@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using AmneziaGeo.Server.Awg.Client;
 using AmneziaGeo.Server.Geo;
 using AmneziaGeo.Server.Routing.Dns;
@@ -34,6 +36,16 @@ public static class TemplateDnsRules
 
         return dns with { Overrides = kept };
     }
+
+    public static TemplateDnsChoice? Choice(TemplateRoutingDns? dns, string entry) =>
+        dns?.Overrides?.GetValueOrDefault(TemplateList.Entry(entry) ?? entry) ?? dns?.Default;
+
+    internal static string Source(TemplateDnsChoice? choice) => choice?.Mode switch
+    {
+        Linked => $"{Linked}:{choice.OutboundId}",
+        Custom => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join(',', Servers(choice))))),
+        _ => choice?.Mode ?? Routing,
+    };
 
     public static ClientFault? Check(TemplateRoutingDns? dns)
     {

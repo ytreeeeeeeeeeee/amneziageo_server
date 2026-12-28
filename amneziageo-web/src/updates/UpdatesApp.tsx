@@ -1,3 +1,4 @@
+import { PageFailure } from "@/components/PageFailure"
 import {
   Navigate,
   Outlet,
@@ -7,21 +8,28 @@ import {
   createBrowserRouter,
   createRoutesFromElements,
 } from "react-router-dom"
+import { ReleaseSourcePage } from "@/pages/ReleaseSourcePage"
 import { ClientReleasePage } from "@/pages/ClientReleasePage"
 import { ClientReleaseRemove } from "@/pages/ClientReleaseRemove"
 import { useAppearance } from "@/theme/theme"
 import { Frame } from "./Frame"
 import { Home } from "./Home"
 import { TokenLogin } from "./TokenLogin"
+import { version } from "./http"
 import { useToken } from "./session"
+
+function RenderFailure() {
+  return <PageFailure routes={router.routes} server={version} />
+}
 
 const router = createBrowserRouter(
   createRoutesFromElements(
-    <Route element={<Root />}>
+    <Route element={<Root />} ErrorBoundary={RenderFailure}>
       <Route path="/login" element={<TokenLogin />} />
       <Route element={<Signed />}>
         <Route element={<Frame />}>
           <Route index element={<Home />} />
+          <Route path="sources/:sourceId" element={<ReleaseSourcePage />} />
           <Route path="new" element={<ClientReleasePage />} />
           <Route path=":tag/edit" element={<ClientReleasePage />} />
           <Route path=":tag/delete" element={<ClientReleaseRemove />} />

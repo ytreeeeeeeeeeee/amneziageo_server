@@ -89,7 +89,7 @@ public static class DnsExit
         return new DnsWay(pick.Mark, pick.Name, null);
     }
 
-    private static bool Supports(OutboundConfig outbound, AddressFamily? family) => family switch
+    internal static bool Supports(OutboundConfig outbound, AddressFamily? family) => family switch
     {
         AddressFamily.InterNetwork => outbound.SupportsIpv4,
         AddressFamily.InterNetworkV6 => outbound.SupportsIpv6,

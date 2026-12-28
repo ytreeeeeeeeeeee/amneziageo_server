@@ -64,6 +64,27 @@ public class DnsPlanTests
     }
 
     [Fact]
+    public void ReplacingAnAnswerAtCapacityKeepsTheOtherLiveAnswer()
+    {
+        var clock = new Clock(DateTimeOffset.UnixEpoch);
+        var cache = new DnsCache(2, clock);
+        var shortTtl = TimeSpan.FromSeconds(5);
+        var longTtl = TimeSpan.FromMinutes(5);
+        var elapsed = TimeSpan.FromSeconds(10);
+        var answer = DnsBuilder.Question(1, "same.test");
+        cache.Keep("same.test", DnsRecordType.A, answer, shortTtl, "one");
+        cache.Keep("same.test", DnsRecordType.A, answer, longTtl, "two");
+        cache.Keep("same.test", DnsRecordType.A, answer, longTtl, "one");
+        clock.Pass(elapsed);
+
+        var first = cache.Take("same.test", DnsRecordType.A, 2, "one");
+        var second = cache.Take("same.test", DnsRecordType.A, 3, "two");
+        Assert.NotNull(first);
+        Assert.NotNull(second);
+        Assert.Equal(2, cache.Count);
+    }
+
+    [Fact]
     public void ANameFallsUnderTheRuleThatMatchesIt()
     {
         var names = DnsNames.Build(Plan(Rule("youtube.com")));
@@ -212,7 +233,7 @@ public class DnsPlanTests
 
         Assert.NotNull(answer);
         Assert.Equal(0, sets.Waiting);
-        Assert.Contains("add element inet amneziageo_rt n1v4 { 1.2.3.4 timeout 3600s }", host.Ruleset, StringComparison.Ordinal);
+        Assert.Contains("add element inet amneziageo_rt n1v4 { 1.2.3.4 timeout 300s }", host.Ruleset, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -260,7 +281,7 @@ public class DnsPlanTests
         Assert.StartsWith("table inet amneziageo_rt\n", host.Ruleset, StringComparison.Ordinal);
         Assert.Contains("}\nadd element inet amneziageo_rt n1v4 { ", host.Ruleset, StringComparison.Ordinal);
         Assert.Contains("1.2.3.4 timeout 2940s", host.Ruleset, StringComparison.Ordinal);
-        Assert.Contains("5.6.7.8 timeout 3600s", host.Ruleset, StringComparison.Ordinal);
+        Assert.Contains("5.6.7.8 timeout 3000s", host.Ruleset, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -276,8 +297,8 @@ public class DnsPlanTests
 
         clock.Pass(TimeSpan.FromMinutes(61));
 
-        Assert.Equal(1, await sets.LayAsync("rules\n", Plan(Rule("youtube.com")), CancellationToken.None));
-        Assert.Equal("rules\nadd element inet amneziageo_rt n1v4 { 9.9.9.9 timeout 3600s }\n", host.Ruleset);
+        Assert.Equal(0, await sets.LayAsync("rules\n", Plan(Rule("youtube.com")), CancellationToken.None).ConfigureAwait(false));
+        Assert.Equal("rules\n", host.Ruleset);
     }
 
     [Fact]
@@ -290,14 +311,14 @@ public class DnsPlanTests
         var laid = await sets.LayAsync("rules\n", Plan(Rule("youtube.com")), CancellationToken.None);
 
         Assert.Equal(2, laid);
-        Assert.Contains("add element inet amneziageo_rt n1v4 { 1.2.3.4 timeout 3600s }", host.Ruleset, StringComparison.Ordinal);
-        Assert.Contains("add element inet amneziageo_rt n1v6 { 2a02:6b8::1 timeout 3600s }", host.Ruleset, StringComparison.Ordinal);
+        Assert.Contains("add element inet amneziageo_rt n1v4 { 1.2.3.4 timeout 3000s }", host.Ruleset, StringComparison.Ordinal);
+        Assert.Contains("add element inet amneziageo_rt n1v6 { 2a02:6b8::1 timeout 100s }", host.Ruleset, StringComparison.Ordinal);
         Assert.DoesNotContain("5.6.7.8", host.Ruleset, StringComparison.Ordinal);
         Assert.DoesNotContain("9.9.9.0", host.Ruleset, StringComparison.Ordinal);
     }
 
     [Fact]
-    public async Task AnAddressTheHostHeldGoesAgainOnceHalfItsLifePassed()
+    public async Task AConfirmedAddressCanExtendTheRemainingHostTimeout()
     {
         var clock = new Clock(new DateTimeOffset(2026, 9, 7, 12, 0, 0, TimeSpan.Zero));
         var host = new Ledger();
@@ -309,7 +330,7 @@ public class DnsPlanTests
         clock.Pass(TimeSpan.FromMinutes(31));
         var late = sets.Add(1, IPAddress.Parse("1.2.3.4"), TimeSpan.FromMinutes(60));
 
-        Assert.False(early);
+        Assert.True(early);
         Assert.True(late);
     }
 
@@ -329,7 +350,7 @@ public class DnsPlanTests
     }
 
     [Fact]
-    public async Task TheAddressesARuleStandsOnComeBackBeforeTheFirstAnswer()
+    public async Task OldAddressesWithoutAnExpiryStayOutOfTheRules()
     {
         var clock = new Clock(new DateTimeOffset(2026, 9, 7, 12, 0, 0, TimeSpan.Zero));
         var host = new Ledger();
@@ -340,12 +361,12 @@ public class DnsPlanTests
         sets.Restore([stood], TimeSpan.FromMinutes(60));
         var laid = await sets.LayAsync(RouteRuleset.Text(plan), plan, CancellationToken.None);
 
-        Assert.Equal(1, laid);
-        Assert.EndsWith("add element inet amneziageo_rt n1v4 { 1.2.3.4 timeout 3600s }\n", host.Ruleset, StringComparison.Ordinal);
+        Assert.Equal(0, laid);
+        Assert.DoesNotContain("1.2.3.4", host.Ruleset, StringComparison.Ordinal);
     }
 
     [Fact]
-    public async Task AnAddressThatStandsGoesAgainOnceHalfItsLifePassedWithNoAnswer()
+    public async Task AnAddressIsNeverRenewedWithoutConfirmation()
     {
         var clock = new Clock(new DateTimeOffset(2026, 9, 7, 12, 0, 0, TimeSpan.Zero));
         var host = new Ledger();
@@ -357,8 +378,8 @@ public class DnsPlanTests
         clock.Pass(TimeSpan.FromMinutes(31));
         var sent = await sets.FlushAsync(plan, TimeSpan.FromMinutes(60), CancellationToken.None);
 
-        Assert.Equal(1, sent);
-        Assert.Equal(2, host.Steps.Count(step => step == "firewall"));
+        Assert.Equal(0, sent);
+        Assert.Equal(1, host.Steps.Count(step => step == "firewall"));
         Assert.Equal("add element inet amneziageo_rt n1v4 { 1.2.3.4 timeout 3600s }\n", host.Ruleset);
     }
 

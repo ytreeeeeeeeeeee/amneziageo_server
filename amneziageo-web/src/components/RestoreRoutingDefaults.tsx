@@ -1,6 +1,6 @@
+import { RequestProblem } from "@/components/RequestProblem"
 import { useState } from "react"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
-import { complaint } from "@/api/auth"
 import { client } from "@/api/client"
 import { RowActions } from "@/components/RowActions"
 import { HeadActions } from "@/components/Section"
@@ -27,7 +27,7 @@ export function RestoreRoutingDefaults({ part, head = false }: { part: "rules" |
   </fieldset>
 
   const message = <>
-    {restore.error && <span role="alert" className="text-sm text-alarm">{t(complaint(restore.error))}</span>}
+    {restore.error && <span role="alert" className="text-sm text-alarm"><RequestProblem error={restore.error} /></span>}
     {count !== null && <span role="status" className="text-sm text-muted">{
       count === 0 ? t("routing.defaultsPresent") : t("routing.defaultsRestored", { count: String(count) })
     }</span>}

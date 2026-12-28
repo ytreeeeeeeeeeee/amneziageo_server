@@ -7,6 +7,7 @@ namespace AmneziaGeo.Server.Api.Updates;
 /// </summary>
 /// <param name="Current">The version of the panel that runs.</param>
 /// <param name="Channel">The channel releases are taken from.</param>
+/// <param name="TestAvailable">Whether the installation can select the test channel.</param>
 /// <param name="Mode">How the panel was put on the host.</param>
 /// <param name="Blocker">Why the panel cannot put a release on by itself, empty when it can.</param>
 /// <param name="Checked">When the releases were looked over last.</param>
@@ -17,6 +18,7 @@ namespace AmneziaGeo.Server.Api.Updates;
 public sealed record UpdateResponse(
     string Current,
     string Channel,
+    bool TestAvailable,
     string Mode,
     string Blocker,
     DateTimeOffset? Checked,
@@ -42,10 +44,23 @@ public sealed record UpdateLatestResponse(string Version, DateTimeOffset? Publis
 /// <param name="Started">When it started.</param>
 /// <param name="Log">The last lines of its log.</param>
 /// <param name="Seen">Whether how it ended was seen.</param>
-public sealed record UpdateRunResponse(string From, string To, string State, DateTimeOffset Started, IReadOnlyList<string> Log, bool Seen);
+public sealed record UpdateRunResponse(string From, string To, string State, DateTimeOffset Started, IReadOnlyList<string> Log, bool Seen, bool Rollback = false);
 
 /// <summary>
 /// The release the panel is told to move to.
 /// </summary>
 /// <param name="Version">The version of the release.</param>
 public sealed record UpdateApplyRequest(string? Version);
+
+public sealed record UpdateChannelRequest(string? Channel);
+
+internal sealed record UpdateBackupsResponse(IReadOnlyList<UpdateBackupResponse> Items, bool Busy);
+
+internal sealed record UpdateBackupResponse(
+    string Id,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset InstalledAt,
+    string? From,
+    string? To,
+    long Bytes,
+    bool CanRollback);

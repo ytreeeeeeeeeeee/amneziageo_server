@@ -1,3 +1,4 @@
+using AmneziaGeo.Server.Api.Components;
 using AmneziaGeo.Server.Core.Panel;
 
 namespace AmneziaGeo.Server.Api.Web;
@@ -111,6 +112,16 @@ public static class PanelAnswers
             ProxyNameTemplate = request.ProxyNameTemplate is null
                 ? held?.ProxyNameTemplate ?? ProxyName.Default
                 : Trim(request.ProxyNameTemplate) is { Length: > 0 } proxyName ? proxyName : ProxyName.Default,
+        };
+    }
+
+    internal static PanelSettings Draft(PanelRequest request, PanelSettings held, LocalRoles roles)
+    {
+        var draft = Draft(request, held);
+        return draft with
+        {
+            NameTemplate = roles.Amnezia ? draft.NameTemplate : held.NameTemplate,
+            ProxyNameTemplate = roles.Proxy ? draft.ProxyNameTemplate : held.ProxyNameTemplate,
         };
     }
 

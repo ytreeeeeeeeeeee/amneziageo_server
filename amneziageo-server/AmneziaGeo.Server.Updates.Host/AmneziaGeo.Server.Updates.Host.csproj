@@ -2,6 +2,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\AmneziaGeo.Server.Core\AmneziaGeo.Server.Core.csproj" />
+    <ProjectReference Include="..\AmneziaGeo.Server.Federation\AmneziaGeo.Server.Federation.csproj" />
     <ProjectReference Include="..\AmneziaGeo.Server.Updates\AmneziaGeo.Server.Updates.csproj" />
   </ItemGroup>
 

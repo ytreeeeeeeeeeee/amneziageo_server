@@ -55,6 +55,7 @@ function useRefreshing<TArgs, TResult>(call: (args: TArgs) => Promise<TResult>) 
   return useMutation({
     mutationFn: call,
     onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["session-account"] })
       await queryClient.invalidateQueries({ queryKey: ["roles"] })
       await queryClient.invalidateQueries({ queryKey: ["users"] })
     },

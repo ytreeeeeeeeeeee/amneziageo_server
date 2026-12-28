@@ -3,6 +3,7 @@ using System.Net.Http.Headers;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using AmneziaGeo.Server.Api.Web;
+using AmneziaGeo.Server.Api.Components;
 using AmneziaGeo.Server.Core.Panel;
 using AmneziaGeo.Server.Dal;
 using AmneziaGeo.Server.Updates;
@@ -26,6 +27,7 @@ public sealed class ClientUpdateServer : IHostedService, IAsyncDisposable
     private static readonly TimeSpan CheckFor = TimeSpan.FromSeconds(15);
 
     private readonly IServiceScopeFactory _scopes;
+    private LocalComponents? _components;
 
     private readonly ClientUpdateState _state;
 
@@ -107,6 +109,12 @@ public sealed class ClientUpdateServer : IHostedService, IAsyncDisposable
         using var scope = _scopes.CreateScope();
         var settings = await scope.ServiceProvider.GetRequiredService<ClientUpdateStore>().ReadAsync(cancellationToken).ConfigureAwait(false);
 
+        _components = scope.ServiceProvider.GetService<LocalComponents>();
+        if (_components?.Roles.Updates == false)
+        {
+            settings = settings with { IsEnabled = false };
+        }
+
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
@@ -144,10 +152,19 @@ public sealed class ClientUpdateServer : IHostedService, IAsyncDisposable
     public async Task<string> ApplyAsync(ClientUpdateSettings settings, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(settings);
+        if (ReleaseStore.MatchesDownloadToken(settings.DownloadTokenHash, settings.Token))
+        {
+            return "updates-download-token";
+        }
 
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
+            if (_components?.Roles.Updates == false)
+            {
+                settings = settings with { IsEnabled = false };
+            }
+
             var before = _state.Current;
             _state.Current = settings;
             var shared = await SharedAsync(settings.PortOr(_panel.Port), ct).ConfigureAwait(false);
@@ -242,6 +259,12 @@ public sealed class ClientUpdateServer : IHostedService, IAsyncDisposable
             return string.Empty;
         }
 
+        if (ReleaseStore.MatchesDownloadToken(settings.DownloadTokenHash, settings.Token))
+        {
+            _state.Detail = "Set a management token different from the download token.";
+            return "updates-download-token";
+        }
+
         if (!settings.Own)
         {
             _remote = Remote(settings);
@@ -250,7 +273,9 @@ public sealed class ClientUpdateServer : IHostedService, IAsyncDisposable
             return string.Empty;
         }
 
-        var store = new ReleaseStore(DirectoryOf(settings), _time);
+        var directory = DirectoryOf(settings);
+        var store = new ReleaseStore(directory, _time) { LinkedOnly = settings.LinkedOnly };
+        store.SetDownloadTokenHash(settings.DownloadTokenHash);
         var status = store.Status();
         if (!status.Writable)
         {
@@ -338,6 +363,7 @@ public sealed class ClientUpdateServer : IHostedService, IAsyncDisposable
         });
 
         var app = builder.Build();
+        _state.Certificate = certificate;
         app.Run(async context =>
         {
             if (!await UpdateApi.TryAnswerAsync(context, settings.Prefix, _state.Store, Holds).ConfigureAwait(false))
@@ -393,6 +419,7 @@ public sealed class ClientUpdateServer : IHostedService, IAsyncDisposable
 
     private async Task HaltAsync()
     {
+        _state.Certificate = null;
         _remote?.Dispose();
         _remote = null;
         var app = _app;

@@ -107,6 +107,31 @@ by the button or by hand, so the panel does not move where nobody reaches it; a 
 named. An endpoint is saved all the same, since the ports of an endpoint that is already there are opened from its
 form or the menu.
 
+## Allowing one VPN path
+
+A successful VPN handshake only confirms that the client can reach the tunnel endpoint.
+Check DNS to the resolver on the interface and forwarding from the client subnet to the uplink
+separately. IPv4 and IPv6 can have different results.
+
+1. Read `GET /api/firewall/tunnel/{id}` with `state:read`. The response contains `resolverRunning`
+   and `checks`. An empty array means no checks were reported. It does not confirm connectivity.
+2. In the saved interface, select **Allow** beside the affected warning. A `closed` result requires
+   confirmation because an existing rule blocks the traffic. With `no-user-allow`, the checker did
+   not find a matching user permission under the drop policy. If the panel cannot manage UFW,
+   review the suggested command and rule order with the host administrator.
+3. Refresh the checks and test the affected path from a client. For DNS, verify UDP and TCP separately.
+
+The action calls `POST /api/firewall/tunnel/{id}/allow` with `interfaces:write`. Send an array of the
+current checks for one warning. Include all checks with the same `kind`, `interface`, `source`,
+`destination`, `port` and `state`. This can be one forwarding rule or one or both DNS protocols.
+A forwarding rule is scoped to the source subnet and outgoing device. A DNS rule is scoped to
+the source subnet, tunnel interface, local resolver address, port and protocol.
+
+The server checks the request against the current rules and requires active UFW in the panel's
+environment. It returns HTTP 204 after confirming the selected checks are open. HTTP 409 with
+`tunnel-access-unconfirmed` means the request no longer matches or access could not be confirmed.
+Read the checks again before retrying. Other warnings may still require separate action.
+
 ## A port that moves
 
 A port the panel holds open that moves to another number is opened at the new number once the change is saved, and

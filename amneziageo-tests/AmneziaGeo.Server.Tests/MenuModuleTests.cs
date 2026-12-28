@@ -51,7 +51,7 @@ public class MenuModuleTests
 
         var (_, _, said) = await MenuQuestionsTests.RunAsync(
             Host("6.12.113+deb13-amd64", "linux-image-amd64", "linux-headers-amd64") +
-            $"apt-get() {{ echo \"apt-get $*\" >&2; [ \"${{@: -1}}\" != '{broken}' ]; }}; install() {{ :; }}; curl() {{ return 1; }}; install_module",
+            $"apt-get() {{ echo \"apt-get $*\" >&2; [ \"${{@: -1}}\" != '{broken}' ]; }}; module_ppa() {{ exit 1; }}; install_module",
             string.Empty);
 
         Assert.StartsWith(
@@ -75,7 +75,7 @@ public class MenuModuleTests
         Skip.IfNot(OperatingSystem.IsLinux());
 
         var (_, _, said) = await MenuQuestionsTests.RunAsync(
-            Host("6.6.0", "linux-image-6.6.0", "linux-headers-6.6.0") + Apt + "install() { :; }; curl() { return 1; }; install_module",
+            Host("6.6.0", "linux-image-6.6.0", "linux-headers-6.6.0") + Apt + "module_ppa() { exit 1; }; install_module",
             string.Empty);
 
         Assert.StartsWith(

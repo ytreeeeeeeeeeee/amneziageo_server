@@ -1,11 +1,12 @@
+import { FieldError } from "@/components/FormValidation"
+import { FormFooter } from "@/components/FormFooter"
 import { useState } from "react"
 import { useNavigate, useParams } from "react-router-dom"
-import { complaint } from "@/api/auth"
 import { fresh, useSetPassword } from "@/api/users"
 import { useTail } from "@/components/crumbs"
 import { EditorClose, useEditorExit } from "@/components/EditorExit"
 import { Flag, Part, Regenerate } from "@/components/fields"
-import { field, footer, label, primary, secondary } from "@/components/styles"
+import { field, label, primary, secondary } from "@/components/styles"
 import { useText } from "@/i18n"
 
 export function UserPassword() {
@@ -51,6 +52,7 @@ export function UserPassword() {
             />
             <Regenerate title={t("users.generate")} onClick={() => setPassword(fresh())} />
           </div>
+          {edited && !password && <FieldError>{t("validation.password")}</FieldError>}
         </div>
 
         <div className="sm:col-span-2">
@@ -58,9 +60,7 @@ export function UserPassword() {
         </div>
       </Part>
 
-      {set.error !== null && <div className="text-sm text-alarm">{t(complaint(set.error))}</div>}
-
-      <div className={footer}>
+      <FormFooter error={set.error}>
         <button type="button" onClick={cancel} disabled={!edited || set.isPending} className={secondary}>
           {t("users.cancel")}
         </button>
@@ -72,7 +72,7 @@ export function UserPassword() {
         >
           {set.isPending ? t("users.busy") : t("users.save")}
         </button>
-      </div>
+      </FormFooter>
     </div>
   )
 }

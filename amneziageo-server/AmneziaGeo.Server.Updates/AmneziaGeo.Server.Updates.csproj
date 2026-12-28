@@ -2,6 +2,7 @@
 
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <InternalsVisibleTo Include="AmneziaGeo.Server.Federation" />
   </ItemGroup>
 
   <PropertyGroup>

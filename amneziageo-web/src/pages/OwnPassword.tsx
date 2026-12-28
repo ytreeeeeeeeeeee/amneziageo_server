@@ -1,10 +1,12 @@
+import { FieldError } from "@/components/FormValidation"
+import { FormFooter } from "@/components/FormFooter"
 import { useState } from "react"
 import { useNavigate } from "react-router-dom"
 import { changePassword, complaint } from "@/api/auth"
 import { useCrumbs } from "@/components/crumbs"
 import { useEditorExit } from "@/components/EditorExit"
 import { Part } from "@/components/fields"
-import { field, footer, label, primary, secondary } from "@/components/styles"
+import { field, label, primary, secondary } from "@/components/styles"
 import { useText } from "@/i18n"
 import type { TextKey } from "@/i18n"
 import { sessionOpened } from "@/store/authSlice"
@@ -66,18 +68,19 @@ export function OwnPassword() {
         <Hidden id="own-again" caption={t("password.again")} value={again} onChange={setAgain} />
       </Part>
 
-      {mismatch && <div className="text-sm text-alarm">{t("password.mismatch")}</div>}
-      {error && <div className="text-sm text-alarm">{t(error)}</div>}
+      {edited && !current && <FieldError>{t("validation.currentPassword")}</FieldError>}
+      {edited && !next && <FieldError>{t("validation.newPassword")}</FieldError>}
+      {mismatch && <FieldError>{t("password.mismatch")}</FieldError>}
       {done && <div className="text-sm text-good">{t("password.done")}</div>}
 
-      <div className={footer}>
+      <FormFooter word={error}>
         <button type="button" onClick={cancel} disabled={!edited || busy} className={secondary}>
           {t("password.cancel")}
         </button>
         <button type="button" disabled={busy || !ready} onClick={() => void submit()} className={primary}>
           {busy ? t("password.busy") : t("password.submit")}
         </button>
-      </div>
+      </FormFooter>
     </div>
   )
 }

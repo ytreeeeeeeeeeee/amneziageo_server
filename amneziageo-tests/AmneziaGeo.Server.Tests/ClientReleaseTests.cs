@@ -5,6 +5,10 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text;
+using AmneziaGeo.Server.Api.ClientUpdates;
+using AmneziaGeo.Server.Api.Web;
+using AmneziaGeo.Server.Awg.Config;
+using AmneziaGeo.Server.Core.Panel;
 using AmneziaGeo.Server.Updates;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -91,6 +95,71 @@ public sealed class ClientReleaseTests : IDisposable
         Assert.Equal(legacy, manifest.Installers.Select(slot => slot.Name));
         Assert.All(legacy, name => Assert.NotNull(ReleaseSlots.Find(Nine, name)));
         Assert.All(manifest.Installers, slot => Assert.Equal(new string('a', 64), slot.Sha256));
+    }
+
+    [Fact]
+    public async Task PanelTunnelAllowsOnlyPublicReleaseDownloadsOverHttps()
+    {
+        using var bench = new Bench();
+        var ct = CancellationToken.None;
+        var endpoint = ConfigDefaults.Fresh("ag785") with { IsEnabled = true, Address = ["10.217.85.1/24"] };
+        var created = await bench.Configs.AddAsync(endpoint, ct).ConfigureAwait(false);
+        Assert.NotNull(created.Record);
+        var store = new ReleaseStore(_folder.FullName);
+        var settings = ClientUpdateDefaults.Settings with { IsEnabled = true, Path = "catalog", Token = "test-token" };
+        var state = new ClientUpdateState { Current = settings, Store = store };
+        var local = IPAddress.Parse("10.217.85.1");
+
+        await using var app = await PlainWireGuardApiTests.CreateAsync(bench, services: services =>
+        {
+            services.AddTunnelGate();
+            services.AddSingleton(state);
+        }, configure: server =>
+        {
+            server.Use(async (context, next) =>
+            {
+                context.Connection.LocalIpAddress = local;
+                context.Request.Scheme = context.Request.Headers.ContainsKey("Plain") ? "http" : "https";
+                await next(context).ConfigureAwait(false);
+            });
+            server.UseTunnelGate();
+            server.UseClientUpdates();
+            server.MapGet("/panel", () => "panel");
+        }).ConfigureAwait(false);
+
+        var root = app.Urls.Single();
+        var address = new Uri(root);
+        using var http = new HttpClient { BaseAddress = address };
+        http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", settings.Token);
+        const string manifest = "/catalog/stable/update.json";
+        using var empty = await http.GetAsync(manifest, ct).ConfigureAwait(false);
+        Assert.Equal(HttpStatusCode.NotFound, empty.StatusCode);
+
+        await store.CreateAsync("1.10.9.0", "stable", null, ct).ConfigureAwait(false);
+        const string name = "AmneziaGeo-1.10.9.0-android-arm64.apk";
+        var apk = Apk("arm64-v8a");
+        using var body = Body(apk);
+        await store.PutFileAsync("v1.10.9.0", name, body, null, ct).ConfigureAwait(false);
+        using var published = await http.GetAsync(manifest, ct).ConfigureAwait(false);
+        Assert.Equal(HttpStatusCode.OK, published.StatusCode);
+        var link = "/catalog/releases/v1.10.9.0/" + name;
+        var contents = await http.GetByteArrayAsync(link, ct).ConfigureAwait(false);
+        Assert.Equal(apk, contents);
+        using var head = new HttpRequestMessage(HttpMethod.Head, manifest);
+        using var headers = await http.SendAsync(head, ct).ConfigureAwait(false);
+        Assert.Equal(HttpStatusCode.OK, headers.StatusCode);
+
+        foreach (var path in new[] { "/panel", "/api/configs", "/catalog/status", "/catalog/releases", "/catalog/releases/v1.10.9.0" })
+        {
+            using var denied = await http.GetAsync(path, ct).ConfigureAwait(false);
+            Assert.Equal(HttpStatusCode.NotFound, denied.StatusCode);
+        }
+
+        using var deletion = await http.DeleteAsync("/catalog/releases/v1.10.9.0", ct).ConfigureAwait(false);
+        Assert.Equal(HttpStatusCode.NotFound, deletion.StatusCode);
+        http.DefaultRequestHeaders.Add("Plain", "1");
+        using var plain = await http.GetAsync(manifest, ct).ConfigureAwait(false);
+        Assert.Equal(HttpStatusCode.NotFound, plain.StatusCode);
     }
 
     [Fact]

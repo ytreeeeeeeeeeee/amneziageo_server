@@ -1,12 +1,15 @@
+import { RequestProblem } from "@/components/RequestProblem"
 import { useState } from "react"
 import { useQuery } from "@tanstack/react-query"
-import { complaint } from "@/api/auth"
 import type { StoreStatus } from "@/api/clientUpdates"
 import { useFailure } from "@/api/failure"
+import { ReleaseStorage } from "@/components/ReleaseStorage"
 import { ReleaseList } from "@/components/ReleaseList"
-import { Part, Shown } from "@/components/fields"
-import { field, label, note, secondary } from "@/components/styles"
-import { bytes } from "@/format"
+import { DownloadToken } from "@/components/ReleaseToken"
+import { SyncSettings } from "@/components/ReleaseSync"
+import { useReleaseSync } from "@/api/releaseSync"
+import { Flag, Part, Shown } from "@/components/fields"
+import { field, label, secondary } from "@/components/styles"
 import { useText } from "@/i18n"
 import { copyText } from "@/qr"
 import { http, releases } from "./http"
@@ -18,7 +21,10 @@ export function Home() {
     queryFn: async () => (await http.get<StoreStatus>("/status")).data,
   })
   const failed = useFailure(status)
+  const sync = useReleaseSync()
+  const { change } = sync
   const [copied, setCopied] = useState(false)
+  const current = sync.status.data
   const url = `${window.location.origin}${releases}`
 
   async function copy() {
@@ -28,7 +34,14 @@ export function Home() {
   return (
     <div className="mt-4 flex flex-col gap-4">
       <Part title={t("updates.server")}>
-        <div className="sm:col-span-2">
+        {current?.available && <Flag
+          id="client-updates-linked-only"
+          caption={t("clientUpdates.linkedOnly")}
+          value={current.linkedOnly}
+          disabled={change.isPending || sync.status.isError || current.running}
+          onChange={(linkedOnly) => change.mutate({ automatic: current.automatic, linkedOnly })}
+        />}
+        <fieldset disabled={!current || current.linkedOnly} className="min-w-0 sm:col-span-2">
           <label className={label} htmlFor="updates-address">
             {t("updates.address")}
           </label>
@@ -38,35 +51,21 @@ export function Home() {
               {copied ? t("clientUpdates.copied") : t("clientUpdates.copy")}
             </button>
           </div>
-        </div>
+        </fieldset>
+        <DownloadToken sync={sync} disabled={false} />
 
         <div className="sm:col-span-2">
           <Shown id="updates-directory" caption={t("clientUpdates.directory")} value={status.data?.directory ?? ""} />
-          {status.data !== undefined && <Room status={status.data} />}
-          {failed !== null && <div className="mt-1 text-xs text-alarm">{t(complaint(failed))}</div>}
+          {status.data !== undefined && <ReleaseStorage status={status.data} />}
+          {failed !== null && <div className="mt-1 text-xs text-alarm"><RequestProblem error={failed} /></div>}
         </div>
       </Part>
+
+      <SyncSettings disabled={false} sync={sync} />
 
       <div className="mt-5">
         <ReleaseList may />
       </div>
-    </div>
-  )
-}
-
-// The room and the access of the directory of the releases.
-function Room({ status }: { status: StoreStatus }) {
-  const t = useText()
-
-  if (!status.writable) {
-    return <div className="mt-1 text-xs text-alarm">{`✗ ${status.fault}`}</div>
-  }
-
-  return (
-    <div className={note}>
-      {`${t("clientUpdates.free", { size: bytes(t, status.freeBytes) })} · `}
-      <span className="text-good">✓</span>
-      {` ${t("clientUpdates.writable")}`}
     </div>
   )
 }

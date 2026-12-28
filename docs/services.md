@@ -90,6 +90,7 @@ and `features` carries what the server offers this client, each under its name:
 | `presets` | `lists`, each `name`, `rules`, `allUdp`, `full`, `id`, `updated`, `default`, `source` and `readOnly`, and `only` | the template of the client names routing presets: the lists the client takes by `id`, each with the time it was last changed, whether it is on by default, the name the configuration of the client goes by and whether the client keeps it read-only; `only` keeps the configuration to these lists, see [templates.md](templates.md) |
 | `configs` | `items`, each `id`, `name`, `updated`, `revision`, `default`, `required` and `url` | the subscriptions are on and the client carries one: the configurations its subscription hands out, each with the identifier it is asked by at the address of the subscription, the time it was last changed, the mark of its file, whether the client makes it active while it has none, whether it takes a newer file without asking, and the address the file is fetched at, see [subscriptions.md](subscriptions.md) |
 | `default` | none | the endpoint is the one the panel marks default: the client makes the configuration of this hello the one it connects with while it has none, see [configs.md](configs.md) |
+| `updates` | `sources`, `url`, `default`, `pin` | Client updates are enabled and at least one source remains. The last three fields describe the first source for older clients. See [Client updates over VPN](#client-updates-over-vpn). |
 | `update` | `required`, true | the endpoint is marked to be updated without asking: the client reads the file of its configuration again, replaces the one it holds and says the configuration was updated, see [configs.md](configs.md) |
 | `dns` | `mode`, `servers`, `resolver` | always: what the client, its template or the server picked for the `DNS` line of the file (`routing`, `panel`, `network`, `own` or `endpoint`), the name servers of that line, none for `network`, and the addresses the resolver of the panel answers the client on inside the tunnel while it runs, see [dns.md](dns.md#the-name-servers-of-a-file) |
 
@@ -114,6 +115,18 @@ A token that does not hold is refused with `{ error, message, time }`:
 | 403 | `unknown-peer` | the endpoint carries no such client, the client or the endpoint is off |
 | 403 | `bad-proof` | the proof does not come from the keys |
 | 403 | `replayed` | the nonce was already taken |
+
+## Client updates over VPN
+
+For the built-in catalogue, the server checks the VPN interface, IP family and destination TCP port
+against the active UFW rules. It omits a blocked address from the next `hello` and keeps the remaining
+sources in their configured order. If the server cannot determine access, it keeps the source and
+reports the uncertainty in **Overview** and **Diagnostics > Services**.
+
+To keep the administration port private, choose a separate update port and allow TCP access to that
+port from the intended VPN clients. Alternatively, configure another update source. Run **Check services**,
+reconnect the client and check for updates. A timeout indicates that the connection or request did not
+complete. An HTTP 404 for `stable/update.json` can mean the catalogue has no stable package yet.
 
 ## The measurement
 
@@ -220,8 +233,7 @@ client dials again and comes through once the panel answers.
 When the front does not come up or another service holds the port of the services, adding, changing or turning on
 the endpoint turns its `WebSocket proxy` off and answers `websocket-down` (409) with the reason and the number of
 the endpoint; the form shows the reason under the flag. A front that falls over later, a port of the services the
-host did not give and a port the firewall keeps closed show in the services of the overview, see
-[overview.md](overview.md).
+host did not give and a port the firewall keeps closed are reported under [Settings → Diagnostics → Services](diagnostics.md#services).
 
 An outbound of the `ws` kind proves its keys to the front of another AmneziaGeo server the same way, see
 [outbounds.md](outbounds.md).

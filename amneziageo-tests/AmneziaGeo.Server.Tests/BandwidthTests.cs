@@ -1,8 +1,13 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using AmneziaGeo.Server.Api.Clients;
+using AmneziaGeo.Server.Awg.Client;
+using AmneziaGeo.Server.Awg.Config;
+using AmneziaGeo.Server.Awg.Device;
 using AmneziaGeo.Server.Routing.Host;
 using AmneziaGeo.Server.Routing.Traffic;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace AmneziaGeo.Server.Tests;
 
@@ -504,6 +509,66 @@ public sealed class BandwidthTests
         Assert.DoesNotContain("rollback:", result.Message, StringComparison.Ordinal);
         Assert.Single(tools.Links);
         Assert.Equal("noqueue", tools.Qdiscs["awg0"].Single()["kind"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task TheMeterRechecksLimitsWhenThePolicyAddressOrInterfaceChanges()
+    {
+        using var bench = new Bench();
+        var draft = ConfigDefaults.Fresh("awg0") with { Address = ["10.8.0.1/24"] };
+        var endpoint = (await bench.Configs.AddAsync(draft, default).ConfigureAwait(false)).Record!;
+        var policy = new TrafficLimits(Enabled: true, DownloadBitsPerSecond: 1_000_000);
+        var profile = ClientDefaults.Fresh(endpoint.Id, "limited") with
+        {
+            Address = ["10.8.0.2/32"], OverrideLimits = true, Limits = policy,
+        };
+        var client = (await bench.Clients.AddAsync(profile, default).ConfigureAwait(false)).Record!;
+        var tools = new Tools();
+        var bandwidth = new ClientBandwidthHost(tools);
+        var kernel = new Kernel();
+        var peer = new AwgPeer { PublicKey = client.PublicKey };
+        var device = new AwgDevice { Name = endpoint.Name, Index = 10, Peers = [peer] };
+        kernel.Hold(device);
+        var ledger = new TrafficLedger(bench.Clock);
+        var network = new Ledger();
+        network.Links.Add(endpoint.Name);
+        var file = new InterfaceFile(new InterfaceFileOptions { KeepFile = false });
+        var host = new ClientHost(network, kernel, file, bench.Clock, ledger);
+        using var meter = new ClientMeter(bench.Scopes, kernel, host, ledger, bench.Clock,
+            NullLogger<ClientMeter>.Instance, bandwidth: bandwidth);
+        var lastTwoSeconds = TimeSpan.FromSeconds(2);
+        var beforeRecheck = TimeSpan.FromSeconds(28);
+
+        await meter.MeasureAsync(default).ConfigureAwait(false);
+        Assert.NotEmpty(tools.Calls);
+        tools.Calls.Clear();
+        bench.Clock.Pass(beforeRecheck);
+        await meter.MeasureAsync(default).ConfigureAwait(false);
+        Assert.Empty(tools.Calls);
+        bench.Clock.Pass(lastTwoSeconds);
+        await meter.MeasureAsync(default).ConfigureAwait(false);
+        Assert.NotEmpty(tools.Calls);
+
+        tools.Calls.Clear();
+        var replacement = device with { Index = 11 };
+        kernel.Hold(replacement);
+        await meter.MeasureAsync(default).ConfigureAwait(false);
+        Assert.NotEmpty(tools.Calls);
+
+        tools.Calls.Clear();
+        var changed = client with { Address = ["10.8.0.3/32"], Limits = policy with { DownloadBitsPerSecond = 2_000_000 } };
+        var saved = await bench.Clients.ChangeAsync(client.Id, changed, default).ConfigureAwait(false);
+        Assert.NotNull(saved.Record);
+        await meter.MeasureAsync(default).ConfigureAwait(false);
+        var appliedRate = tools.Classes["awg0"].Single()["options"]!["rate"]!.GetValue<long>();
+        Assert.Equal(250_000, appliedRate);
+        Assert.Contains(tools.Calls, call => call.Contains("10.8.0.3/32", StringComparison.Ordinal));
+
+        tools.Calls.Clear();
+        var changedClients = new[] { saved.Record! };
+        var ready = await host.PrepareLimits!(endpoint, changedClients, default).ConfigureAwait(false);
+        Assert.True(ready.IsDone, ready.Message);
+        Assert.NotEmpty(tools.Calls);
     }
 
     private static ClientBandwidth Client(long id, long upload, long download, params string[] addresses) =>

@@ -16,7 +16,12 @@ public static class AccessOutcome
     public const string Empty = "empty";
 
     /// <summary>
-    /// The other side reset or closed the TCP connection before it sent anything.
+    /// The other side closed the TCP connection before any response data was observed.
+    /// </summary>
+    public const string Closed = "closed";
+
+    /// <summary>
+    /// The other side reset the TCP connection before sending data.
     /// </summary>
     public const string Reset = "reset";
 
@@ -38,7 +43,7 @@ public static class AccessOutcome
     /// <summary>
     /// Every outcome a record can carry.
     /// </summary>
-    public static readonly IReadOnlyList<string> All = [Ok, Empty, Reset, Silent, Unreachable];
+    public static readonly IReadOnlyList<string> All = [Ok, Closed, Empty, Reset, Silent, Unreachable];
 
     /// <summary>
     /// The outcomes of the connections that did not get through.

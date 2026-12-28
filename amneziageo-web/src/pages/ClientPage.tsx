@@ -1,6 +1,8 @@
+import { ClientRemove } from "@/pages/ClientRemove"
 import { Navigate, Outlet, useLocation, useNavigate, useOutletContext, useParams, useSearchParams } from "react-router-dom"
 import { draftOf, useAddClient, useChangeClient, useClientDraft, useClients } from "@/api/clients"
 import type { Client } from "@/api/clients"
+import { downedOf } from "@/api/configs"
 import { scopes } from "@/api/scopes"
 import { ClientInfo } from "@/components/ClientInfo"
 import { ClientConfig } from "@/components/ClientConfig"
@@ -39,7 +41,14 @@ export function NewClient() {
       pending={add.isPending}
       error={add.error}
       key={revision}
-      onSave={(draft, leave) => void add.mutateAsync(draft).then((made) => leave(() => navigate(`/clients/${made.id}/settings`, { replace: true }))).catch(() => undefined)}
+      onSave={(draft, leave) =>
+        void add.mutateAsync(draft).then((made) => leave(() => navigate(`/clients/${made.id}/settings`, { replace: true }))).catch((error: unknown) => {
+          const saved = downedOf(error)
+          if (saved?.error === "inbound-access-not-applied") {
+            leave(() => navigate(`/clients/${saved.id}/settings`, { replace: true, state: { inboundFault: true } }))
+          }
+        })
+      }
       onCancel={() => { add.reset(); restart() }}
       onClose={() => navigate(back)}
     />
@@ -106,6 +115,7 @@ export function ClientExport() {
 
 export function ClientSettings() {
   const navigate = useNavigate()
+  const accessFault = (useLocation().state as { inboundFault?: boolean } | null)?.inboundFault === true
   const held = useOutletContext<Client>()
   const change = useChangeClient()
   const [revision, restart] = useEditorRevision()
@@ -118,10 +128,18 @@ export function ClientSettings() {
       self={held.id}
       pending={change.isPending}
       error={change.error}
-      onSave={(draft) => void change.mutateAsync({ id: held.id, draft }).then(restart).catch(() => undefined)}
+      accessFault={accessFault && revision === 0}
+      onSave={(draft, leave) =>
+        void change.mutateAsync({ id: held.id, draft }).then(() => {
+          if (accessFault) {
+            leave(() => navigate(`/clients/${held.id}/settings`, { replace: true, state: null }))
+          }
+          restart()
+        }).catch(() => undefined)
+      }
       onCancel={() => { change.reset(); restart() }}
       onClose={() => navigate(back)}
-      onRemove={() => navigate(`/clients/${held.id}/delete`)}
+      removal={(controls) => <ClientRemove {...controls} held={held} back={back} />}
     />
   )
 }

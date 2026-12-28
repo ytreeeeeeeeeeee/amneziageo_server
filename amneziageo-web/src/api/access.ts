@@ -7,7 +7,7 @@ export type Grouping = "domain" | "name" | "rule" | "way" | "client"
 
 export type Path = "local" | "relay"
 
-export type Outcome = "ok" | "empty" | "reset" | "silent" | "unreachable"
+export type Outcome = "ok" | "closed" | "empty" | "reset" | "silent" | "unreachable"
 
 export interface AccessState {
   isEnabled: boolean
@@ -66,7 +66,7 @@ export interface AccessSummary {
   verdicts: AccessCount[]
   ways: AccessCount[]
   paths: AccessCount[]
-  outcomes: AccessCount[]
+  outcomes: (AccessCount & { key: Outcome })[]
   groups: AccessGroup[]
   isCut: boolean
 }

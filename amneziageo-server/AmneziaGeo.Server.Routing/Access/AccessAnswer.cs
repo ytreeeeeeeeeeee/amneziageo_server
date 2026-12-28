@@ -1,3 +1,5 @@
+using System.Buffers.Binary;
+
 namespace AmneziaGeo.Server.Routing.Access;
 
 /// <summary>
@@ -58,7 +60,7 @@ public sealed record AccessAnswer(AccessKey Key, string? Outcome)
 
     private const byte Rst = 0x04;
 
-    private const byte Psh = 0x08;
+    private const int TcpHead = 20;
 
     private const int ControlHead = 8;
 
@@ -72,29 +74,35 @@ public sealed record AccessAnswer(AccessKey Key, string? Outcome)
             return null;
         }
 
-        var transport = packet[AccessFlow.Transport(packet)..];
+        var offset = AccessFlow.Transport(packet);
+        var transport = packet[offset..];
 
         return flow.Protocol switch
         {
-            AccessFlow.Tcp => transport.Length > Flags ? new AccessAnswer(AccessKey.Back(flow), Tcp(transport[Flags])) : null,
+            AccessFlow.Tcp => transport.Length > Flags ? new AccessAnswer(AccessKey.Back(flow), Tcp(packet, offset)) : null,
             Icmp or Icmp6 => Control(flow, transport),
             _ => new AccessAnswer(AccessKey.Back(flow), AccessOutcome.Ok),
         };
     }
 
-    private static string? Tcp(byte flags)
+    private static string? Tcp(ReadOnlySpan<byte> packet, int offset)
     {
+        var flags = packet[offset + Flags];
         if ((flags & Rst) != 0)
         {
             return AccessOutcome.Reset;
         }
 
-        if ((flags & Psh) != 0)
+        var header = (packet[offset + 12] >> 4) * 4;
+        var length = (packet[0] >> 4) == 4
+            ? BinaryPrimitives.ReadUInt16BigEndian(packet[2..]) - offset
+            : BinaryPrimitives.ReadUInt16BigEndian(packet[4..]);
+        if (header >= TcpHead && length > header)
         {
             return AccessOutcome.Ok;
         }
 
-        return (flags & Fin) != 0 ? AccessOutcome.Reset : null;
+        return (flags & Fin) != 0 ? AccessOutcome.Closed : null;
     }
 
     private static AccessAnswer? Control(AccessFlow flow, ReadOnlySpan<byte> transport)

@@ -163,6 +163,60 @@ public sealed class TrafficPeriodTests
         Assert.Equal(new ClientUsage(17, 33), restarted.Of(client.Id, "week", Noon).Used);
     }
 
+    [Fact]
+    public async Task RepeatedCheckpointKeysKeepTheLastReadingInEitherStore()
+    {
+        using var bench = new Bench(now: Noon);
+        var draft = ConfigDefaults.Fresh("awg1") with { Address = ["10.8.0.1/24"] };
+        var endpoint = (await bench.Configs.AddAsync(draft, default).ConfigureAwait(false)).Record!;
+        var profile = ClientDefaults.Fresh(endpoint.Id, "limited") with { Address = ["10.8.0.2/32"] };
+        var client = (await bench.Clients.AddAsync(profile, default).ConfigureAwait(false)).Record!;
+        var days = new TrafficStore(bench.Db);
+        var periods = new TrafficPeriodStore(bench.Db);
+        var date = DateOnly.FromDateTime(Noon.Date);
+        var tomorrow = date.AddDays(1);
+        var used = new ClientUsage(1, 2);
+        var seen = new ClientUsage(3, 4);
+        var recorded = new TrafficDay(client.Id, date, used, seen);
+        var lastDay = recorded with { Used = new ClientUsage(65, ulong.MaxValue) };
+        var monthEnd = Noon.AddMonths(1);
+        var month = new TrafficPeriod(client.Id, "month", Noon, monthEnd, default, default, "first", Noon);
+        var lastMonth = month with { Used = new ClientUsage(10, ulong.MaxValue), Generation = "second" };
+        var week = month with { Period = "week", EndsUtc = Noon.AddDays(7) };
+        var missing = client.Id + 1;
+        var nextDay = recorded with { Day = tomorrow };
+        var dayBatch = new[] { recorded, lastDay, nextDay, recorded with { ClientId = missing } };
+        var periodBatch = new[] { month, lastMonth, week, month with { ClientId = missing } };
+
+        await days.SaveAsync(dayBatch, default).ConfigureAwait(false);
+        await periods.SaveAsync(periodBatch, default).ConfigureAwait(false);
+        bench.Db.ChangeTracker.Clear();
+        var savedDays = await days.DaysAsync(client.Id, date, tomorrow, default).ConfigureAwait(false);
+        var savedPeriods = await periods.ReadAsync(default).ConfigureAwait(false);
+        var clamped = (ulong)long.MaxValue;
+
+        var dayUsage = new ClientUsage(65, clamped);
+        var savedMonth = lastMonth with { Used = new ClientUsage(10, clamped) };
+        Assert.Equal(2, savedDays.Count);
+        Assert.Equal(dayUsage, savedDays[0].Used);
+        Assert.Equal(nextDay, savedDays[1]);
+        Assert.Equal(2, savedPeriods.Count);
+        Assert.Contains(savedMonth, savedPeriods);
+        Assert.Contains(week, savedPeriods);
+
+        var dayUpdates = new[] { lastDay, recorded };
+        var monthUpdates = new[] { lastMonth, month };
+        await days.SaveAsync(dayUpdates, default).ConfigureAwait(false);
+        await periods.SaveAsync(monthUpdates, default).ConfigureAwait(false);
+        var updatedDays = await days.DaysAsync(client.Id, date, date, default).ConfigureAwait(false);
+        var updatedPeriods = await periods.ReadAsync(default).ConfigureAwait(false);
+
+        var updatedDay = Assert.Single(updatedDays);
+        Assert.Equal(recorded, updatedDay);
+        Assert.Contains(month, updatedPeriods);
+        Assert.Contains(week, updatedPeriods);
+    }
+
     private static TunnelClient Client(long id) => ClientDefaults.Fresh(1, $"client{id}") with { Id = id };
 
     private static IReadOnlyDictionary<long, string> Generations() => new Dictionary<long, string> { [1] = "generation-1", [2] = "generation-2" };

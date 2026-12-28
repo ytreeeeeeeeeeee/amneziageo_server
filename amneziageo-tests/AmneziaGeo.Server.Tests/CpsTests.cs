@@ -115,8 +115,12 @@ public class CpsTests
         Assert.True(ConfigRules.IsPlain(imported.Config.Obfuscation));
     }
 
-    [Fact]
-    public async Task TheApiKeepsDefaultAndFullSignaturesInClientExports()
+    [Theory]
+    [InlineData("quic")]
+    [InlineData("stun")]
+    [InlineData("sip")]
+    [InlineData("dns")]
+    public async Task TheApiKeepsPresetAndFullSignaturesInClientExports(string profile)
     {
         using var bench = new Bench();
         await using var app = await PlainWireGuardApiTests.CreateAsync(bench).ConfigureAwait(false);
@@ -125,11 +129,31 @@ public class CpsTests
         var shape = ConfigAnswers.Settings(fresh.Obfuscation);
         Assert.Equal(QuicSignature.Profile, fresh.Obfuscation.CpsProfile);
         Assert.NotNull(shape.I1);
-        var config = ConfigDefaults.Fresh("awg828") with { Host = "vpn.example", IsEnabled = false, Obfuscation = shape };
+        if (profile != QuicSignature.Profile)
+        {
+            var url = $"/api/configs/cps/{profile}";
+            using var generated = await api.PostAsync(url, null).ConfigureAwait(false);
+            generated.EnsureSuccessStatusCode();
+            var signature = await generated.Content.ReadFromJsonAsync<SignatureResponse>().ConfigureAwait(false);
+            shape = shape with { I1 = signature!.I1 };
+        }
+
+        var config = ConfigDefaults.Fresh("awg828") with
+        {
+            Host = "vpn.example",
+            IsEnabled = false,
+            Obfuscation = shape,
+            CpsProfile = profile,
+        };
         var body = Request(config);
         using var created = await api.PostAsJsonAsync("/api/configs", body).ConfigureAwait(false);
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);
         var saved = (await created.Content.ReadFromJsonAsync<ConfigResponse>().ConfigureAwait(false))!;
+        var endpoint = $"/api/configs/{saved.Id}";
+        var reopened = await api.GetFromJsonAsync<ConfigResponse>(endpoint).ConfigureAwait(false);
+        Assert.Equal(profile, reopened!.Obfuscation.CpsProfile);
+        var stored = ConfigAnswers.Settings(reopened.Obfuscation);
+        Assert.Equal(shape, stored);
         var pair = Curve25519.Create();
         using var made = await api.PostAsJsonAsync("/api/clients", new ClientRequest(saved.Id, "cps-client",
             pair.PrivateKey, pair.PublicKey, "", ["10.8.0.2/32"], false, "")).ConfigureAwait(false);
@@ -156,21 +180,46 @@ public class CpsTests
         {
             Assert.Contains("I" + index + " = " + full, fullExport.Text, StringComparison.Ordinal);
         }
+
+        using var restored = await api.PutAsJsonAsync(endpoint, body).ConfigureAwait(false);
+        restored.EnsureSuccessStatusCode();
+        var afterEdit = await api.GetFromJsonAsync<ConfigResponse>(endpoint).ConfigureAwait(false);
+        Assert.Equal(profile, afterEdit!.Obfuscation.CpsProfile);
+        var afterShape = ConfigAnswers.Settings(afterEdit.Obfuscation);
+        Assert.Equal(shape, afterShape);
+        var exportUrl = $"/api/clients/{client.Id}/config";
+        var afterExport = await api.GetFromJsonAsync<ClientConfigResponse>(exportUrl).ConfigureAwait(false);
+        Assert.Equal(exported.Text, afterExport!.Text);
     }
 
-    [Fact]
-    public async Task ProfileGenerationAndOutboundStorageKeepTheExactSignature()
+    [Theory]
+    [InlineData("quic")]
+    [InlineData("stun")]
+    [InlineData("sip")]
+    [InlineData("dns")]
+    public async Task ProfileGenerationAndOutboundStorageKeepTheExactSignature(string profile)
     {
         using var bench = new Bench();
         await using var app = await PlainWireGuardApiTests.CreateAsync(bench, configure: one => one.MapOutbounds()).ConfigureAwait(false);
         using var api = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
-        using var configProfile = await api.PostAsync("/api/configs/cps/quic", null).ConfigureAwait(false);
-        using var outboundProfile = await api.PostAsync("/api/outbounds/cps/quic", null).ConfigureAwait(false);
+        var configUrl = $"/api/configs/cps/{profile}";
+        var outboundUrl = $"/api/outbounds/cps/{profile}";
+        using var configProfile = await api.PostAsync(configUrl, null).ConfigureAwait(false);
+        using var outboundProfile = await api.PostAsync(outboundUrl, null).ConfigureAwait(false);
         configProfile.EnsureSuccessStatusCode();
         outboundProfile.EnsureSuccessStatusCode();
-        var configI1 = (await configProfile.Content.ReadFromJsonAsync<QuicProfileResponse>().ConfigureAwait(false))!.I1;
-        var outboundI1 = (await outboundProfile.Content.ReadFromJsonAsync<QuicProfileResponse>().ConfigureAwait(false))!.I1;
-        Assert.NotEqual(configI1, outboundI1);
+        var configI1 = (await configProfile.Content.ReadFromJsonAsync<SignatureResponse>().ConfigureAwait(false))!.I1;
+        var outboundI1 = (await outboundProfile.Content.ReadFromJsonAsync<SignatureResponse>().ConfigureAwait(false))!.I1;
+        if (profile == QuicSignature.Profile)
+        {
+            Assert.NotEqual(configI1, outboundI1);
+        }
+        else
+        {
+            Assert.Equal(configI1, outboundI1);
+            Assert.Contains("<r", configI1, StringComparison.Ordinal);
+        }
+
         Assert.True(CpsPacket.IsValid(configI1));
         Assert.True(CpsPacket.IsValid(outboundI1));
 
@@ -183,13 +232,13 @@ public class CpsTests
             Name = "awgout829", Host = "vpn.example", Port = 51820,
             PrivateKey = client.PrivateKey, PeerKey = host.PublicKey, Address = new[] { "10.83.0.2/32" },
             Mtu = 1330, Keepalive = 25, ClosePrivate = true,
-            Obfuscation = ConfigAnswers.Obfuscation(settings, true, QuicSignature.Profile),
+            Obfuscation = ConfigAnswers.Obfuscation(settings, true, profile),
         };
         using var made = await api.PostAsJsonAsync("/api/outbounds", body).ConfigureAwait(false);
         Assert.Equal(HttpStatusCode.Created, made.StatusCode);
         var saved = (await made.Content.ReadFromJsonAsync<AwgOutboundResponse>().ConfigureAwait(false))!;
         var stored = (await api.GetFromJsonAsync<AwgOutboundResponse>($"/api/outbounds/{saved.Id}").ConfigureAwait(false))!;
-        Assert.Equal(QuicSignature.Profile, stored.Obfuscation.CpsProfile);
+        Assert.Equal(profile, stored.Obfuscation.CpsProfile);
         Assert.Equal(outboundI1, stored.Obfuscation.I1);
         Assert.Equal(string.Empty, stored.Obfuscation.H1);
         Assert.Equal(string.Empty, stored.Obfuscation.H2);
@@ -205,6 +254,43 @@ public class CpsTests
         Assert.Null(cleared.Obfuscation.CpsProfile);
         Assert.Null(cleared.Obfuscation.I1);
         Assert.Equal(settings.HeaderProtectionKey, cleared.Obfuscation.HeaderProtectionKey);
+    }
+
+    [Theory]
+    [InlineData("dns", "stun")]
+    [InlineData("stun", "sip")]
+    [InlineData("sip", "dns")]
+    public void MismatchedPresetNamesAreNotSaved(string profile, string other)
+    {
+        var packet = CpsProfiles.Create(profile);
+        var settings = ConfigDefaults.Plain() with { I1 = packet };
+        var body = ConfigAnswers.Obfuscation(settings, true, other);
+        var result = ConfigAnswers.Profile(body);
+        Assert.Null(result);
+    }
+
+    [Theory]
+    [InlineData("stun")]
+    [InlineData("sip")]
+    [InlineData("dns")]
+    public void ManualPacketsDoNotInheritAPreset(string profile)
+    {
+        var packet = CpsProfiles.Create(profile);
+        var settings = ConfigDefaults.Plain() with { I1 = packet };
+        var body = ConfigAnswers.Obfuscation(settings, true, profile);
+        var imported = body with { CpsProfile = null };
+        var replaced = body with { I1 = "<r 16>" };
+        var chain = body with { I2 = "<r 16>" };
+        var manual = body with { CpsProfile = "custom" };
+        var unmarked = ConfigAnswers.Profile(imported);
+        var edited = ConfigAnswers.Profile(replaced);
+        var extended = ConfigAnswers.Profile(chain);
+        var custom = ConfigAnswers.Profile(manual);
+
+        Assert.Null(unmarked);
+        Assert.Null(edited);
+        Assert.Null(extended);
+        Assert.Equal("custom", custom);
     }
 
     [Fact]
@@ -270,7 +356,7 @@ public class CpsTests
         Assert.Null(outboundAfter.CpsProfile);
     }
 
-    private sealed record QuicProfileResponse(string I1);
+    private sealed record SignatureResponse(string I1);
 
     private static ConfigRequest Request(ServerConfig config) => new(config.Name, config.Host, config.ListenPort,
         [.. config.Address], [.. config.Dns], [.. config.AllowedIps], config.Mtu, config.Keepalive, false,

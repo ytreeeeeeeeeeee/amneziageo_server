@@ -11,7 +11,11 @@ export interface ReleaseRoad {
   home: string
 }
 
-let road: ReleaseRoad = { http: client, base: "/client-updates", home: "/settings/client-updates" }
+let road: ReleaseRoad = { http: client, base: "/client-updates", home: "/updates" }
+
+export function releaseRoad(): ReleaseRoad {
+  return road
+}
 
 export function takeReleaseRoad(next: ReleaseRoad): void {
   road = next
@@ -43,8 +47,14 @@ export const channelWords: Record<string, TextKey> = {
 
 export const releasesPerPage = 20
 
+export interface ClientUpdateSource {
+  url: string
+  pin: string
+}
+
 export interface ClientUpdateDraft {
   isEnabled: boolean
+  linkedOnly: boolean
   source: string
   address: string
   token: string
@@ -52,6 +62,7 @@ export interface ClientUpdateDraft {
   port: number
   path: string
   default: boolean
+  additionalSources: ClientUpdateSource[]
 }
 
 export interface StoreStatus {
@@ -133,10 +144,13 @@ export function useSaveClientUpdates() {
   const queryClient = useQueryClient()
 
   return useMutation({
+    mutationKey: ["settings", "updates"],
     mutationFn: async (draft: ClientUpdateDraft) => (await client.put<ClientUpdates>("/client-updates", sent(draft))).data,
     onSuccess: async (saved) => {
       queryClient.setQueryData(["client-updates"], saved)
-      await queryClient.invalidateQueries({ queryKey: ["client-releases"] })
+      await queryClient.invalidateQueries({ queryKey: ["client-updates", "sync"] })
+      await queryClient.invalidateQueries({ queryKey: ["components"] })
+      await queryClient.invalidateQueries({ queryKey: ["client-releases"], refetchType: saved.isEnabled ? "active" : "none" })
       await queryClient.invalidateQueries({ queryKey: ["services"] })
     },
   })
@@ -236,6 +250,7 @@ export function fileFault(error: unknown): FileFault | null {
 export function draftOf(one: ClientUpdates): ClientUpdateDraft {
   return {
     isEnabled: one.isEnabled,
+    linkedOnly: one.linkedOnly ?? false,
     source: one.source,
     address: one.address,
     token: one.token,
@@ -243,6 +258,7 @@ export function draftOf(one: ClientUpdates): ClientUpdateDraft {
     port: one.port,
     path: one.path,
     default: one.default,
+    additionalSources: one.additionalSources ?? [],
   }
 }
 

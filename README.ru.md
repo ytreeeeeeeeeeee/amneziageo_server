@@ -1,6 +1,6 @@
 # AmneziaGeo Server
 
-[English](README.md) | **Русский**
+[English](README.md) | **Русский** | [简体中文](README.zh-CN.md)
 
 Сервер AmneziaGeo - панель управления сервером AmneziaWG на Linux. Предоставляет клиентам VPN-доступ к удалённой сети и управляет подключениями: сама поднимает интерфейсы туннеля в ядре, ведёт клиентов и выдаёт им конфигурации файлом, QR-кодом, ссылкой и подпиской, считает трафик, а трафик клиентов умеет направлять дальше: по гео-базам и доменам через другие серверы, через сам хост или в блок. Работает на Debian и Ubuntu с модулем `amneziawg` в ядре, службой или в Docker, на amd64 и arm64.
 
@@ -27,6 +27,10 @@
 Сборка, устройство репозитория, подмодули и выпуски: [для разработчика](https://bor-project.github.io/amneziageo_server/build.ru.html), [HTTP API](https://bor-project.github.io/amneziageo_server/api.ru.html).
 
 Справочник по разделам на английском, он пишется вместе с кодом: список в [README.md](README.md#for-developers).
+
+## Связь с автором
+
+[bor.project.mail@gmail.com](mailto:bor.project.mail@gmail.com)
 
 ## Лицензия
 

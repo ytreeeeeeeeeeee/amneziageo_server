@@ -215,7 +215,7 @@ public static class ReleaseDatabases
         }
     }
 
-    private static string Key(string identity)
+    internal static string Key(string identity)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(identity);
         if (identity.Contains('\n', StringComparison.Ordinal) || identity.Contains('\r', StringComparison.Ordinal))

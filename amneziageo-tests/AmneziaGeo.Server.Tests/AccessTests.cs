@@ -368,12 +368,62 @@ public class AccessTests
     }
 
     [Theory]
-    [InlineData(0x18, AccessOutcome.Ok)]
-    [InlineData(0x19, AccessOutcome.Ok)]
-    [InlineData(0x14, AccessOutcome.Reset)]
-    [InlineData(0x11, AccessOutcome.Reset)]
-    public void DataOrAResetSettlesATcpConnection(byte flags, string outcome) =>
-        Assert.Equal(outcome, AccessAnswer.Read(Back("142.250.1.1", "10.8.1.2", AccessFlow.Tcp, 443, flags))?.Outcome);
+    [InlineData(0x18, 1, AccessOutcome.Ok)]
+    [InlineData(0x19, 1, AccessOutcome.Ok)]
+    [InlineData(0x11, 1, AccessOutcome.Ok)]
+    [InlineData(0x14, 0, AccessOutcome.Reset)]
+    [InlineData(0x15, 0, AccessOutcome.Reset)]
+    [InlineData(0x1C, 1, AccessOutcome.Reset)]
+    [InlineData(0x01, 0, AccessOutcome.Closed)]
+    [InlineData(0x11, 0, AccessOutcome.Closed)]
+    [InlineData(0x19, 0, AccessOutcome.Closed)]
+    public void TcpDistinguishesDataResetAndOrderlyClose(byte flags, int bytes, string outcome)
+    {
+        var packet = Back("142.250.1.1", "10.8.1.2", AccessFlow.Tcp, 443, flags, bytes);
+
+        Assert.Equal(outcome, AccessAnswer.Read(packet)?.Outcome);
+    }
+
+    [Theory]
+    [InlineData(32, AccessOutcome.Closed)]
+    [InlineData(512, AccessOutcome.Ok)]
+    public void Ipv6FinUsesTheDeclaredLengthIncludingTcpOptions(ushort length, string outcome)
+    {
+        var packet = new byte[AccessDefaults.Snap];
+        Six("2001:db8::1", "fd00::2", AccessFlow.Tcp, 443).CopyTo(packet, 0);
+        BinaryPrimitives.WriteUInt16BigEndian(packet.AsSpan(4), length);
+        packet[52] = 0x80;
+        packet[53] = 0x11;
+
+        Assert.Equal(outcome, AccessAnswer.Read(packet)?.Outcome);
+    }
+
+    [Theory]
+    [InlineData(false, 0x11, AccessOutcome.Closed)]
+    [InlineData(false, 0x14, AccessOutcome.Reset)]
+    [InlineData(true, 0x11, AccessOutcome.Ok)]
+    [InlineData(true, 0x14, AccessOutcome.Ok)]
+    public void TcpFinishesOnceWithoutWaitingForATimeout(bool data, byte flags, string outcome)
+    {
+        var watch = new AccessWatch();
+        var record = Went(AccessVerdict.Host);
+        watch.Take(record);
+        Hear(0x12);
+        if (data)
+        {
+            Hear(0x18, 1);
+        }
+
+        Hear(flags);
+        Assert.Equal(outcome, Assert.Single(watch.Due(record.At)).Outcome);
+        Assert.Empty(watch.Due(record.At + AccessDefaults.LongestAnswer));
+
+        void Hear(byte control, int bytes = 0)
+        {
+            var packet = Back(record.Target, record.Source, AccessFlow.Tcp, 443, control, bytes);
+            watch.Hear(AccessAnswer.Read(packet)!, record.At);
+        }
+    }
 
     [Fact]
     public void AnyPacketBackSettlesUdp()
@@ -705,10 +755,12 @@ public class AccessTests
         return packet;
     }
 
-    private static byte[] Back(string source, string target, int protocol, ushort port, byte flags)
+    private static byte[] Back(string source, string target, int protocol, ushort port, byte flags, int bytes = 0)
     {
-        var packet = new byte[40];
+        var packet = new byte[40 + bytes];
         packet[0] = 0x45;
+        BinaryPrimitives.WriteUInt16BigEndian(packet.AsSpan(2), (ushort)packet.Length);
+        packet[32] = 0x50;
         packet[9] = (byte)protocol;
         IPAddress.Parse(source).GetAddressBytes().CopyTo(packet, 12);
         IPAddress.Parse(target).GetAddressBytes().CopyTo(packet, 16);

@@ -21,6 +21,7 @@ export function useSetAwg() {
   const queries = useQueryClient()
 
   return useMutation({
+    mutationKey: ["power", "amnezia"],
     mutationFn: async (running: boolean) => (await client.put<AwgState>("/panel/awg", { running }, { timeout: 90000 })).data,
     onMutate: () => queries.cancelQueries({ queryKey: key }),
     onSuccess: async (state) => {
@@ -30,6 +31,7 @@ export function useSetAwg() {
     onSettled: async (_state, error) => {
       await Promise.all([
         error && queries.invalidateQueries({ queryKey: key }),
+        queries.invalidateQueries({ queryKey: ["components"] }),
         queries.invalidateQueries({ queryKey: ["overview"] }),
         queries.invalidateQueries({ queryKey: ["services"] }),
         queries.invalidateQueries({ queryKey: ["configs"] }),

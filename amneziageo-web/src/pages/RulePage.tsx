@@ -1,3 +1,4 @@
+import { RuleRemove } from "@/pages/RuleRemove"
 import { Navigate, useLocation, useNavigate, useParams } from "react-router-dom"
 import { trafficDraft, useAddTrafficRule, useChangeTrafficRule, useFreshTrafficRule, useTrafficRules } from "@/api/trafficRules"
 import { complaint } from "@/api/auth"
@@ -49,7 +50,6 @@ function NewRule() {
 
 function HeldRule({ ruleId }: { ruleId: number }) {
   const t = useText()
-  const navigate = useNavigate()
   const back = useAddressReturn()
   const rules = useTrafficRules()
   const change = useChangeTrafficRule()
@@ -64,5 +64,5 @@ function HeldRule({ ruleId }: { ruleId: number }) {
 
   return <RuleForm key={`${held.id}:${revision}`} start={trafficDraft(held)} self={held.id} returning={returning} pending={change.isPending} error={change.error}
     onSave={(draft) => void change.mutateAsync({ id: held.id, draft }).then(restart).catch(() => undefined)} onCancel={() => { change.reset(); restart() }}
-    onClose={() => back(held.id)} onRemove={() => navigate(`/routing/addresses/${held.id}/delete`)} />
+    onClose={() => back(held.id)} removal={(controls) => <RuleRemove {...controls} held={held} />} />
 }

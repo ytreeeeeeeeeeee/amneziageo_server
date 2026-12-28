@@ -1,7 +1,10 @@
+import { FormFooter } from "@/components/FormFooter"
+import { RequestProblem } from "@/components/RequestProblem"
 import { useState } from "react"
 import { useNavigate } from "react-router-dom"
 import { EditorClose, useEditorExit } from "@/components/EditorExit"
 import { complaint } from "@/api/auth"
+import { useEmbedded } from "@/api/components"
 import { useConfigs } from "@/api/configs"
 import { useFailure } from "@/api/failure"
 import { outside, usePortState } from "@/api/firewall"
@@ -9,6 +12,8 @@ import type { Holding } from "@/api/firewall"
 import { draftOf, useNameSample, usePanel, useProxyNameSample, useSavePanel } from "@/api/panel"
 import type { Panel, PanelDraft } from "@/api/panel"
 import { scopes } from "@/api/scopes"
+import { busy, useSelectUpdateChannel, useUpdate } from "@/api/update"
+import type { UpdateChannel } from "@/api/update"
 import { CertificateCatalog } from "@/components/CertificateCatalog"
 import { KeepQuestion, PortNote } from "@/components/PortNote"
 import { PanelCertificateInfo } from "@/components/PanelCertificateInfo"
@@ -16,7 +21,7 @@ import { Count, Flag, Help, Line, Multi, Part, Pick } from "@/components/fields"
 import { defaultName, defaultProxyName, fillName, fillProxyName, proxyNameKeys, unknownKeys } from "@/components/names"
 import { manual, useOpening } from "@/components/opening"
 import { socketFault } from "@/components/ports"
-import { footer, label, primary, secondary } from "@/components/styles"
+import { label, primary, secondary } from "@/components/styles"
 import { languageNames, useText } from "@/i18n"
 import type { TextKey } from "@/i18n"
 import { holds } from "@/store/authSlice"
@@ -45,29 +50,43 @@ function Settings({ part }: { part: Side }) {
   const panel = usePanel()
   const failed = useFailure(panel)
   const may = holds(user, scopes.manageAccess)
+  const managesUpdates = holds(user, scopes.manageUpdates)
 
   if (panel.data === undefined) {
     return failed !== null ? (
-      <div className="mt-4 text-sm text-alarm">{t(complaint(failed))}</div>
+      <div className="mt-4 text-sm text-alarm"><RequestProblem error={failed} /></div>
     ) : (
       <div className="mt-4 text-sm text-muted">{t("page.loading")}</div>
     )
   }
 
-  return <Editor settings={panel.data} may={may} part={part} />
+  return <Editor settings={panel.data} may={may} managesUpdates={managesUpdates} part={part} />
 }
 
-function Editor({ settings, may, part }: { settings: Panel; may: boolean; part: Side }) {
+function Editor({ settings, may, managesUpdates, part }: { settings: Panel; may: boolean; managesUpdates: boolean; part: Side }) {
   const t = useText()
   const dispatch = useAppDispatch()
   const navigate = useNavigate()
   const kept = useAppSelector((s) => s.drafts.panel)
   const [fault, setFault] = useState<TextKey | null>(null)
   const save = useSavePanel()
-  const names = useNameSample(part === "names")
-  const proxyNames = useProxyNameSample(part === "names")
+  const update = useUpdate(part === "server")
+  const selectChannel = useSelectUpdateChannel()
+  const updateFault = useFailure(selectChannel)
+  const embedded = useEmbedded()
+  const vpn = embedded("amnezia")
+  const proxy = embedded("proxy")
+  const templateWidth = vpn && proxy ? "" : "sm:col-span-2"
+  const names = useNameSample(part === "names" && vpn)
+  const proxyNames = useProxyNameSample(part === "names" && proxy)
   const saved = draftOf(settings)
-  const draft = { ...saved, ...kept }
+  const draft = {
+    ...saved,
+    ...kept,
+    nameTemplate: vpn && kept ? kept.nameTemplate : saved.nameTemplate,
+    proxyNameTemplate: proxy && kept ? kept.proxyNameTemplate : saved.proxyNameTemplate,
+  }
+  const dirty = !same(draft, saved)
   const { able, reach, ufw } = useOpening(scopes.manageAccess)
   const [opening, setOpening] = useState(false)
   const [asking, setAsking] = useState(false)
@@ -78,13 +97,13 @@ function Editor({ settings, may, part }: { settings: Panel; may: boolean; part: 
   const blocked = closed && moved && !ahead && !opening
   const previous = settings.opened && moved && outside(saved.listen) ? [`${saved.port}/tcp`] : []
   const portLabel = `${draft.port}/tcp`
-  const configs = useConfigs().data ?? []
-  const socket = socketFault(t, configs, draft.port, draft.path)
+  const configs = useConfigs(part === "server" && vpn)
+  const socket = part === "server" && vpn ? socketFault(t, configs.data ?? [], draft.port, draft.path) : ""
   const domain = domainOf(draft, settings.certificateRoot)
   const template = draft.nameTemplate.trim() || defaultName
-  const strange = unknownKeys(template)
+  const strange = vpn ? unknownKeys(template) : []
   const proxyTemplate = draft.proxyNameTemplate.trim() || defaultProxyName
-  const proxyStrange = unknownKeys(proxyTemplate, proxyNameKeys)
+  const proxyStrange = proxy ? unknownKeys(proxyTemplate, proxyNameKeys) : []
   const sample =
     strange.length === 0 && names.data !== undefined && names.data.stamp.length > 0
       ? fillName(template, names.data.values, names.data.stamp)
@@ -137,7 +156,7 @@ function Editor({ settings, may, part }: { settings: Panel; may: boolean; part: 
     void keep(opening ? { opened: true } : {})
   }
 
-  const { prompt } = useEditorExit(may && (kept !== null || opening), save.isPending, drop)
+  const { prompt } = useEditorExit(may && (dirty || opening), save.isPending, drop)
 
   function drop() {
     setFault(null)
@@ -191,6 +210,7 @@ function Editor({ settings, may, part }: { settings: Panel; may: boolean; part: 
                 <PortNote
                   port={portLabel}
                   state={port.data?.state}
+                  checking={port.isFetching}
                   ahead={ahead}
                   able={able}
                   manual={manual(t, reach, portLabel, "settings.portClosed")}
@@ -221,49 +241,68 @@ function Editor({ settings, may, part }: { settings: Panel; may: boolean; part: 
             <option value="ru">{languageNames.ru}</option>
           </Pick>
 
-          <div className="sm:col-span-2">
-            <Flag
-              id="panel-prereleases"
-              caption={t("settings.prereleases")}
-              value={draft.prereleases}
-              onChange={(prereleases) => set({ prereleases })}
-            />
-          </div>
+          {update.data?.testAvailable ? (
+            <Pick
+              id="panel-update-channel"
+              caption={t("settings.updateChannel")}
+              value={update.data.channel}
+              disabled={!managesUpdates || selectChannel.isPending || busy(update.data)}
+              onChange={(channel) => selectChannel.mutate(channel as UpdateChannel)}
+              note={updateFault !== null && <span className="text-alarm"><RequestProblem error={updateFault} /></span>}
+            >
+              <option value="stable">{t("channel.stable")}</option>
+              <option value="beta">{t("channel.beta")}</option>
+              <option value="test">{t("channel.test")}</option>
+            </Pick>
+          ) : (
+            <div className="sm:col-span-2">
+              <Flag
+                id="panel-prereleases"
+                caption={t("settings.prereleases")}
+                value={draft.prereleases}
+                onChange={(prereleases) => set({ prereleases })}
+              />
+            </div>
+          )}
         </Part>
       ) : part === "names" ? (
         <Part title={t("tab.nameTemplates")}>
-          <div className="min-w-0 [overflow-wrap:anywhere]">
-            <Line
-              id="panel-name-template"
-              caption={
-                <span className="flex items-center gap-1">
-                  {t("settings.nameTemplate")}
-                  <Help text={t("settings.nameKeys")} />
-                </span>
-              }
-              value={draft.nameTemplate}
-              placeholder={defaultName}
-              onChange={(nameTemplate) => set({ nameTemplate })}
-              preview={sample}
-              fault={strange.length > 0 ? t("settings.nameUnknown", { list: strange.join(", ") }) : ""}
-            />
-          </div>
-          <div className="min-w-0 [overflow-wrap:anywhere]">
-            <Line
-              id="panel-proxy-name-template"
-              caption={
-                <span className="flex items-center gap-1">
-                  {t("settings.proxyNameTemplate")}
-                  <Help text={t("settings.proxyNameKeys")} />
-                </span>
-              }
-              value={draft.proxyNameTemplate}
-              placeholder={defaultProxyName}
-              onChange={(proxyNameTemplate) => set({ proxyNameTemplate })}
-              preview={proxySample}
-              fault={proxyStrange.length > 0 ? t("settings.nameUnknown", { list: proxyStrange.join(", ") }) : ""}
-            />
-          </div>
+          {vpn && (
+            <div className={`min-w-0 [overflow-wrap:anywhere] ${templateWidth}`}>
+              <Line
+                id="panel-name-template"
+                caption={
+                  <span className="flex items-center gap-1">
+                    {t("settings.nameTemplate")}
+                    <Help text={t("settings.nameKeys")} />
+                  </span>
+                }
+                value={draft.nameTemplate}
+                placeholder={defaultName}
+                onChange={(nameTemplate) => set({ nameTemplate })}
+                preview={sample}
+                fault={strange.length > 0 ? t("settings.nameUnknown", { list: strange.join(", ") }) : ""}
+              />
+            </div>
+          )}
+          {proxy && (
+            <div className={`min-w-0 [overflow-wrap:anywhere] ${templateWidth}`}>
+              <Line
+                id="panel-proxy-name-template"
+                caption={
+                  <span className="flex items-center gap-1">
+                    {t("settings.proxyNameTemplate")}
+                    <Help text={t("settings.proxyNameKeys")} />
+                  </span>
+                }
+                value={draft.proxyNameTemplate}
+                placeholder={defaultProxyName}
+                onChange={(proxyNameTemplate) => set({ proxyNameTemplate })}
+                preview={proxySample}
+                fault={proxyStrange.length > 0 ? t("settings.nameUnknown", { list: proxyStrange.join(", ") }) : ""}
+              />
+            </div>
+          )}
         </Part>
       ) : (
         <Part title={t("settings.partCertificate")}>
@@ -304,13 +343,11 @@ function Editor({ settings, may, part }: { settings: Panel; may: boolean; part: 
         </>
       )}
 
-      {fault !== null && <div className="text-sm text-alarm">{t(fault)}</div>}
-
-      <div className={footer}>
+      <FormFooter word={fault}>
         <button
           type="button"
           className={secondary}
-          disabled={(kept === null && !opening) || save.isPending}
+          disabled={(!dirty && !opening) || save.isPending}
           onClick={drop}
         >
           {t("settings.cancel")}
@@ -318,13 +355,13 @@ function Editor({ settings, may, part }: { settings: Panel; may: boolean; part: 
         <button
           type="button"
           className={primary}
-          disabled={!may || (kept === null && !opening) || save.isPending || blocked || socket.length > 0
+          disabled={!may || (!dirty && !opening) || save.isPending || blocked || socket.length > 0
             || (part === "names" && (strange.length > 0 || proxyStrange.length > 0))}
           onClick={go}
         >
           {t("settings.save")}
         </button>
-      </div>
+      </FormFooter>
 
       {asking && (
         <KeepQuestion

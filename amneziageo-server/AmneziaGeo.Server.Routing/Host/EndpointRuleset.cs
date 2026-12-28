@@ -40,8 +40,18 @@ public static class EndpointRuleset
             Sets(text, config, Open(taken, config));
         }
 
+        var access = taken.Select(client => (Client: client, Config: live.FirstOrDefault(config => config.Id == client.ConfigId)))
+            .Where(one => one.Config is not null)
+            .Select(one => (one.Client, Config: one.Config!, Policy: InboundAccessPolicy.Taken(one.Client, one.Config!)))
+            .Where(one => one.Policy is not null).ToArray();
+        foreach (var one in access)
+        {
+            SourceSets(text, one.Client, one.Policy!, live, taken);
+        }
+
         Postrouting(text, live, uplink);
-        Forward(text, live);
+        Forward(text, live, access);
+        Output(text, access);
         text.Append("}\n");
 
         return text.ToString();
@@ -86,11 +96,23 @@ public static class EndpointRuleset
         text.Append("\t}\n\n");
     }
 
-    private static void Forward(StringBuilder text, IReadOnlyList<ServerConfig> configs)
+    private static void Forward(StringBuilder text, IReadOnlyList<ServerConfig> configs,
+        IReadOnlyList<(TunnelClient Client, ServerConfig Config, InboundAccessPolicy? Policy)> access)
     {
         text.Append("\tchain forward {\n");
         text.Append("\t\ttype filter hook forward priority filter; policy accept;\n");
         text.Append("\t\tct state established,related accept\n");
+        foreach (var one in access)
+        {
+            foreach (var range in Points(one.Client.Address))
+            {
+                var family = Family(range);
+                text.Append("\t\toifname \"").Append(one.Config.Name).Append("\" ").Append(family)
+                    .Append(" daddr ").Append(range).Append(" iifname . ").Append(family)
+                    .Append(" saddr @").Append(SourceSet(one.Client.Id, range.IsSix)).Append(" accept\n");
+            }
+        }
+
         foreach (var config in configs)
         {
             Reach(text, config.Name, "ip", Set4(config.Id));
@@ -117,9 +139,56 @@ public static class EndpointRuleset
     [
         .. clients
             .Where(client => client.ConfigId == config.Id
-                && InboundName.Taken(client.Inbound, config.Inbound) == ClientInbound.Network)
+                && InboundAccessPolicy.Taken(client, config) is null
+                && InboundAccessPolicy.Legacy(client, config) == ClientInbound.Network)
             .SelectMany(client => Points(client.Address))
     ];
+
+    private static void SourceSets(StringBuilder text, TunnelClient target, InboundAccessPolicy policy,
+        IReadOnlyList<ServerConfig> configs, IReadOnlyList<TunnelClient> clients)
+    {
+        var sources = InboundSources.Clients(policy, target, configs, clients);
+        foreach (var six in new[] { false, true })
+        {
+            var values = sources.SelectMany(source => Points(source.Address).Where(range => range.IsSix == six)
+                .Select(range => $"\"{configs.First(config => config.Id == source.ConfigId).Name}\" . {range.Address}"))
+                .Distinct(StringComparer.Ordinal).ToArray();
+            text.Append("\tset ").Append(SourceSet(target.Id, six)).Append(" {\n\t\ttype ifname . ")
+                .Append(six ? "ipv6_addr" : "ipv4_addr").Append("\n");
+            if (values.Length > 0)
+            {
+                text.Append("\t\telements = { ").Append(string.Join(", ", values)).Append(" }\n");
+            }
+
+            text.Append("\t}\n\n");
+        }
+    }
+
+    private static void Output(StringBuilder text,
+        IReadOnlyList<(TunnelClient Client, ServerConfig Config, InboundAccessPolicy? Policy)> access)
+    {
+        text.Append("\tchain output {\n\t\ttype filter hook output priority filter; policy accept;\n")
+            .Append("\t\tct state established,related accept\n")
+            .Append("\t\ticmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem, nd-neighbor-solicit, nd-neighbor-advert } accept\n");
+        foreach (var one in access)
+        {
+            foreach (var range in Points(one.Client.Address))
+            {
+                var match = $"\t\toifname \"{one.Config.Name}\" {Family(range)} daddr {range}";
+                if (one.Client.Disconnect)
+                {
+                    text.Append(match).Append(" tcp dport ").Append(ClientServicePorts.Disconnect).Append(" accept\n");
+                }
+
+                text.Append(match).Append(one.Policy is { Server: true } or { All: true } ? " accept\n" : " drop\n");
+            }
+        }
+
+        text.Append("\t}\n");
+    }
+
+    private static string SourceSet(long id, bool six) =>
+        string.Create(CultureInfo.InvariantCulture, $"src{id}{(six ? "v6" : "v4")}");
 
     private static string Set4(long configId) => Name(configId, "v4");
 

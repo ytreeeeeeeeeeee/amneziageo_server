@@ -1,5 +1,6 @@
 using AmneziaGeo.Server.Core.Tls;
 using AmneziaGeo.Server.Api.Auth;
+using AmneziaGeo.Server.Api.Status;
 using AmneziaGeo.Server.Api.Rules;
 using AmneziaGeo.Server.Api.Proxies;
 using AmneziaGeo.Server.Api.Web;
@@ -39,15 +40,15 @@ public static class TemplateEndpoints
         reading.MapGet("/{id:long}", FindAsync);
 
         var writing = routes.MapGroup(prefix).RequireScope(Scopes.ManageClients);
-        writing.MapPost("/", AddAsync);
+        writing.MapPost("/", AddAsync).Recheck(ServiceChecks.Resolver).NotifyPeers("amnezia", "subscriptions");
         writing.MapPost("/preview", PreviewAsync);
-        writing.MapPut("/{id:long}", ChangeAsync);
-        writing.MapPut("/default/clients", FreeAsync);
-        writing.MapPut("/default", ChangeDefaultAsync);
-        writing.MapPost("/default/reset", ResetDefaultAsync);
-        writing.MapPost("/default/refresh", RefreshDefaultAsync);
-        writing.MapPost("/{id:long}/refresh", RefreshAsync);
-        writing.MapDelete("/{id:long}", RemoveAsync);
+        writing.MapPut("/{id:long}", ChangeAsync).Recheck(ServiceChecks.Resolver).NotifyPeers("amnezia", "subscriptions");
+        writing.MapPut("/default/clients", FreeAsync).Recheck(ServiceChecks.Resolver).NotifyPeers("amnezia", "subscriptions");
+        writing.MapPut("/default", ChangeDefaultAsync).Recheck(ServiceChecks.Resolver).NotifyPeers("amnezia", "subscriptions");
+        writing.MapPost("/default/reset", ResetDefaultAsync).Recheck(ServiceChecks.Resolver).NotifyPeers("amnezia", "subscriptions");
+        writing.MapPost("/default/refresh", RefreshDefaultAsync).Recheck(ServiceChecks.Resolver).NotifyPeers("amnezia", "subscriptions");
+        writing.MapPost("/{id:long}/refresh", RefreshAsync).Recheck(ServiceChecks.Resolver).NotifyPeers("amnezia", "subscriptions");
+        writing.MapDelete("/{id:long}", RemoveAsync).Recheck(ServiceChecks.Resolver).NotifyPeers("amnezia", "subscriptions");
     }
 
     private static async Task<IResult> ListAsync(TemplateStore store, CancellationToken ct)
@@ -297,7 +298,7 @@ public static class TemplateEndpoints
             return Refuse(StatusCodes.Status400BadRequest, fault.Code, fault.Message);
         }
 
-        var found = await refresher.FindAsync(entries, request.StandIns ?? false, ct, dns).ConfigureAwait(false);
+        var found = await refresher.FindAsync(entries, request.StandIns ?? TemplateDefaults.RouteByName, ct, dns).ConfigureAwait(false);
 
         return Results.Ok(TemplateAnswers.Preview(found, request.Entries));
     }

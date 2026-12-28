@@ -36,14 +36,17 @@ public static partial class HandoverCommand
                 Told("IMAGE"),
                 Told("FROM"),
                 Told("TAG"),
-                Told("DATA"));
+                Told("DATA"),
+                Optional("BACKUP_ID"),
+                Optional("BACKUP_IDENTITY"),
+                Optional("COMPOSE_TAG"));
             using var engine = new DockerEngine(DockerUpdater.InnerSocket);
 
             return await MoveAsync(engine, move, ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            Say(ex.Message);
+            Console.Error.WriteLine(ex);
 
             return 1;
         }
@@ -66,6 +69,28 @@ public static partial class HandoverCommand
 
     public static async Task<int> MoveAsync(DockerEngine engine, Handover move, CancellationToken ct)
     {
+        using var operation = UpdateOperation.Enter(move.Data);
+        var composeTag = move.ComposeTag ?? move.To;
+        if (!ImageTag().IsMatch(composeTag)
+            || (move.ComposeTag is not null && !move.Image.EndsWith(":" + composeTag, StringComparison.Ordinal)))
+        {
+            throw new InvalidDataException("the image tag for compose is invalid");
+        }
+
+        var selected = move.BackupId is { Length: > 0 } snapshot ? UpdateBackups.Find(move.Data, snapshot) : null;
+        if ((move.BackupId is not null || move.BackupIdentity is not null)
+            && (selected is null || !selected.HasDatabase || selected.Identity != move.BackupIdentity))
+        {
+            throw new InvalidDataException("the selected database snapshot changed or is missing");
+        }
+
+        var target = selected is null ? null : UpdateBackups.DockerBuild(selected);
+        if (selected is not null && (target is null
+            || DockerEngine.Text((await engine.ImageAsync(move.Image, ct).ConfigureAwait(false))["Id"]) != target))
+        {
+            throw new InvalidDataException("the target Docker image does not match the database snapshot");
+        }
+
         Say($"moving {move.Service} of {move.Project} from {move.From} to {move.Image}");
         var id = await FoundAsync(engine, move, ct).ConfigureAwait(false);
         var container = await engine.ContainerAsync(id, ct).ConfigureAwait(false);
@@ -76,6 +101,11 @@ public static partial class HandoverCommand
         {
             throw new InvalidOperationException($"the daemon did not identify container {id} and its image build");
         }
+        if (target == build)
+        {
+            throw new InvalidDataException("the image selected for rollback is already running");
+        }
+
         var baseline = await engine.ImageAsync(build, ct).ConfigureAwait(false);
         var spare = name + "-" + move.From;
         await FreeAsync(engine, spare, ct).ConfigureAwait(false);
@@ -93,12 +123,28 @@ public static partial class HandoverCommand
             await engine.StopAsync(id, Stopping, ct).ConfigureAwait(false);
             stopped = true;
             backup = ReleaseDatabases.Save(move.Data, "docker:" + build);
-            env = Tag(move.Folder, move.To);
+            if (selected is not null)
+            {
+                if (backup.Length == 0)
+                {
+                    throw new InvalidDataException("the current database snapshot could not be saved");
+                }
+
+                ReleaseDatabases.Restore(move.Data, selected.Path);
+            }
+
+            env = Tag(move.Folder, composeTag);
             tagged = true;
             await engine.RenameAsync(id, spare, ct).ConfigureAwait(false);
             renamed = true;
             Say($"starting {name} on {move.Image}");
             made = await engine.CreateAsync(name, DockerSwap.Spec(container, baseline, move.Image), ct).ConfigureAwait(false);
+            if (target is not null
+                && DockerEngine.Text((await engine.ContainerAsync(made, ct).ConfigureAwait(false))["Image"]) != target)
+            {
+                throw new InvalidDataException("the target Docker image changed during the handover");
+            }
+
             await engine.StartAsync(made, ct).ConfigureAwait(false);
             var state = await WaitAsync(engine, made, ct).ConfigureAwait(false);
             fault = state is "healthy" or "running" ? string.Empty : $"the container of {move.To} is {state}";
@@ -111,9 +157,22 @@ public static partial class HandoverCommand
         }
         if (fault.Length == 0)
         {
-            var target = DockerEngine.Text((await engine.ContainerAsync(made, ct).ConfigureAwait(false))["Image"]);
+            var installed = selected is null
+                ? DockerEngine.Text((await engine.ContainerAsync(made, ct).ConfigureAwait(false))["Image"]) : null;
             await Quietly(() => engine.RemoveAsync(id, ct)).ConfigureAwait(false);
-            ReleaseDatabases.Prune(move.Data, "docker:" + build, "docker:" + target);
+            if (installed is not null)
+            {
+                try
+                {
+                    UpdateBackups.MarkInstalled(backup, move.From, move.To);
+                    ReleaseDatabases.Prune(move.Data, "docker:" + build, "docker:" + installed);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    Console.Error.WriteLine(ex);
+                }
+            }
+
             Say($"{move.Service} runs {move.To}");
             return 0;
         }
@@ -239,9 +298,12 @@ public static partial class HandoverCommand
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            Say(ex.Message);
+            Console.Error.WriteLine(ex);
         }
     }
+
+    private static string? Optional(string name) =>
+        Environment.GetEnvironmentVariable("AMNEZIAGEO_UPDATE_" + name) is { Length: > 0 } value ? value : null;
 
     private static string Told(string name)
     {
@@ -256,6 +318,9 @@ public static partial class HandoverCommand
     [GeneratedRegex("(?m)^AMNEZIAGEO_TAG=.*$")]
     private static partial Regex Tags();
 
+    [GeneratedRegex(@"\A[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}\z")]
+    private static partial Regex ImageTag();
+
     public sealed record Handover(
         string Project,
         string Service,
@@ -263,5 +328,8 @@ public static partial class HandoverCommand
         string Image,
         string From,
         string To,
-        string Data);
+        string Data,
+        string? BackupId = null,
+        string? BackupIdentity = null,
+        string? ComposeTag = null);
 }

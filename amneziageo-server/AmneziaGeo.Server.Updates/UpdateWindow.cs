@@ -38,7 +38,7 @@ public sealed class UpdateWindow : IDisposable
 
     private const string Assets = "assets/";
 
-    private static readonly string[] Words = ["stable", "beta", "test", "releases", "status", "health"];
+    private static readonly string[] Words = ["stable", "beta", "test", "releases", "status", "sync", "health"];
 
     private static readonly FileExtensionContentTypeProvider Types = new();
 

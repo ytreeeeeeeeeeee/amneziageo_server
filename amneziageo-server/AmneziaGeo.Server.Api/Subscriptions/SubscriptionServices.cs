@@ -1,3 +1,5 @@
+using AmneziaGeo.Server.Api.Federation;
+using AmneziaGeo.Server.Subscriptions;
 using AmneziaGeo.Server.Api.Web;
 using AmneziaGeo.Server.Core.Panel;
 
@@ -16,12 +18,15 @@ public static class SubscriptionServices
         ArgumentNullException.ThrowIfNull(services);
 
         services.AddSingleton<SubscriptionState>();
+        services.AddSingleton<SubscriptionChanges>();
         services.AddSingleton<CertificateVerdicts>();
         services.AddSingleton<SubscriptionCertificates>();
         services.AddSingleton<DeviceHolds>();
         services.AddSingleton<SubscriptionServer>();
         services.AddHostedService(provider => provider.GetRequiredService<SubscriptionServer>());
         services.AddScoped<SubscriptionFeed>();
+        services.AddScoped<IFederationReplicaSource, FederationReplicaFeeds>();
+        services.AddScoped<ISubscriptionSource>(provider => provider.GetRequiredService<SubscriptionFeed>());
         services.AddSingleton(provider => SubscriptionPage.Of(provider.GetRequiredService<IWebHostEnvironment>()));
 
         return services;

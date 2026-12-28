@@ -42,10 +42,11 @@ public sealed class DnsStandingStore
             RuleId = one.Rule,
             Address = one.Address.ToString(),
             SeenUtc = one.Seen,
+            ExpiresUtc = one.Until,
         }));
         await _db.SaveChangesAsync(ct).ConfigureAwait(false);
     }
 
     private static DnsStanding? Read(DnsStandingEntity row) =>
-        IPAddress.TryParse(row.Address, out var address) ? new DnsStanding(row.RuleId, address, row.SeenUtc) : null;
+        IPAddress.TryParse(row.Address, out var address) ? new DnsStanding(row.RuleId, address, row.SeenUtc, row.ExpiresUtc) : null;
 }

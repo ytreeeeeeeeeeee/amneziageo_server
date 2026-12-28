@@ -99,7 +99,7 @@ public class StandInTests
 
         Assert.True(first);
         Assert.False(second);
-        Assert.Equal($"add element inet amneziageo_rt stand {{ {address} : 1.2.3.4 }}\n", text);
+        Assert.Equal($"add element inet amneziageo_rt stand {{ {address} timeout 604800s : 1.2.3.4 }}\n", text);
         Assert.Equal(string.Empty, standIns.Changes());
     }
 
@@ -115,7 +115,9 @@ public class StandInTests
 
         Assert.True(waiting);
         Assert.Equal(
-            $"delete element inet amneziageo_rt stand {{ {address} }}\nadd element inet amneziageo_rt stand {{ {address} : 5.6.7.8 }}\n",
+            $"add element inet amneziageo_rt stand {{ {address} timeout 604800s : 1.2.3.4 }}\n"
+            + $"delete element inet amneziageo_rt stand {{ {address} }}\n"
+            + $"add element inet amneziageo_rt stand {{ {address} timeout 604800s : 5.6.7.8 }}\n",
             text);
     }
 
@@ -144,7 +146,7 @@ public class StandInTests
         standIns.Spoil();
 
         Assert.Equal(
-            $"flush map inet amneziageo_rt stand\nadd element inet amneziageo_rt stand {{ {address} : 1.1.1.1 }}\n",
+            $"flush map inet amneziageo_rt stand\nadd element inet amneziageo_rt stand {{ {address} timeout 604800s : 1.1.1.1 }}\n",
             standIns.Changes());
     }
 
@@ -164,7 +166,11 @@ public class StandInTests
 
         Assert.Equal(1, gone);
         Assert.Equal(1, standIns.Count);
-        Assert.Equal($"delete element inet amneziageo_rt stand {{ {old} }}\n", standIns.Changes());
+        Assert.Null(standIns.Real(old));
+        var clearing = standIns.Changes();
+        var finished = standIns.Changes();
+        Assert.Contains($"delete element inet amneziageo_rt stand {{ {old} }}\n", clearing, StringComparison.Ordinal);
+        Assert.Empty(finished);
     }
 
     [Fact]
@@ -211,7 +217,7 @@ public class StandInTests
         Assert.True(Range.Contains(address));
         Assert.Equal(IPAddress.Parse("1.2.3.4"), standIns.Real(address));
         Assert.InRange(answer.Lifetime, (uint)On.MinTtl, DnsDefaults.StandInSeconds);
-        Assert.Equal($"add element inet amneziageo_rt stand {{ {address} : 1.2.3.4 }}\n", host.Ruleset);
+        Assert.Equal($"add element inet amneziageo_rt stand {{ {address} timeout 600s : 1.2.3.4 }}\n", host.Ruleset);
     }
 
     [Fact]
@@ -304,7 +310,7 @@ public class StandInTests
     {
         var text = RouteRuleset.Text(Plan([]));
 
-        Assert.Contains("\tmap stand {\n\t\ttype ipv4_addr : ipv4_addr\n\t}\n", text, StringComparison.Ordinal);
+        Assert.Contains("\tmap stand {\n\t\ttype ipv4_addr : ipv4_addr\n\t\tflags timeout\n\t}\n", text, StringComparison.Ordinal);
         Assert.Contains("\t\tct state != new accept\n\t\tip daddr 198.19.0.0/16 accept\n\t\tjump decide\n", text, StringComparison.Ordinal);
         Assert.Contains("type nat hook prerouting priority dstnat; policy accept;\n\t\tiifname != { \"awg1\" } accept\n\t\tdnat ip to ip daddr map @stand\n", text, StringComparison.Ordinal);
         Assert.Contains(
@@ -336,7 +342,7 @@ public class StandInTests
 
         await sets.LayAsync(RouteRuleset.Text(plan), plan, CancellationToken.None);
 
-        Assert.EndsWith($"}}\nadd element inet amneziageo_rt stand {{ {address} : 1.2.3.4 }}\n", host.Ruleset, StringComparison.Ordinal);
+        Assert.EndsWith($"}}\nadd element inet amneziageo_rt stand {{ {address} timeout 604800s : 1.2.3.4 }}\n", host.Ruleset, StringComparison.Ordinal);
         Assert.Equal(string.Empty, standIns.Changes());
     }
 
@@ -358,7 +364,7 @@ public class StandInTests
     [Fact]
     public void AStandInTemplateHandsTheResolverTheRangeAndItsNetworks()
     {
-        var template = new ClientTemplate { Name = "blocked", StandIns = true, AllowedIps = ["91.108.4.0/22"], Dns = ["9.9.9.9"], DnsMode = DnsChoice.Own };
+        var template = new ClientTemplate { Name = "blocked", StandIns = true, Entries = ["domain:example.com", "cidr:91.108.4.0/22"], AllowedIps = ["91.108.4.0/22"], Dns = ["9.9.9.9"], DnsMode = DnsChoice.Own };
 
         var text = ClientText.Text(Endpoint(), Client(), template, ["10.8.0.1"]);
 
@@ -369,17 +375,42 @@ public class StandInTests
     [Fact]
     public void AStandInTemplateOfNamesAloneCarriesOnlyTheRange()
     {
-        var template = new ClientTemplate { Name = "names", StandIns = true };
+        var template = new ClientTemplate { Name = "names", StandIns = true, Entries = ["domain:example.com"] };
 
         var text = ClientText.Text(Endpoint(), Client(), template, ["10.8.0.1"]);
 
         Assert.Contains("AllowedIPs = 198.19.0.0/16, 10.8.0.1/32\n", text, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ATemplateWithoutNamesKeepsItsRoutesAndDns(bool includesNetwork)
+    {
+        var template = new ClientTemplate
+        {
+            Name = "networks",
+            StandIns = true,
+            Entries = includesNetwork ? ["cidr:192.0.2.0/24"] : [],
+            AllowedIps = includesNetwork ? ["192.0.2.0/24"] : [],
+            DnsMode = DnsChoice.Own,
+            Dns = ["9.9.9.9"],
+        };
+        var endpoint = Endpoint();
+        var client = Client();
+        var enabled = ClientText.Text(endpoint, client, template, ["10.8.0.1"]);
+        var disabled = ClientText.Text(endpoint, client, template with { StandIns = false }, ["10.8.0.1"]);
+        var routes = includesNetwork ? "192.0.2.0/24" : "0.0.0.0/0, ::/0";
+
+        Assert.Equal(disabled, enabled);
+        Assert.Contains("DNS = 9.9.9.9\n", enabled, StringComparison.Ordinal);
+        Assert.Contains($"AllowedIPs = {routes}\n", enabled, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void AStandInTemplateWithoutTheResolverIsWrittenAsBefore()
     {
-        var template = new ClientTemplate { Name = "blocked", StandIns = true, AllowedIps = ["91.108.4.0/22"], Dns = ["9.9.9.9"], DnsMode = DnsChoice.Own };
+        var template = new ClientTemplate { Name = "blocked", StandIns = true, Entries = ["domain:example.com", "cidr:91.108.4.0/22"], AllowedIps = ["91.108.4.0/22"], Dns = ["9.9.9.9"], DnsMode = DnsChoice.Own };
 
         var text = ClientText.Text(Endpoint(), Client(), template);
 

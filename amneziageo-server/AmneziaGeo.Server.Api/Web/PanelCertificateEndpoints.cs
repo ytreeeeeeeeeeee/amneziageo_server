@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using AmneziaGeo.Server.Api.Auth;
+using AmneziaGeo.Server.Api.Status;
 using AmneziaGeo.Server.Auth;
 using AmneziaGeo.Server.Core.Tls;
 using Microsoft.AspNetCore.Connections.Features;
@@ -28,7 +29,7 @@ public static class PanelCertificateEndpoints
             Answer(context, certificates, loggers, true, false));
         group.MapGet("/chain.pem", (HttpContext context, PanelCertificates certificates, ILoggerFactory loggers) =>
             Answer(context, certificates, loggers, true, true));
-        group.MapPost("/renew", RenewAsync);
+        group.MapPost("/renew", RenewAsync).Recheck(ServiceChanges.PanelCertificate);
         return routes;
     }
 

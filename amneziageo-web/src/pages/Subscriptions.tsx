@@ -1,7 +1,10 @@
+import { useIsMutating } from "@tanstack/react-query"
+import { FormFooter } from "@/components/FormFooter"
+import { RequestProblem } from "@/components/RequestProblem"
 import { useState } from "react"
-import { useNavigate } from "react-router-dom"
-import { EditorClose, useEditorExit } from "@/components/EditorExit"
+import { useEditorExit } from "@/components/EditorExit"
 import { complaint, reason } from "@/api/auth"
+import { useEmbedded } from "@/api/components"
 import { useConfigs } from "@/api/configs"
 import { useFailure } from "@/api/failure"
 import { outside, usePortState } from "@/api/firewall"
@@ -11,10 +14,10 @@ import { scopes } from "@/api/scopes"
 import { draftOf, useSaveSubscription, useSubscription } from "@/api/subscription"
 import type { Subscription, SubscriptionDraft } from "@/api/subscription"
 import { KeepQuestion, PortNote } from "@/components/PortNote"
-import { Count, Flag, Line, Multi, Part, Pick, Switch } from "@/components/fields"
+import { Count, Flag, Line, Multi, Part, Pick } from "@/components/fields"
 import { manual, useOpening } from "@/components/opening"
 import { socketFault } from "@/components/ports"
-import { footer, label, primary, secondary } from "@/components/styles"
+import { label, primary, secondary } from "@/components/styles"
 import { useText } from "@/i18n"
 import type { TextKey } from "@/i18n"
 import { holds } from "@/store/authSlice"
@@ -32,7 +35,7 @@ export function Subscriptions() {
 
   if (subscription.data === undefined) {
     return failed !== null ? (
-      <div className="mt-4 text-sm text-alarm">{t(complaint(failed))}</div>
+      <div className="mt-4 text-sm text-alarm"><RequestProblem error={failed} /></div>
     ) : (
       <div className="mt-4 text-sm text-muted">{t("page.loading")}</div>
     )
@@ -43,13 +46,14 @@ export function Subscriptions() {
 
 function Editor({ settings, may }: { settings: Subscription; may: boolean }) {
   const t = useText()
+  const user = useAppSelector((s) => s.auth.user)
   const dispatch = useAppDispatch()
-  const navigate = useNavigate()
   const kept = useAppSelector((s) => s.drafts.subscription)
   const [fault, setFault] = useState<TextKey | null>(null)
   const save = useSaveSubscription()
   const saved = draftOf(settings)
-  const draft = kept ?? saved
+  const switching = useIsMutating({ mutationKey: ["power", "subscriptions"] }) > 0
+  const draft = kept ? { ...kept, isEnabled: saved.isEnabled } : saved
   const domain = domainOf(draft, settings.certificateRoot)
   const { able, reach, ufw } = useOpening(scopes.manageAccess)
   const [opening, setOpening] = useState(false)
@@ -68,11 +72,12 @@ function Editor({ settings, may }: { settings: Subscription; may: boolean }) {
       ? [`${saved.port}/tcp`]
       : []
   const portLabel = `${draft.port}/tcp`
-  const configs = useConfigs().data ?? []
-  const panel = usePanel(may).data
+  const vpn = useEmbedded()("amnezia")
+  const configs = useConfigs(vpn && holds(user, scopes.readState)).data ?? []
+  const panel = usePanel(may && holds(user, scopes.readState)).data
   const where = draft.separate ? draft.port : null
   const shared = !draft.separate || draft.port === panel?.port
-  const socket = draft.isEnabled && shared ? socketFault(t, configs, where, draft.path) : ""
+  const socket = draft.isEnabled && shared ? socketFault(t, vpn ? configs : [], where, draft.path) : ""
   const refused = fault ?? (kept === null && settings.fault.length > 0 ? reason(settings.fault) : null)
 
   function set(change: Partial<SubscriptionDraft>) {
@@ -128,18 +133,8 @@ function Editor({ settings, may }: { settings: Subscription; may: boolean }) {
 
   return (
     <div className="mt-4 flex flex-col gap-4">
-      <EditorClose onClose={() => navigate("/settings")} pending={save.isPending} />
       {prompt}
       <Part title={t("subscription.partServing")}>
-        <div className="sm:col-span-2">
-          <Switch
-            id="subscription-enabled"
-            caption={t("subscription.enabled")}
-            value={draft.isEnabled}
-            onChange={(isEnabled) => set({ isEnabled })}
-          />
-        </div>
-
         <div className="sm:col-span-2">
           <Flag
             id="subscription-separate"
@@ -193,6 +188,7 @@ function Editor({ settings, may }: { settings: Subscription; may: boolean }) {
                 <PortNote
                   port={portLabel}
                   state={port.data?.state}
+                  checking={port.isFetching}
                   ahead={ahead}
                   able={able}
                   manual={manual(t, reach, portLabel, "settings.portClosed")}
@@ -219,12 +215,14 @@ function Editor({ settings, may }: { settings: Subscription; may: boolean }) {
           value={draft.updateHours}
           onChange={(updateHours) => set({ updateHours })}
         />
-        <Count
-          id="subscription-linked-refresh"
-          caption={t("subscription.linkedRefresh")}
-          value={draft.linkedRefreshMinutes}
-          onChange={(linkedRefreshMinutes) => set({ linkedRefreshMinutes })}
-        />
+        {vpn && (
+          <Count
+            id="subscription-linked-refresh"
+            caption={t("subscription.linkedRefresh")}
+            value={draft.linkedRefreshMinutes}
+            onChange={(linkedRefreshMinutes) => set({ linkedRefreshMinutes })}
+          />
+        )}
 
         <Line
           id="subscription-title"
@@ -266,9 +264,7 @@ function Editor({ settings, may }: { settings: Subscription; may: boolean }) {
         </Part>
       )}
 
-      {refused !== null && <div className="text-sm text-alarm">{t(refused)}</div>}
-
-      <div className={footer}>
+      <FormFooter word={refused}>
         <button
           type="button"
           className={secondary}
@@ -280,12 +276,12 @@ function Editor({ settings, may }: { settings: Subscription; may: boolean }) {
         <button
           type="button"
           className={primary}
-          disabled={!may || (kept === null && !opening) || save.isPending || blocked || socket.length > 0}
+          disabled={!may || switching || (kept === null && !opening) || save.isPending || blocked || socket.length > 0}
           onClick={go}
         >
           {t("settings.save")}
         </button>
-      </div>
+      </FormFooter>
 
       {asking && (
         <KeepQuestion

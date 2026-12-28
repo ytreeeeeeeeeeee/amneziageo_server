@@ -7,6 +7,7 @@ using AmneziaGeo.Server.Api.Services;
 using AmneziaGeo.Server.Awg.Client;
 using AmneziaGeo.Server.Awg.Config;
 using AmneziaGeo.Server.Core.Crypto;
+using AmneziaGeo.Server.Routing.Route;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace AmneziaGeo.Server.Tests;
@@ -44,6 +45,75 @@ public class SignalTests
         Assert.Equal("disconnect", application.Heard);
         Assert.Equal(IPAddress.Parse("10.8.0.2"), application.Dialled?.Address);
         Assert.Equal(DisconnectSignal.Port, application.Dialled?.Port);
+    }
+
+    [Fact]
+    public async Task RoutingUsesItsOwnSignalWhenRemoteDisconnectIsOff()
+    {
+        var (endpoint, client) = Pair();
+        client = client with { Disconnect = false, DisconnectRefused = true };
+        await using var application = new Application(client.PrivateKey, endpoint.PublicKey);
+        var signals = Signals(new DisconnectSignal(application.DialAsync), (_, _) => true);
+
+        await signals.SendRoutingAsync(endpoint, client, TestContext.Current.CancellationToken).ConfigureAwait(true);
+
+        Assert.Equal(DisconnectSignal.RoutingChanged, application.Heard);
+        Assert.Null(signals.Missed(client.Id));
+    }
+
+    [Fact]
+    public async Task RoutingPublishesARevisionForOfflineClientsAndNotifiesOnlyCapableOnlineClients()
+    {
+        using var bench = new Bench();
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(10));
+        var ct = deadline.Token;
+        var added = await bench.Configs.AddAsync(ConfigDefaults.Fresh("awg0"), ct).ConfigureAwait(true);
+        Assert.True(added.IsOk, added.Message);
+        var endpoint = added.Record!;
+        var live = await AddAsync("live", "10.8.0.2/32").ConfigureAwait(true);
+        var offline = await AddAsync("offline", "10.8.0.3/32").ConfigureAwait(true);
+        var legacy = await AddAsync("legacy", "10.8.0.4/32").ConfigureAwait(true);
+        await using var application = new Application(live.PrivateKey, endpoint.PublicKey);
+        var signals = Signals(new DisconnectSignal(application.DialAsync), (_, client) => client.Id != offline.Id);
+        using var updates = new ClientRoutingUpdates(bench.Scopes, signals, NullLogger<ClientRoutingUpdates>.Instance);
+        var offer = new RoutingOffer(updates);
+        await updates.StartAsync(ct).ConfigureAwait(true);
+        updates.Note(live, true);
+        updates.Note(offline, true);
+        updates.Applied(new RoutePlan([], [endpoint.Name]));
+        await UntilAsync(() => updates.Revision(offline) is not null).ConfigureAwait(true);
+        var before = updates.Revision(offline);
+        Assert.Equal(0, application.Calls);
+
+        var rule = new RouteRule { Name = "direct", Action = RouteAction.Direct };
+        updates.Applied(new RoutePlan([new RouteLeg(rule, RouteExit.None, [], [], [], [], [], null)], [endpoint.Name]));
+        await UntilAsync(() => application.Heard == DisconnectSignal.RoutingChanged).ConfigureAwait(true);
+        await updates.StopAsync(ct).ConfigureAwait(true);
+
+        Assert.Equal(1, application.Calls);
+        Assert.NotEqual(before, updates.Revision(offline));
+        var hello = new HelloPeer(legacy, endpoint, null, new Microsoft.AspNetCore.Http.DefaultHttpContext());
+        var routing = Assert.IsType<RoutingFeature>(await offer.OfferAsync(hello, ct).ConfigureAwait(true));
+        Assert.Equal(updates.Revision(legacy), routing.Revision);
+        Assert.Equal(DisconnectSignal.Port, routing.Port);
+        Assert.Equal(["10.8.0.1"], routing.From);
+
+        async Task<TunnelClient> AddAsync(string name, string address)
+        {
+            var draft = ClientDefaults.Fresh(endpoint.Id, name) with { Address = [address], Disconnect = false };
+            var result = await bench.Clients.AddAsync(draft, ct).ConfigureAwait(true);
+            Assert.True(result.IsOk, result.Message);
+            return result.Record!;
+        }
+
+        async Task UntilAsync(Func<bool> ready)
+        {
+            while (!ready())
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(10), ct).ConfigureAwait(true);
+            }
+        }
     }
 
     [Fact]

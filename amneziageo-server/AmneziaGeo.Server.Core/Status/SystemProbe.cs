@@ -1,6 +1,3 @@
-using System.Net;
-using System.Net.NetworkInformation;
-
 namespace AmneziaGeo.Server.Core.Status;
 
 /// <summary>
@@ -38,21 +35,6 @@ public sealed class SystemProbe
     /// Reads the module the tunnels run on and the interfaces it carries.
     /// </summary>
     public TunnelFacts Tunnel() => new(Directory.Exists(ModulePath), Text(ModulePath + "/version").Trim(), Interfaces());
-
-    /// <summary>
-    /// Lists the addresses the host answers on.
-    /// </summary>
-    public IReadOnlyList<string> Addresses() =>
-    [
-        .. NetworkInterface.GetAllNetworkInterfaces()
-            .Where(one => one.OperationalStatus == OperationalStatus.Up)
-            .Where(one => one.NetworkInterfaceType != NetworkInterfaceType.Loopback)
-            .SelectMany(one => one.GetIPProperties().UnicastAddresses)
-            .Select(one => one.Address)
-            .Where(one => !IPAddress.IsLoopback(one) && !one.IsIPv6LinkLocal)
-            .Select(one => one.ToString())
-            .Distinct(StringComparer.Ordinal),
-    ];
 
     private static Portion Storage()
     {

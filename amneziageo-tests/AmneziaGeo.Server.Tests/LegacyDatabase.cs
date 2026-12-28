@@ -153,9 +153,7 @@ internal sealed class LegacyDatabase : IAsyncDisposable
     {
         await Db.DisposeAsync().ConfigureAwait(false);
         await _connection.DisposeAsync().ConfigureAwait(false);
-        // Path-based readers can retain a read-only handle after closing their connection.
-        using var readers = new SqliteConnection($"Data Source={DatabasePath};Mode=ReadOnly");
-        SqliteConnection.ClearPool(readers);
+        Pools.Clear(DatabasePath);
         foreach (var suffix in new[] { string.Empty, "-wal", "-shm" })
         {
             var file = DatabasePath + suffix;

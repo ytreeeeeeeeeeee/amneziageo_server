@@ -132,9 +132,12 @@ public sealed class LoginService
         if (user.MustChangePassword)
         {
             await NoteAsync(now, user.Id, AuthScheme.Password, "login.mustchange", name, address, ct).ConfigureAwait(false);
-            var limited = new Principal(user.Id, user.Name, AuthScheme.Password, 0, Only(Scopes.ChangePassword));
+            var changeId = await _users.GeneratePasswordResetTokenAsync(user).ConfigureAwait(false);
+            var scopes = Only(Scopes.ChangePassword);
+            var limited = new Principal(user.Id, user.Name, AuthScheme.Password, 0, scopes) { PasswordChangeId = changeId };
+            var access = _issuer.Issue(limited, now);
 
-            return new LoginResult(LoginOutcome.Ok, _issuer.Issue(limited, now), null, limited, MustChangePassword: true);
+            return new LoginResult(LoginOutcome.Ok, access, null, limited, MustChangePassword: true);
         }
 
         return await IssueAsync(user, AuthScheme.Password, address, agent, now, ct).ConfigureAwait(false);

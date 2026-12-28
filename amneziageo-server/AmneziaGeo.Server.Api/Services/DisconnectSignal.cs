@@ -35,12 +35,14 @@ public sealed class DisconnectSignal
     /// <summary>
     /// The TCP port the application takes the signal on, at its address inside the tunnel.
     /// </summary>
-    public const int Port = 28561;
+    public const int Port = ClientServicePorts.Disconnect;
 
     /// <summary>
     /// The word the signal carries.
     /// </summary>
     public const string Word = "disconnect";
+
+    public const string RoutingChanged = "routing-changed";
 
     /// <summary>
     /// The client carries no address or key to reach its application with.
@@ -116,7 +118,13 @@ public sealed class DisconnectSignal
     /// <summary>
     /// Sends the signal to the application of a client and returns what it came to.
     /// </summary>
-    public async Task<SignalOutcome> SendAsync(ServerConfig endpoint, TunnelClient client, CancellationToken ct)
+    public Task<SignalOutcome> SendAsync(ServerConfig endpoint, TunnelClient client, CancellationToken ct) =>
+        SendAsync(endpoint, client, Word, ct);
+
+    internal Task<SignalOutcome> SendRoutingAsync(ServerConfig endpoint, TunnelClient client, CancellationToken ct) =>
+        SendAsync(endpoint, client, RoutingChanged, ct);
+
+    private async Task<SignalOutcome> SendAsync(ServerConfig endpoint, TunnelClient client, string signal, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(endpoint);
         ArgumentNullException.ThrowIfNull(client);
@@ -134,7 +142,7 @@ public sealed class DisconnectSignal
             var stream = await _dial(address, Port, limit.Token).ConfigureAwait(false);
             await using (stream.ConfigureAwait(false))
             {
-                return await TalkAsync(stream, PeerToken.Shared(endpoint.PrivateKey, client.PublicKey), place, limit).ConfigureAwait(false);
+                return await TalkAsync(stream, PeerToken.Shared(endpoint.PrivateKey, client.PublicKey), signal, place, limit).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
@@ -152,7 +160,7 @@ public sealed class DisconnectSignal
     }
 
     // Takes the nonce of the application, hands it the sealed signal and reads whether it took it.
-    private async Task<SignalOutcome> TalkAsync(Stream stream, byte[] shared, string place, CancellationTokenSource limit)
+    private async Task<SignalOutcome> TalkAsync(Stream stream, byte[] shared, string signal, string place, CancellationTokenSource limit)
     {
         limit.CancelAfter(_patience);
         var greeting = Read<Greeting>(await LineAsync(stream, GreetingLimit, limit.Token).ConfigureAwait(false));
@@ -161,7 +169,7 @@ public sealed class DisconnectSignal
             return SignalOutcome.No(BadAnswer, $"what listens at {place} is not the application");
         }
 
-        var word = JsonSerializer.SerializeToUtf8Bytes(new Said(Word, false), Json);
+        var word = JsonSerializer.SerializeToUtf8Bytes(new Said(signal, false), Json);
         await WriteAsync(stream, PeerToken.Seal(shared, nonce, word, PeerToken.SignalContext), limit.Token).ConfigureAwait(false);
 
         limit.CancelAfter(_patience);
@@ -170,7 +178,7 @@ public sealed class DisconnectSignal
             ? PeerToken.Open(shared, nonce, answer, PeerToken.SignalContext)
             : null;
 
-        return Read<Said>(opened) is { Taken: true, Signal: Word }
+        return Read<Said>(opened) is { Taken: true } received && received.Signal == signal
             ? SignalOutcome.Taken
             : SignalOutcome.No(BadAnswer, $"what listens at {place} does not hold the keys of the client");
     }

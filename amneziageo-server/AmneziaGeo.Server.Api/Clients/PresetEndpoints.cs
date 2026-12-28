@@ -25,10 +25,14 @@ public static class PresetEndpoints
         reading.MapGet("/", ListAsync);
         reading.MapGet("/{id:long}", FindAsync);
 
-        var writing = routes.MapGroup(Prefix).RequireScope(Scopes.ManageClients);
+        var writing = routes.MapGroup(Prefix).RequireScope(Scopes.ManageClients).NotifyPeers("amnezia", "subscriptions");
         writing.MapPost("/", AddAsync);
-        writing.MapPost("/defaults", async (RoutingDefaultsStore store, CancellationToken ct) =>
-            Results.Ok(await store.RestorePresetsAsync(ct).ConfigureAwait(false)));
+        writing.MapPost("/defaults", async (RoutingDefaultsStore store, HttpContext context, CancellationToken ct) =>
+        {
+            var result = await store.RestorePresetsAsync(ct).ConfigureAwait(false);
+            context.RequestServices.GetService<ClientRoutingUpdates>()?.Refresh();
+            return Results.Ok(result);
+        });
         writing.MapPut("/{id:long}", ChangeAsync);
         writing.MapDelete("/{id:long}", RemoveAsync);
 
@@ -56,7 +60,7 @@ public static class PresetEndpoints
         return Results.Ok(PresetAnswers.Preset(found, Of(holders, found.Id)));
     }
 
-    private static async Task<IResult> AddAsync(PresetRequest request, PresetStore store, CancellationToken ct)
+    private static async Task<IResult> AddAsync(PresetRequest request, PresetStore store, HttpContext context, CancellationToken ct)
     {
         var result = await store.AddAsync(PresetAnswers.Draft(request), PresetAnswers.Holders(request), ct)
             .ConfigureAwait(false);
@@ -67,12 +71,13 @@ public static class PresetEndpoints
 
         var holders = await store.HoldersAsync(ct).ConfigureAwait(false);
 
+        context.RequestServices.GetService<ClientRoutingUpdates>()?.Refresh();
         return Results.Created(
             $"{Prefix}/{result.Record!.Id}",
             PresetAnswers.Preset(result.Record, Of(holders, result.Record.Id)));
     }
 
-    private static async Task<IResult> ChangeAsync(long id, PresetRequest request, PresetStore store, CancellationToken ct)
+    private static async Task<IResult> ChangeAsync(long id, PresetRequest request, PresetStore store, HttpContext context, CancellationToken ct)
     {
         var held = request.IsDefault is null || request.ReadOnly is null ? await store.FindAsync(id, ct).ConfigureAwait(false) : null;
         var result = await store.ChangeAsync(id, PresetAnswers.Draft(request, held), PresetAnswers.Holders(request), ct)
@@ -84,14 +89,21 @@ public static class PresetEndpoints
 
         var holders = await store.HoldersAsync(ct).ConfigureAwait(false);
 
+        context.RequestServices.GetService<ClientRoutingUpdates>()?.Refresh();
         return Results.Ok(PresetAnswers.Preset(result.Record!, Of(holders, id)));
     }
 
-    private static async Task<IResult> RemoveAsync(long id, PresetStore store, CancellationToken ct)
+    private static async Task<IResult> RemoveAsync(long id, PresetStore store, HttpContext context, CancellationToken ct)
     {
         var result = await store.RemoveAsync(id, ct).ConfigureAwait(false);
 
-        return result.IsOk ? Results.NoContent() : Explain(result);
+        if (!result.IsOk)
+        {
+            return Explain(result);
+        }
+
+        context.RequestServices.GetService<ClientRoutingUpdates>()?.Refresh();
+        return Results.NoContent();
     }
 
     private static IReadOnlyList<long> Of(IReadOnlyDictionary<long, IReadOnlyList<long>> holders, long id) =>

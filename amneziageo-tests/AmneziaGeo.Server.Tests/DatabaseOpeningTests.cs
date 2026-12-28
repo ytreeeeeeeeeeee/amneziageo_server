@@ -1,7 +1,7 @@
 using AmneziaGeo.Server.Dal;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace AmneziaGeo.Server.Tests;
 
@@ -15,7 +15,8 @@ public class DatabaseOpeningTests
     public void ConnectionsOpenedAtOnceNeverShareOneConnectionOfSqlite()
     {
         var folder = Directory.CreateTempSubdirectory("amneziageo-opening-");
-        var text = $"Data Source={Path.Combine(folder.FullName, "one.db")}";
+        var file = Path.Combine(folder.FullName, "one.db");
+        var text = $"Data Source={file}";
         try
         {
             var shared = 0;
@@ -32,7 +33,7 @@ public class DatabaseOpeningTests
                 {
                     var connection = new SqliteConnection(text);
                     start.SignalAndWait();
-                    DatabaseOpening.Open(connection);
+                    connection.Open();
                     connections[at] = connection;
                 })).ToArray();
                 foreach (var thread in threads)
@@ -45,7 +46,8 @@ public class DatabaseOpeningTests
                     thread.Join();
                 }
 
-                if (connections.Select(one => one.Handle).Distinct().Count() < Openers)
+                var distinct = connections.Select(one => one.Handle!.DangerousGetHandle()).Distinct().Count();
+                if (distinct < Openers)
                 {
                     shared++;
                 }
@@ -66,39 +68,115 @@ public class DatabaseOpeningTests
     }
 
     [Fact]
-    public void AContextOfThePanelOpensThroughTheTurn()
+    public async Task CancelingAnOpenDoesNotBlockTheNextWrite()
     {
         using var bench = new Bench();
+        using var canceled = new CancellationTokenSource();
+        using var connection = new CanceledSqliteConnection(canceled);
+        using var scope = bench.Services.CreateScope();
+        var context = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        context.Database.SetDbConnection(connection);
 
-        var interceptors = bench.Db.GetService<IDbContextOptions>().FindExtension<CoreOptionsExtension>()?.Interceptors ?? [];
+        const string query = "SELECT 1";
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => context.Database.ExecuteSqlRawAsync(query, canceled.Token)).ConfigureAwait(false);
+        Assert.True(canceled.IsCancellationRequested);
 
-        Assert.Contains(DatabaseOpening.Instance, interceptors);
+        await CheckWriteAsync(bench.Db).ConfigureAwait(false);
     }
 
     [Fact]
-    public async Task AConnectionThatNeverTookTheTurnDoesNotLetItGo()
+    public async Task FailedOpenDoesNotBlockTheNextWrite()
     {
-        using var first = new SqliteConnection("Data Source=:memory:");
-        using var stray = new SqliteConnection("Data Source=:memory:");
-        using var second = new SqliteConnection("Data Source=:memory:");
+        using var bench = new Bench();
+        using var scope = bench.Services.CreateScope();
+        var context = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var missing = $"Data Source={bench.DatabasePath}.missing;Mode=ReadWrite;Pooling=False";
+        context.Database.SetConnectionString(missing);
 
-        DatabaseOpening.Instance.ConnectionOpening(first, null!, default);
-        var waiting = Task.CompletedTask;
-        var held = false;
+        var error = await Assert.ThrowsAsync<SqliteException>(
+            () => context.Database.OpenConnectionAsync()).ConfigureAwait(false);
+        Assert.Equal(14, error.SqliteErrorCode);
+
+        await CheckWriteAsync(bench.Db).ConfigureAwait(false);
+    }
+
+    [Fact]
+    public async Task ASecondContextCanWriteWhileAnotherOpens()
+    {
+        using var bench = new Bench();
+        using var connection = new PausedSqliteConnection();
+        using var scope = bench.Services.CreateScope();
+        var context = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        context.Database.SetDbConnection(connection);
+
+        var timeout = TimeSpan.FromSeconds(15);
+        using var deadline = new CancellationTokenSource(timeout);
+        var opening = context.Database.OpenConnectionAsync(deadline.Token);
         try
         {
-            DatabaseOpening.Instance.ConnectionFailed(stray, null!);
-            waiting = Task.Run(() => DatabaseOpening.Instance.ConnectionOpening(second, null!, default));
-            await Task.Delay(200);
-            held = !waiting.IsCompleted;
+            await connection.Started.Task.WaitAsync(deadline.Token).ConfigureAwait(false);
+            await CheckWriteAsync(bench.Db).ConfigureAwait(false);
         }
         finally
         {
-            DatabaseOpening.Instance.ConnectionOpened(first, null!);
-            await waiting.WaitAsync(TimeSpan.FromSeconds(5));
-            DatabaseOpening.Instance.ConnectionOpened(second, null!);
+            connection.Resume.TrySetResult();
+            await opening.ConfigureAwait(false);
+        }
+    }
+
+    private static async Task CheckWriteAsync(AppDbContext context)
+    {
+        var timeout = TimeSpan.FromSeconds(5);
+        using var deadline = new CancellationTokenSource(timeout);
+        const string create = "CREATE TABLE Recovery (Id INTEGER PRIMARY KEY)";
+        await context.Database.ExecuteSqlRawAsync(create, deadline.Token).ConfigureAwait(false);
+        const string insert = "INSERT INTO Recovery DEFAULT VALUES";
+        var inserted = await context.Database.ExecuteSqlRawAsync(insert, deadline.Token).ConfigureAwait(false);
+
+        Assert.Equal(1, inserted);
+    }
+
+    private sealed class CanceledSqliteConnection : SqliteConnection
+    {
+        private readonly CancellationTokenSource _canceled;
+
+        /// <summary>
+        /// ctor
+        /// </summary>
+        public CanceledSqliteConnection(CancellationTokenSource canceled)
+            : base("Data Source=:memory:")
+        {
+            _canceled = canceled;
         }
 
-        Assert.True(held);
+        public override Task OpenAsync(CancellationToken cancellationToken)
+        {
+            _canceled.Cancel();
+
+            return base.OpenAsync(cancellationToken);
+        }
+    }
+
+    private sealed class PausedSqliteConnection : SqliteConnection
+    {
+        public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource Resume { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        /// <summary>
+        /// ctor
+        /// </summary>
+        public PausedSqliteConnection()
+            : base("Data Source=:memory:")
+        {
+        }
+
+        public override async Task OpenAsync(CancellationToken cancellationToken)
+        {
+            Started.TrySetResult();
+            await Resume.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            await base.OpenAsync(cancellationToken).ConfigureAwait(false);
+        }
     }
 }

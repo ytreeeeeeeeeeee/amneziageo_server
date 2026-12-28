@@ -1,6 +1,6 @@
-import type { Obfuscation, useQuicProfile } from "@/api/configs"
+import { RequestProblem } from "@/components/RequestProblem"
+import { cpsPresets, type Obfuscation, type useCpsProfile } from "@/api/configs"
 import { useRef } from "react"
-import { complaint } from "@/api/auth"
 import { Count, Flag, Hinted, Line, Pick, Regenerate } from "@/components/fields"
 import { headerProtectionChange } from "@/components/headerProtection"
 import { useText } from "@/i18n"
@@ -14,7 +14,7 @@ export function ObfuscationFields({
   id: string
   cover: Obfuscation
   onChange: (change: Partial<Obfuscation>, generated?: boolean) => void
-  profile: ReturnType<typeof useQuicProfile>
+  profile: ReturnType<typeof useCpsProfile>
 }) {
   const t = useText()
 
@@ -158,12 +158,14 @@ const noSignatures = { i1: null, i2: null, i3: null, i4: null, i5: null }
 function CpsFields({ id, cover, profile, onChange }: {
   id: string
   cover: Obfuscation
-  profile: ReturnType<typeof useQuicProfile>
+  profile: ReturnType<typeof useCpsProfile>
   onChange: (change: Partial<Obfuscation>) => void
 }) {
   const t = useText()
   const custom = useRef<Pick<Obfuscation, typeof signatureKeys[number]> | null>(null)
-  const mode = cover.cpsProfile ?? (signatureKeys.some((key) => cover[key]?.trim()) ? "custom" : "off")
+  const selected = cpsPresets.find(({ id }) => id === cover.cpsProfile)
+  const manual = cover.cpsProfile === "custom" || signatureKeys.some((key) => cover[key]?.trim())
+  const mode = selected?.id ?? (manual ? "custom" : "off")
 
   async function select(value: string) {
     profile.reset()
@@ -174,10 +176,11 @@ function CpsFields({ id, cover, profile, onChange }: {
       custom.current = packets
     }
 
-    if (value === "quic") {
-      const result = await profile.mutateAsync().catch(() => null)
+    const preset = cpsPresets.find(({ id }) => id === value)
+    if (preset) {
+      const result = await profile.mutateAsync(preset.id).catch(() => null)
       if (result !== null) {
-        onChange({ ...noSignatures, i1: result.i1, cpsProfile: "quic" })
+        onChange({ ...noSignatures, i1: result.i1, cpsProfile: preset.id })
       }
     } else if (value === "custom") {
       onChange({ ...(custom.current ?? packets), cpsProfile: "custom" })
@@ -191,16 +194,20 @@ function CpsFields({ id, cover, profile, onChange }: {
       <Pick
         id={`${id}-cps`}
         caption={t("configs.cpsProfile")}
-        value={profile.isPending ? "quic" : mode}
+        value={profile.isPending ? profile.variables : mode}
         disabled={profile.isPending}
         onChange={(value) => void select(value)}
         note={profile.isError
-          ? <div role="alert" className="mt-1 text-xs text-alarm">{t(complaint(profile.error))}</div>
+          ? <div role="alert" className="mt-1 text-xs text-alarm"><RequestProblem error={profile.error} /></div>
           : undefined}
         wide
       >
         <option value="off">{t("configs.cpsOff")}</option>
-        <option value="quic">{profile.isPending ? t("configs.cpsGenerating") : "QUIC"}</option>
+        {cpsPresets.map((preset) => (
+          <option key={preset.id} value={preset.id}>
+            {profile.isPending && profile.variables === preset.id ? t("configs.cpsGenerating", { profile: preset.label }) : preset.label}
+          </option>
+        ))}
         <option value="custom">{t("configs.cpsCustom")}</option>
       </Pick>
       {mode === "custom" && signatureKeys.map((key) => (

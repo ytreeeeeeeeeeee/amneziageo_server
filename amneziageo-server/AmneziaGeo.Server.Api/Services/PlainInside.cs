@@ -81,7 +81,8 @@ public static class PlainInside
         ArgumentNullException.ThrowIfNull(request);
 
         return request.Path.Equals(ServiceDesk.HelloPath, StringComparison.Ordinal)
-            || request.Path.StartsWithSegments(ServiceDesk.SpeedPath, StringComparison.Ordinal);
+            || request.Path.StartsWithSegments(ServiceDesk.SpeedPath, StringComparison.Ordinal)
+            || GeoDelivery.IsPath(request.Path);
     }
 }
 

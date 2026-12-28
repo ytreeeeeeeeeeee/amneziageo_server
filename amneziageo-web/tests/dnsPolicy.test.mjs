@@ -85,6 +85,24 @@ test("default mode does not retain hidden custom members after an explicit choic
   assert.deepEqual(dnsChosen(custom, "default"), { dnsMode: "default", dns: [], dnsMembers: {} })
 })
 
+test("system mode is retained when editing and clears custom overrides", () => {
+  const saved = { ...rule, dnsMode: "custom", dns: ["9.9.9.9"], dnsMembers: { first: ["8.8.8.8"] } }
+  const system = dnsChosen(saved, "system")
+  assert.deepEqual(system, { dnsMode: "system", dns: [], dnsMembers: {} })
+  assert.equal(dnsChoice(system), "system")
+})
+
+test("system DNS uses the host resolver independently of the traffic path", () => {
+  const system = { ...rule, dnsMode: "system" }
+  const unavailable = [server("first", ["10.8.0.1"], false), servers[1]]
+  const answer = { state: "resolved", choice: "system", variant: "single", options: [{ path: "", servers: ["192.168.1.1"] }] }
+  assert.deepEqual(selected(system, "first", unavailable), answer)
+  assert.deepEqual(selected(system, "pool", servers, [balancer("random", { dns: ["1.1.1.1"] })]), answer)
+  assert.deepEqual(selected(system, "missing"), answer)
+  assert.equal(dnsPolicy(system, { action: "out", outbound: "first" }, [], [], []).state, "missing")
+  assert.equal(dnsPolicy(system, { action: "block", outbound: "" }, [], [], ["192.168.1.1"]).state, "blocked")
+})
+
 test("disabled and unavailable processing objects never preview DNS through a direct fallback", () => {
   const custom = { ...rule, dnsMode: "custom", dns: ["1.1.1.1"] }
   for (const current of [rule, custom]) {

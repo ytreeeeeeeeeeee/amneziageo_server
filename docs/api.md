@@ -67,6 +67,7 @@ apply response uses the same error code without a saved ID. See [outbound applic
 | diagnostics, the connection log | [diagnostics.md](diagnostics.md) |
 | the overview | [overview.md](overview.md) |
 | updates of the panel | [updates.md](updates.md) |
+| synchronization of client installers | [outbounds.md](outbounds.md#synchronize-client-installers) |
 | the terms of use | [terms.md](terms.md) |
 
 ## What stays in the console

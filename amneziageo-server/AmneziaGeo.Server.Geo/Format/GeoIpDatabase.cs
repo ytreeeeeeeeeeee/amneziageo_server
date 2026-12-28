@@ -123,6 +123,9 @@ public static class GeoIpDatabase
         return [];
     }
 
+    internal static IReadOnlyDictionary<string, IReadOnlyList<string>> ReadMany(Stream stream, IReadOnlyList<string> codes) =>
+        GeoDatabaseBatch.Read<string>(stream, codes, Code, ReadCidrs);
+
     // Takes an entry's code out of its head; a head too short to hold it yields nothing.
     private static string Code(ProtoStream reader, int length)
     {

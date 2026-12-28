@@ -193,26 +193,14 @@ public sealed class AccessRecords
 
         using var connection = Open();
         using var command = connection.CreateCommand();
-        var where = Where(command, query);
-        var verdicts = Counts(command, $"SELECT Verdict, COUNT(*) FROM Records WHERE {where} GROUP BY Verdict");
-        var ways = Counts(
-            command,
-            $"SELECT Way, COUNT(*) FROM Records WHERE {where} AND Verdict = 'out' GROUP BY Way");
-        var paths = Counts(command, $"SELECT Path, COUNT(*) FROM Records WHERE {where} AND Path != '' GROUP BY Path");
-        var outcomes = Counts(
-            command,
-            $"SELECT Outcome, COUNT(*) FROM Records WHERE {where} AND Outcome != '' GROUP BY Outcome");
-        var groups = Groups(command, where.ToString(), by);
-        var ordered = groups.OrderByDescending(group => group.Count).ThenBy(group => group.Key, StringComparer.Ordinal);
+        using var snapshot = connection.BeginTransaction(deferred: true);
+        command.Transaction = snapshot;
+        var filter = Where(command, query).ToString();
+        var (verdicts, ways, paths, outcomes) = Counts(command, filter);
+        var groups = Groups(command, filter, by, out var truncated);
+        var total = verdicts.Sum(count => count.Count);
 
-        return new AccessSummary(
-            verdicts.Sum(count => count.Count),
-            verdicts,
-            ways,
-            paths,
-            outcomes,
-            [.. ordered.Take(AccessDefaults.MostGroups)],
-            groups.Count > AccessDefaults.MostGroups);
+        return new AccessSummary(total, verdicts, ways, paths, outcomes, groups, truncated);
     }
 
     /// <summary>
@@ -287,7 +275,7 @@ public sealed class AccessRecords
     private SqliteConnection Open()
     {
         var connection = new SqliteConnection(_connection);
-        DatabaseOpening.Open(connection);
+        connection.Open();
 
         return connection;
     }
@@ -400,20 +388,43 @@ public sealed class AccessRecords
         return command.ExecuteScalar() is long at ? at : null;
     }
 
-    private static List<AccessCount> Counts(SqliteCommand command, string text)
+    private static (List<AccessCount> Verdicts, List<AccessCount> Ways, List<AccessCount> Paths, List<AccessCount> Outcomes)
+        Counts(SqliteCommand command, string where)
     {
-        command.CommandText = text;
-        var counts = new List<AccessCount>();
+        command.CommandText = $"""
+            WITH Totals AS MATERIALIZED (
+                SELECT Verdict, Way, Path, Outcome, COUNT(*) AS Entries
+                FROM Records
+                WHERE {where}
+                GROUP BY Verdict, Way, Path, Outcome
+            )
+            SELECT 0 AS Kind, Verdict AS Key, SUM(Entries) AS Count FROM Totals GROUP BY Verdict
+            UNION ALL
+            SELECT 1, Way, SUM(Entries) FROM Totals WHERE Verdict = 'out' GROUP BY Way
+            UNION ALL
+            SELECT 2, Path, SUM(Entries) FROM Totals WHERE Path != '' GROUP BY Path
+            UNION ALL
+            SELECT 3, Outcome, SUM(Entries) FROM Totals WHERE Outcome != '' GROUP BY Outcome
+            ORDER BY Kind, Count DESC, Key
+            """;
+        var counts = new List<AccessCount>[] { [], [], [], [] };
         using var reader = command.ExecuteReader();
         while (reader.Read())
         {
-            counts.Add(new AccessCount(reader.GetString(0), reader.GetInt64(1)));
+            var key = reader.GetString(1);
+            var count = reader.GetInt64(2);
+            var entry = new AccessCount(key, count);
+            counts[reader.GetInt32(0)].Add(entry);
         }
 
-        return [.. counts.OrderByDescending(count => count.Count)];
+        return (counts[0], counts[1], counts[2], counts[3]);
     }
 
-    private static List<AccessGroup> Groups(SqliteCommand command, string where, string by)
+    private static IReadOnlyList<AccessGroup> Groups(
+        SqliteCommand command,
+        string where,
+        string by,
+        out bool truncated)
     {
         const string named = "Name, CASE WHEN Name = '' THEN Target ELSE '' END";
         var (key, grouped, keyed) = by switch
@@ -452,9 +463,13 @@ public sealed class AccessRecords
             fold.Failed += reader.GetInt64(11);
         }
 
+        truncated = folded.Count > AccessDefaults.MostGroups;
+        var leading = folded.OrderByDescending(pair => pair.Value.Count)
+            .ThenBy(pair => pair.Key.Key, StringComparer.Ordinal)
+            .Take(AccessDefaults.MostGroups);
         return
         [
-            .. folded.Select(pair => new AccessGroup(
+            .. leading.Select(pair => new AccessGroup(
                 pair.Key.Key,
                 pair.Key.Verdict,
                 pair.Key.Way,

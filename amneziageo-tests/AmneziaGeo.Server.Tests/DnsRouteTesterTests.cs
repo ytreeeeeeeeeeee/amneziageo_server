@@ -62,6 +62,28 @@ public sealed class DnsRouteTesterTests
         Assert.Empty(held.Calls);
     }
 
+    [Fact]
+    public async Task ReplacingThePlanWarmsTheSameNameThroughTheNewResolverImmediately()
+    {
+        using var held = await Harness.CreateAsync().ConfigureAwait(false);
+        var plan = held.Plans.Held!;
+        await held.WarmAsync().ConfigureAwait(false);
+        Assert.Contains(("8.8.8.8", 0xA602u), held.Calls);
+        held.Calls.Clear();
+
+        await held.WarmAsync().ConfigureAwait(false);
+        Assert.Empty(held.Calls);
+
+        var legs = plan.Legs.Select(leg => leg.Rule.Id == 3
+            ? leg with { Rule = leg.Rule with { Dns = ["1.1.1.1"] } }
+            : leg).ToArray();
+        held.Plans.Keep(plan with { Legs = legs });
+
+        await held.WarmAsync().ConfigureAwait(false);
+
+        Assert.Contains(("1.1.1.1", 0xA602u), held.Calls);
+    }
+
     private sealed class Harness : IDisposable
     {
         private readonly Bench _bench;
@@ -102,6 +124,14 @@ public sealed class DnsRouteTesterTests
         public RoutePlans Plans { get; } = new();
 
         public List<(string Server, uint Mark)> Calls { get; } = [];
+
+        public Task WarmAsync()
+        {
+            var method = typeof(DnsHost).GetMethod("WarmAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var warming = method.Invoke(Host, [CancellationToken.None]);
+
+            return (Task)warming!;
+        }
 
         public static async Task<Harness> CreateAsync(bool running = true)
         {

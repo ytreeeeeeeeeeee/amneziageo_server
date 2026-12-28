@@ -46,7 +46,7 @@ public sealed class MenuRebootTests
         var (code, told, error) = await MenuQuestionsTests.RunAsync(Layout(folder) +
             "given[upgrade]=yes; given[role]=panel; given[components]='vpn proxy'; given[routing_defaults]=no; " +
             $"given[reboot]={answer}; apt-get() {{ :; }}; reboot_pending() {{ return 0; }}; " +
-            "installation_boot() { printf boot-before; }; reboot() { echo REBOOT; }; upgrade_system; echo UNEXPECTED-CONTINUATION", "").ConfigureAwait(false);
+            "installation_boot() { printf boot-before; }; host_boot() { test \"$1\" = installer; }; reboot() { echo REBOOT; }; upgrade_system; echo UNEXPECTED-CONTINUATION", "").ConfigureAwait(false);
 
         Assert.Equal(0, code);
         Assert.Empty(error);
@@ -134,6 +134,23 @@ public sealed class MenuRebootTests
         Assert.Equal(pending, File.Exists(Path.Combine(folder.Path, "answers")));
     }
 
+    [Fact]
+    public async Task AnUnsafeBootStopsTheRebootAndKeepsTheCheckpoint()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux());
+        using var folder = new MenuDockerTests.Folder();
+        var (code, told, error) = await MenuQuestionsTests.RunAsync(Layout(folder) +
+            "given[upgrade]=yes; given[reboot]=yes; apt-get() { :; }; reboot_pending() { return 0; }; " +
+            "installation_boot() { printf before; }; host_boot() { echo check:\"$1\"; return 1; }; " +
+            "reboot() { echo UNEXPECTED-REBOOT; }; upgrade_system", "").ConfigureAwait(false);
+
+        Assert.Equal(1, code);
+        Assert.Contains("check:installer", told, StringComparison.Ordinal);
+        Assert.DoesNotContain("UNEXPECTED-REBOOT", told, StringComparison.Ordinal);
+        Assert.Contains("boot-check", error, StringComparison.Ordinal);
+        Assert.True(File.Exists(Path.Combine(folder.Path, "answers")));
+    }
+
     [Theory]
     [InlineData("save")]
     [InlineData("reboot")]
@@ -142,7 +159,7 @@ public sealed class MenuRebootTests
         Skip.IfNot(OperatingSystem.IsLinux());
         using var folder = new MenuDockerTests.Folder();
         var extra = failure == "save" ? "keep_installer() { return 1; }; reboot() { echo UNEXPECTED-REBOOT; }; "
-            : "reboot() { return 17; }; ";
+            : "host_boot() { test \"$1\" = installer; }; reboot() { return 17; }; ";
         var (code, told, error) = await MenuQuestionsTests.RunAsync(Layout(folder) +
             "given[upgrade]=yes; given[reboot]=yes; apt-get() { :; }; reboot_pending() { return 0; }; " +
             "installation_boot() { printf before; }; " + extra + "upgrade_system", "").ConfigureAwait(false);
